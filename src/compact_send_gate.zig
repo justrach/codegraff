@@ -1,4 +1,4 @@
-//! #1930, ADR 0356: what the pre-send gate does after its compaction failed.
+//! #1930, ADR 0361: what the pre-send gate does after its compaction failed.
 //!
 //! The gate compacts because the context is over the compaction line. When
 //! that compaction's own request gave up after its full retry ladder
@@ -23,7 +23,7 @@ pub fn afterCompaction(ladder_spent: bool, history_changed: bool) After {
 }
 
 pub const ended_text =
-    "Context compaction failed after its full retry budget, so this turn ended without resending the " ++
+    "Context compaction failed, so this turn ended without resending the " ++
     "uncompacted conversation. Send the message again once the provider is reachable, run /compact, " ++
     "or start a new chat. Compaction error: ";
 
@@ -32,10 +32,16 @@ pub const ended_text =
 pub fn compact(self: *Agent, recovery_meter: u64) !void {
     const rewrites = self.history_rewrites;
     self.last_request_ladder_spent = false; // only this compaction's request may set it
-    self.autocompact(recovery_meter);
+    const server = @import("agent_server_compact.zig");
+    server.autocompactForRequest(self, recovery_meter, server.enabled(self.provider)) catch |err| switch (err) {
+        // A terminal resolver error on a standalone POST has no request() ladder.
+        error.ApiError => self.last_request_ladder_spent = true,
+        error.RunBudgetExhausted => return err,
+    };
     if (afterCompaction(self.last_request_ladder_spent, self.history_rewrites != rewrites) == .send) return;
+    try @import("agent_request_scratch.zig").preserveFailedRequest(self);
     const cause = self.last_api_error orelse "the compaction request gave up";
-    self.last_api_error = std.fmt.allocPrint(self.arena, ended_text ++ "{s}", .{cause}) catch ended_text ++ "see the trace";
+    try self.sayApiError(ended_text ++ "{s}", .{cause});
     if (self.tracer) |tr| tr.note("compact", "forced compaction spent its retry ladder; answer not resent (#1930)");
     return error.ApiError;
 }

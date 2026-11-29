@@ -1,57 +1,69 @@
 #!/usr/bin/env python3
-"""#1930: a forced compaction that gave up on transport is not followed by a
-second full-size request with a fresh retry ladder.
+"""Offline #1930 guard: ACP and the line REPL stop after one failed compaction.
 
-Against a scripted loopback codex Responses mock (SSE), with fake credentials:
-
-1. the first reply carries an opaque compaction item, as an in-stream
-   compaction would; later replies report usage at 97% of the window;
-2. once history is anchored on that item and the meter is near the wall,
-   the pre-send gate forces an in-stream compaction (threshold 1000);
-3. from that request on the mock drops every connection, an outage that
-   does not depend on the payload.
-
-Expected (ADR 0356): once the compaction request has exhausted its transport
-retries, the turn ends with a compaction-failed error. It does not send the
-essentially unchanged answer request again under a reset retry budget, and
-nothing else is sent after the turn ends.
+A loopback Responses server drops every connection starting at the first
+forced compaction. On the next explicit retry the endpoint returns; the old
+opaque state must still reach compaction and its replacement must reach the
+answer. A reachable but unusable compaction reply must not block the answer.
 
 Usage: python3 scripts/test-acp-compaction-failure-resend.py [path/to/graff]
 """
-import importlib.util, json, os, sys, tempfile, time
+import importlib.util
+import json
+import os
+import select
+import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "scripts"))
-from codex_ws_mock import CodexMock  # noqa: E402
+from codex_ws_mock import CodexMock
 
-spec = importlib.util.spec_from_file_location("reload_count", REPO / "scripts" / "test-acp-reload-compaction-count.py")
+spec = importlib.util.spec_from_file_location(
+    "reload_count", Path(__file__).with_name("test-acp-reload-compaction-count.py")
+)
 reload_count = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reload_count)
-Acp, threshold = reload_count.Acp, reload_count.threshold
-
+Acp, GRAFF, threshold = reload_count.Acp, reload_count.GRAFF, reload_count.threshold
+MODEL = "codex/gpt-5.5"
 BLOB = "C" * 24_000
+RECOVERED = "recovered-opaque-state"
+ANSWER = "fixture answer received"
+# Cross 95% with new user input, not before the REPL sits at its next prompt.
+PROMPT = "please finish the fourth fixture turn: " + "synthetic context grain " * 80 + "ready"
+
+
+def forced(req):
+    return threshold(req.body) == 1000
+
+
+def has_blob(req, blob):
+    return any(i.get("encrypted_content") == blob for i in req.body.get("input", []) if isinstance(i, dict))
 
 
 class Script:
     def __init__(self):
+        self.mode = "warm"
         self.emitted = False
         self.input_tokens = 10_000
-        self.failing = False
+        self.dropping = False
 
     def raw(self, req):
-        if threshold(req.body) == 1000:
-            self.failing = True
-        return b"" if self.failing else None  # close without a response
+        if self.mode == "outage" and forced(req):
+            self.dropping = True
+        return b"" if self.mode == "outage" and self.dropping else None
 
     def __call__(self, req):
         n = req.ordinal
         reply = {"type": "message", "id": f"msg_{n}", "status": "completed", "role": "assistant",
-                 "content": [{"type": "output_text", "text": "ok", "annotations": []}]}
+                 "content": [{"type": "output_text", "text": ANSWER, "annotations": []}]}
         out = [reply]
         if not self.emitted:
             self.emitted = True
-            out = [{"type": "compaction", "id": "cmp_1", "encrypted_content": BLOB}, reply]
+            out.insert(0, {"type": "compaction", "id": "cmp_1", "encrypted_content": BLOB})
+        if self.mode == "recovery" and forced(req):
+            out = [{"type": "compaction", "id": "cmp_2", "encrypted_content": RECOVERED}]
         usage = {"input_tokens": self.input_tokens, "input_tokens_details": {"cached_tokens": 0},
                  "output_tokens": 1, "total_tokens": self.input_tokens + 1}
         events = [{"type": "response.output_item.done", "output_index": i, "item": it} for i, it in enumerate(out)]
@@ -59,69 +71,129 @@ class Script:
         return events
 
 
-def main():
+def fixture(tmp, port):
+    home, cwd = tmp / "home", tmp / "work"
+    cwd.mkdir()
+    (home / ".harness").mkdir(parents=True)
+    (home / ".harness" / "settings.json").write_text(json.dumps({"ai_title": False, "skills": {"codedbpro": False}}))
+    (tmp / "mcp.json").write_text('{"mcpServers":{}}')
+    codex_home = home / "codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "mock", "account_id": "acct"}}))
+    unset = [k for k in os.environ if k.endswith("_API_KEY") or k.startswith(("GRAFF_", "CODEX_", "HARNESS_"))]
+    env = {"HOME": str(home), "NO_COLOR": "1", "GRAFF_FLEET": "off", "GRAFF_NO_TELEMETRY": "1",
+           "GRAFF_LEARN_AUTO": "off", "GRAFF_BEHAVIOR_UPLOAD": "off", "GRAFF_MCP_CONFIG": str(tmp / "mcp.json"),
+           "GRAFF_FLAKE_RETRY_MS": "10", "CODEX_HOME": str(codex_home), "GRAFF_CODEX_WS": "off",
+           "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses"}
+    return cwd, env, [k for k in unset if k not in env]
+
+
+def run_case(label, mock, script, prompt, window, mode):
+    script.input_tokens = window * 95 // 100 - 100
+    prompt("second fixture turn")
+    prompt("third fixture turn")
+    assert not any(forced(q) for q in mock.recorded_requests()), f"{label}: preflight fired before the fixture was warm"
+    before = len(mock.recorded_requests())
+    script.mode = mode
+    result, text = prompt(PROMPT)
+    ended = len(mock.recorded_requests())
+    time.sleep(0.3)
+    sent = mock.recorded_requests()[before:]
+    n_force = sum(forced(q) for q in sent)
+    n_answer = len(sent) - n_force
+    print(f"{label} {mode}: {n_force} forced-compaction + {n_answer} answer attempts; {len(sent) - (ended - before)} after prompt settled", flush=True)
+    assert len(sent) == ended - before, f"{label}: a request went out after the turn settled"
+    if mode == "unusable":
+        assert (n_force, n_answer) == (1, 1) and result and ANSWER in text, (label, text)
+        assert has_blob(sent[-1], BLOB), f"{label}: unusable compaction discarded its opaque history"
+        return
+
+    # Recover even on a red build so the failed run still records actual counts.
+    script.mode, script.input_tokens = "recovery", 10_000
+    before = len(mock.recorded_requests())
+    recovered, reply = prompt(PROMPT)
+    sends = mock.recorded_requests()[before:]
+    print(f"{label} explicit retry: {sum(forced(q) for q in sends)} forced-compaction + {sum(not forced(q) for q in sends)} answer attempts", flush=True)
+    assert (n_force, n_answer) == (6, 0), f"{label}: expected one compaction retry ladder only, got {n_force} forced + {n_answer} answers"
+    assert not result and "Context compaction failed" in text and "HttpConnectionClosing" in text, (label, text)
+    assert all(has_blob(q, BLOB) for q in sent), f"{label}: old opaque state was lost during retries"
+    assert recovered and ANSWER in reply, (label, reply)
+    assert len(sends) == 2 and forced(sends[0]) and not forced(sends[1]), f"{label}: retry did not compact then answer"
+    assert has_blob(sends[0], BLOB) and has_blob(sends[1], RECOVERED), f"{label}: retry did not preserve and replace the opaque state"
+    assert PROMPT in json.dumps(sends[0].body["input"]), f"{label}: identical explicit retry did not reach the provider"
+
+
+def run(surface, mode, window):
     script = Script()
     mock = CodexMock(events_for_request=script, raw_for_request=script.raw)
     port = mock.start()
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        home, cwd = tmp / "home", tmp / "work"
-        cwd.mkdir(parents=True)
-        (home / ".harness").mkdir(parents=True)
-        (home / ".harness" / "settings.json").write_text(json.dumps({"ai_title": False, "skills": {"codedbpro": False}}))
-        (tmp / "mcp.json").write_text('{"mcpServers":{}}')
-        codex_home = home / "codex"
-        codex_home.mkdir()
-        (codex_home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "mock", "account_id": "acct"}}))
-        env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY") and not k.startswith(("GRAFF_", "CODEX_", "HARNESS_"))}
-        env.update(HOME=str(home), NO_COLOR="1", GRAFF_FLEET="off", GRAFF_NO_TELEMETRY="1", GRAFF_LEARN_AUTO="off",
-                   GRAFF_BEHAVIOR_UPLOAD="off", GRAFF_MCP_CONFIG=str(tmp / "mcp.json"), GRAFF_FLAKE_RETRY_MS="10",
-                   CODEX_HOME=str(codex_home), GRAFF_CODEX_WS="off",
-                   GRAFF_CODEX_URL=f"http://127.0.0.1:{port}/backend-api/codex/responses")
-        acp = Acp(cwd, env, "codex/gpt-5.5")
-        try:
-            acp.request("initialize", {"protocolVersion": 1})
-            sid = acp.request("session/new", {"cwd": str(cwd), "mcpServers": []})["result"]["sessionId"]
-            _, size = acp.prompt(sid, "start")[-1]
-            script.input_tokens = size * 97 // 100
-            for text in ("second", "third"):
-                acp.prompt(sid, text)
-            assert not script.failing, "compaction was forced before history was anchored on the item"
-            before = len(mock.recorded_requests())
-            failed = acp.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "fourth"}]}, timeout=180)
-            ended = len(mock.recorded_requests())
-            time.sleep(1.0)  # anything sent after the turn ended (a post-failure compaction) would land here
-            after = len(mock.recorded_requests()) - ended
-        finally:
-            acp.close()
-            mock.stop()
-    turn = mock.recorded_requests()[before:ended]
-    forced = [q for q in turn if threshold(q.body) == 1000]
-    first = turn.index(forced[0]) if forced else None
-    resent = [q for q in turn[first:] if threshold(q.body) != 1000] if forced else []
-    sizes = sorted({len(json.dumps(q.body)) for q in turn})
-    summary = (f"turn sent {len(turn)} request(s): {len(forced)} forced-compaction attempt(s), then "
-               f"{len(resent)} answer attempt(s) after the compaction failed; body sizes {sizes[0]}..{sizes[-1]} bytes; "
-               f"prompt {'errored' if 'error' in failed else 'ended ' + str((failed.get('result') or {}).get('stopReason'))}")
+    try:
+        with tempfile.TemporaryDirectory(prefix="graff-compaction-gate-") as tmp:
+            cwd, env, unset = fixture(Path(tmp), port)
+            if surface == "ACP":
+                acp = Acp(cwd, {**{k: v for k, v in os.environ.items() if k not in unset}, **env}, MODEL)
+                try:
+                    acp.request("initialize", {"protocolVersion": 1})
+                    sid = acp.request("session/new", {"cwd": str(cwd), "mcpServers": []})["result"]["sessionId"]
+
+                    def prompt(text):
+                        mark = len(acp.events)
+                        r = acp.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}, timeout=45)
+                        ok = (r.get("result") or {}).get("stopReason") == "end_turn"
+                        return ok, json.dumps(acp.events[mark:] if ok else r)
+
+                    _, window = acp.prompt(sid, "start fixture conversation")[-1]
+                    run_case(surface, mock, script, prompt, window, mode)
+                finally:
+                    acp.close()
+            else:
+                # Test the actual line loop, not the terminal editor. A local
+                # slash command queued after each prompt is handled only after
+                # the turn (including the REPL's error cleanup) has settled.
+                child_env = {**{k: v for k, v in os.environ.items() if k not in unset}, **env}
+                with subprocess.Popen([str(GRAFF), "repl", "--yolo", "--model", MODEL], cwd=cwd, env=child_env,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as repl:
+                    def prompt(text):
+                        marker = b"graff-fixture-settled"
+                        repl.stdin.write(text.encode() + b"\n/" + marker + b"\n")
+                        repl.stdin.flush()
+                        output = bytearray()
+                        deadline = time.monotonic() + 45
+                        # Match the handler's response, not the echoed input.
+                        while b"unknown command: /" + marker not in output:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0 or not select.select([repl.stdout], [], [], remaining)[0]:
+                                raise AssertionError(f"REPL did not settle: {output[-500:]!r}")
+                            chunk = os.read(repl.stdout.fileno(), 8192)
+                            assert chunk, f"REPL exited before marker: {output[-500:]!r}"
+                            output.extend(chunk)
+                        reply = output.decode(errors="replace")
+                        return ANSWER in reply, reply
+
+                    try:
+                        prompt("start fixture conversation")
+                        run_case(surface, mock, script, prompt, window, mode)
+                        repl.stdin.close()
+                        assert repl.wait(timeout=5) == 0, "REPL did not exit cleanly"
+                    finally:
+                        if repl.poll() is None:
+                            repl.kill()
+    finally:
+        mock.stop()
+    return window
+
+
+def main():
+    # Ask ACP for the actual model window once on a working path and reuse it in REPL.
+    window = run("ACP", "unusable", None)
     problems = []
-    if not forced:
-        problems.append("setup: the pre-send gate never forced a compaction")
-    if resent:
-        problems.append(f"after the forced compaction gave up, the turn resent the answer request {len(resent)} time(s)")
-    if "error" not in failed and (failed.get("result") or {}).get("stopReason") == "end_turn":
-        problems.append("the turn reported success during a total outage")
-    elif "Context compaction failed" not in json.dumps(failed):
-        problems.append(f"the turn did not end with the compaction-failed error: {json.dumps(failed)[:300]}")
-    if after:
-        problems.append(f"{after} request(s) went out after the failed turn ended")
-    if problems and not forced:
-        sys.exit("FAIL (setup) " + summary)
+    for surface in ("ACP", "REPL"):
+        try:
+            run(surface, "outage", window)
+        except AssertionError as err:
+            problems.append(f"{surface}: {err}")
     if problems:
-        print(f"FAIL (#1930): {summary}")
-        for p in problems:
-            print("  - " + p)
-        sys.exit(1)
-    print(f"ok (#1930): {summary}")
+        sys.exit("\n".join(problems))
 
 
 if __name__ == "__main__":

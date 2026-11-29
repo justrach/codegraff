@@ -7,6 +7,12 @@ const empty_completion = @import("agent_empty_completion.zig");
 const turn_inbox = @import("turn_inbox.zig");
 
 pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![]const u8 {
+    var nanocua_turn: @import("nanocua_turn.zig").Turn = .{};
+    self.nanocua_turn = &nanocua_turn;
+    defer {
+        self.nanocua_turn = null;
+        nanocua_turn.close(self.io);
+    }
     defer @import("jev_effort_state.zig").finishTurn(self);
     errdefer self.jev_effort_pending.invalidate(self.io);
     @import("jev_auto.zig").beginTurn(self); // ADR 0246: Jev picks this turn's effort; finishTurn puts it back
@@ -20,6 +26,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     var length: @import("agent_length.zig").State = .{};
     self.empty_completion_retries = 0;
     self.length_cutoffs = 0; // agent_length_cutoff.zig: rewinds this turn
+    self.last_request_ladder_spent = false;
     self.completed = null;
     self.yielded = null;
     self.read_miss.reset();
@@ -68,7 +75,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             // threshold, a transient/empty summary must not immediately drop
             // real history. Destructive recovery is reserved for >=95%.
             // #1930: a compaction that spent its retry ladder on an unchanged
-            // history ends the turn here rather than resend it (ADR 0356).
+            // history ends the turn here rather than resend it (ADR 0361).
             const recovery_meter = self.effectiveContextTokens();
             defer self.closeCodexWs();
             try @import("compact_send_gate.zig").compact(self, recovery_meter);

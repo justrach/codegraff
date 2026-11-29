@@ -1,4 +1,4 @@
-# 0356. A compaction that spent its retry ladder ends the turn
+# 0361. A compaction that spent its retry ladder ends the turn
 
 Status: accepted 2026-11-27
 
