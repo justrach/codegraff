@@ -10,7 +10,7 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
-## v0.302.74.83
+## v0.302.74.84
 
 - Run `graff learn roster-grid` offline or replay a saved worker comparison without changing agent defaults. Retained-worker reminders remain opt-in.
 

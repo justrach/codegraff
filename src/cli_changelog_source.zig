@@ -5,7 +5,7 @@
 pub const changelog_text =
     \\What's new
     \\──────────
-    \\0.302.74.83
+    \\0.302.74.84
     \\  • Compare worker reuse with the offline roster grid or replay saved attempts.
     \\
     \\0.302.74.82

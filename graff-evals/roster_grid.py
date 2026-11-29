@@ -266,10 +266,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 1 <= args.timeout <= 300 or (args.case and len(set(args.case)) != len(args.case)):
         parser.error('invalid timeout or repeated case')
-    if args.live and os.name == 'nt':
-        parser.error('live trials require POSIX process-group supervision; offline and replay are available')
     if args.live and not all((args.provider, args.lead_model, args.worker_model)):
         parser.error('--live requires --provider, --lead-model and --worker-model')
+    if args.live and os.name == 'nt':
+        parser.error('live trials require POSIX process-group supervision; offline and replay are available')
     os.umask(0o077)
     success = True
     if args.live:

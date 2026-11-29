@@ -243,16 +243,19 @@ jobs:
       - name: Expired codex token recovered mid-turn, retry carries it (#402)
         run: python3 scripts/test-codex-auth-recovery.py zig-out/bin/graff
 
-      - name: Release builds leave graff learn out
+      - name: Release builds keep the standalone grid without the policy engine
         run: |
           zig build graff -Dlearn=false --prefix "$RUNNER_TEMP/no-learn"
           if "$RUNNER_TEMP/no-learn/bin/graff" learn status 2>"$RUNNER_TEMP/learn.err"; then
             echo "graff learn ran in a -Dlearn=false build" >&2; exit 1
           fi
           grep -q 'not included in this build' "$RUNNER_TEMP/learn.err"
-          if "$RUNNER_TEMP/no-learn/bin/graff" --help | grep -q 'graff learn'; then
-            echo "--help lists graff learn in a -Dlearn=false build" >&2; exit 1
+          "$RUNNER_TEMP/no-learn/bin/graff" --help >"$RUNNER_TEMP/no-learn.help"
+          if grep -Fq 'graff learn [help]' "$RUNNER_TEMP/no-learn.help"; then
+            echo "--help lists the policy engine in a -Dlearn=false build" >&2; exit 1
           fi
+          grep -Fq 'graff learn roster-grid' "$RUNNER_TEMP/no-learn.help"
+          python3 scripts/test-roster-grid-package.py --graff "$RUNNER_TEMP/no-learn/bin/graff"
 
       - name: SDK generation drift
         run: |
