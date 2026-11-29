@@ -239,12 +239,12 @@ const default_telemetry_endpoint: []const u8 = @import("build_options").telemetr
 const cli = @import("cli.zig");
 // CLI flag parsing (the Flags struct) lives in args.zig; main() calls args.parse once and reads flags.<name> throughout.
 const args = @import("args.zig");
-// Post-arg-parse setup (resolveKeys, buildSystemPrompt, early subcommand dispatch) lives in startup.zig; everything after credentials/http.Client exist lives in sibling session_start.zig.
 const startup = @import("startup.zig");
 const startup_timing = @import("startup_timing.zig"); // .shutdown_trace re-exports #364's teardown-phase stamps (this file is at the 600-line cap and cannot spare an import line)
 const session_start = @import("session_start.zig");
 const session_run = @import("session_run.zig");
 pub fn main(init: std.process.Init) !void {
+    if (comptime !@import("build_options").minimal) if (try @import("roster_grid_cli.zig").maybeRun(init)) return;
     if ((comptime @import("build_options").acp) and init.environ_map.get("GRAFF_AGENT_OBSERVER") != null) return @import("acp_agents.zig").run(init);
     if (try @import("external_tui.zig").maybeRun(init)) return;
     var boot: @import("acp_early.zig").Boot = .{ .inner = startup_timing.Tracker.init(startup_timing.shutdown_trace.arm(init.io, init.environ_map), init.environ_map.get("GRAFF_BOOT_DEBUG") != null) }; // #364: arm() passes io through, so the teardown below stamps phases without a line of its own; every mark is also an ACP early-initialize check
@@ -589,7 +589,7 @@ test { // ── Unit tests (`zig build test`): pull in tests from imported modu
     _ = .{ @import("goal_todo.zig"), @import("todo_cancel.zig") };
     _ = @import("goal_pacing.zig");
     _ = .{ @import("presence_accord.zig"), @import("peer_idle.zig"), @import("acp_idle.zig"), @import("presence_chan.zig"), @import("presence_record.zig"), @import("daddy.zig"), @import("peer_inbox_content_test.zig"), @import("peer_inbox_failure_test.zig"), @import("peer_inbox_storage_test.zig"), @import("peer_inbox_sequence_test.zig"), @import("peer_inbox_snapshot_test.zig") };
-    _ = .{ @import("acp_agents.zig"), @import("repo_context_tests.zig"), @import("session_select.zig") };
+    _ = .{ @import("acp_agents.zig"), @import("repo_context_tests.zig"), @import("session_select.zig"), @import("worker_roster.zig") };
     _ = .{ @import("subagent_activity.zig"), @import("subagent_steer.zig"), @import("subagent_interactive.zig"), @import("subagent_recovery.zig"), @import("subagent_retained.zig"), @import("subagent_history.zig"), @import("subagent_history_copy.zig"), @import("subagent_history_tests.zig"), @import("subagent_run_tests.zig"), @import("subagent_plan_ladder_tests.zig"), @import("subagent_pin_note_tests.zig"), @import("workflow_synthesis.zig") };
     _ = .{ @import("acp_agent_activity.zig"), @import("acp_subagent_live.zig"), @import("acp_subagent_reason_tests.zig"), @import("subagent_reason.zig"), @import("acp_line_writer.zig"), @import("acp_early.zig") };
     _ = .{ @import("acp_replay.zig"), @import("python_version.zig"), @import("jev_auto.zig"), @import("background_wait.zig"), @import("gateway_compact_tests.zig") };

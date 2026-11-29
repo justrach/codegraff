@@ -5,6 +5,9 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.83
+    \\  • Compare worker reuse with the offline roster grid or replay saved attempts.
+    \\
     \\0.302.74.82
     \\  • Select a service tier at launch or for delegated work.
     \\  • Preserve context counts across reloads and report delegated worker failures.

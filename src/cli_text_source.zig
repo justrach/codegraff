@@ -2,7 +2,7 @@
 
 pub const changelog_text = @import("cli_changelog_source.zig").changelog_text;
 
-/// Release builds leave `graff learn` out (build option `learn`).
+/// Release builds omit the full learning engine, but retain the standalone grid.
 const learn_usage = if (@import("build_options").learn)
     "  graff learn [help]                local mutate/evaluate/promote/rollback engine\n"
 else
@@ -42,7 +42,7 @@ pub const usage_text =
     \\  graff extensions invoke ID ACTION  invoke a declared native panel action
     \\  graff computer [status|install|stop|off|allow|grant|open]  nanocua's switches (macOS)
     \\
-++ learn_usage ++
+++ learn_usage ++ (if (@import("build_options").minimal) "" else "  graff learn roster-grid           compare worker reuse offline or replay saved attempts\n") ++
     \\  graff worktree list              list -w tabs and experiment-pool trees (tagged)
     \\  graff worktree create <name> [base]  mint a task workspace from the remote base (origin/main after fetch; optional base)
     \\  graff worktree run <name>        run the workspace run script from that checkout

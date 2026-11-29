@@ -137,6 +137,16 @@ pub fn build(b: *std.Build) void {
         }),
         .filters = test_filters,
     });
+    // The standalone grid does not pull the policy-learning engine into release builds.
+    if (!minimal) {
+        const pack = b.addSystemCommand(&.{"python3"});
+        pack.addFileArg(b.path("scripts/pack-roster-grid.py"));
+        const archive = pack.addOutputFileArg("roster_grid.pyz");
+        for ([_][]const u8{ "roster_grid", "roster_archive", "roster_graff", "roster_fx", "reader_adapters", "subagent_split" }) |name|
+            pack.addFileArg(b.path(b.fmt("graff-evals/{s}.py", .{name})));
+        app_mod.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
+        unit_tests.root_module.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
+    }
     unit_tests.root_module.addOptions("build_options", opts);
     unit_tests.root_module.addImport("accord", accord_mod);
     unit_tests.root_module.addImport("http_zig", http_zig_mod);
@@ -309,6 +319,15 @@ pub fn build(b: *std.Build) void {
     const subagent_fork_test = b.addSystemCommand(&.{ "python3", "scripts/test-subagent-fork.py" });
     subagent_fork_test.addArtifactArg(exe);
     test_step.dependOn(&subagent_fork_test.step);
+    const worker_roster_test = b.addSystemCommand(&.{ "python3", "scripts/test-worker-roster.py", "--graff" });
+    worker_roster_test.addArtifactArg(exe);
+    test_step.dependOn(&worker_roster_test.step);
+    test_step.dependOn(&b.addSystemCommand(&.{ "python3", "-m", "unittest", "discover", "-s", "graff-evals", "-p", "test_roster*.py" }).step);
+    if (!minimal) {
+        const stock_grid = b.addSystemCommand(&.{ "python3", "scripts/test-roster-grid-package.py", "--graff" });
+        stock_grid.addArtifactArg(exe);
+        test_step.dependOn(&stock_grid.step);
+    }
     const workflow_synthesis_test = b.addSystemCommand(&.{ "python3", "scripts/test-workflow-synthesis.py" });
     workflow_synthesis_test.addArtifactArg(exe);
     test_step.dependOn(&workflow_synthesis_test.step);

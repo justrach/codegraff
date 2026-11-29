@@ -17,7 +17,7 @@ Columns, in seconds from the start of the run:
   tail          last child finish to the end of the run: integration and checks
 
 A graff child is read from its `subagent` trace line (ms and finish time);
-older traces fall back to the child's model calls.
+missing child identities or timings are left unknown.
 """
 import collections
 import glob
@@ -34,25 +34,76 @@ def graff_run(sandbox):
     traces = sorted(glob.glob(os.path.join(sandbox, ".graff", "traces", "*.jsonl")))
     if not traces:
         return None
-    ev = [json.loads(line) for line in open(traces[-1]) if line.strip()]
-    root_api = [(e["t"] - e.get("ms", 0), e["t"]) for e in ev if e.get("ev") == "api" and e.get("agent") == "repl"]
-    spawns = [e["t"] for e in ev if e.get("ev") == "tool" and e.get("name") == "subagent" and not e.get("from_sub")]
-    waits = [e.get("ms", 0) for e in ev if e.get("ev") == "tool" and e.get("name") == "agent_output" and not e.get("from_sub")]
-    calls = collections.Counter(e.get("agent") for e in ev if e.get("ev") == "api" and e.get("agent") not in (None, "repl"))
-    spans = {}
-    for e in ev:
-        if e.get("ev") == "subagent":
-            m = re.search(r"label=(.*?) ms=(\d+)", e.get("detail", ""))
-            if m:
-                spans[m.group(1)] = (e["t"] - int(m.group(2)), e["t"], calls.get(m.group(1), 0))
-    if not spans:
-        kids = collections.defaultdict(list)
-        for e in ev:
-            if e.get("ev") == "api" and e.get("agent") not in (None, "repl", "?"):
-                kids[e["agent"]].append((e["t"] - e.get("ms", 0), e["t"]))
-        spans = {k: (min(a for a, _ in v), max(b for _, b in v), len(v)) for k, v in kids.items()}
-    end = max([b for _, b in root_api] + [s[1] for s in spans.values()] + [0])
-    return summary(end, len(root_api), sum(b - a for a, b in root_api), sum(waits), spawns, spans)
+    with open(traces[-1]) as trace:
+        return graff_rows([json.loads(line) for line in trace if line.strip()])
+
+
+def graff_rows(rows, end_ms=None):
+    """Summarize trace rows; child_events contain id, label, start_ms, end_ms, calls.
+
+    Child timings require a finish record with an identity and duration. Calls
+    lacking an unambiguous identity are not attributed; calls=None means
+    unknown. Without end_ms, tail ends at the latest observed root API or
+    child finish, not necessarily the actual end of the run.
+    """
+    root_api = []
+    waits = [e.get("ms", 0) for e in rows if e.get("ev") == "tool"
+             and e.get("name") == "agent_output" and not e.get("from_sub")]
+    children = {}
+    for e in rows:
+        if e.get("ev") != "subagent":
+            continue
+        m = re.search(r"^(sa-[\w-]+)\s+(?:ok|failed)\s+label=(.*?)\s+ms=(\d+)(?:\s|$)", e.get("detail", ""))
+        if not m or not isinstance(e.get("t"), (int, float)):
+            continue
+        ident, label, duration = m.group(1), m.group(2), int(m.group(3))
+        children[ident] = {"id": ident, "label": label, "start_ms": e["t"] - duration,
+                           "end_ms": e["t"], "calls": 0}
+
+    labels = collections.Counter(c["label"] for c in children.values())
+    by_label = {c["label"]: c for c in children.values() if labels[c["label"]] == 1}
+    ambiguous = set()
+    unknown_api = False
+    for e in rows:
+        if e.get("ev") != "api":
+            continue
+        ident = e.get("worker_id") or e.get("child_id")
+        label = e.get("agent")
+        from_sub = e.get("from_sub")
+        if ident:
+            if ident in children:
+                children[ident]["calls"] += 1
+            else:
+                unknown_api = True
+        elif from_sub is False or (from_sub is None and label in ("main", "repl") and label not in labels):
+            root_api.append(e)
+        elif label in ("main", "repl") and from_sub is None:
+            ambiguous.add(label)  # an old label-only row could be a root call
+        elif label in by_label:
+            by_label[label]["calls"] += 1
+        elif label in labels:
+            ambiguous.add(label)
+        elif from_sub is True or label not in (None, "?"):
+            unknown_api = True
+    for c in children.values():
+        if c["label"] in ambiguous:
+            c["calls"] = None
+    spans = {ident: (c["start_ms"], c["end_ms"], c["calls"] or 0)
+             for ident, c in children.items()}
+    starts = [c["start_ms"] for c in children.values()]
+    observed_end = max([e["t"] for e in root_api if isinstance(e.get("t"), (int, float))]
+                       + [c["end_ms"] for c in children.values()] + [0])
+    out = summary(end_ms if end_ms is not None else observed_end, len(root_api),
+                  sum(e.get("ms", 0) for e in root_api), sum(waits), starts, spans)
+    if ambiguous or unknown_api:
+        out.pop("child_calls", None)
+    if not children and any(e.get("ev") == "subagent" or
+                            (e.get("ev") == "api" and
+                             (e.get("from_sub") or e.get("agent") not in (None, "?", "main", "repl")))
+                            for e in rows):
+        out.pop("children", None)
+    out["child_events"] = list(children.values())
+    return out
 
 
 def codex_run(path):

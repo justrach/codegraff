@@ -482,6 +482,7 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     const interrupted = if (activity) |*recorder| @import("subagent_activity.zig").interruptRequested(ctx.io, recorder.dir, sub_id) else false;
     child_state = if (interrupted) "cancelled" else if (report) |_| (if (run_ok) "completed" else "failed") else |err| (if (err == error.Interrupted or err == error.Canceled) "cancelled" else "failed");
     child_why.record(child_state, report, agent.last_api_error, attempts);
+    if (run_ok and !interrupted and retained_failure == null) if (ctx.retained_worker) |state| @import("worker_roster.zig").completed(ctx.io, state);
     if (activity) |*recorder| recorder.finish(run_ok, if (report) |r| r else |_| (agent.last_api_error orelse "Sub-agent failed"));
     if (wf_task) {
         // The sa- id (shared with agent_usage) pairs parallel workflow rows;

@@ -26,4 +26,5 @@ test "compressed CLI help respects the learn configuration" {
     try print(std.testing.allocator, &out.writer, true, "unused");
     const learn_line = "  graff learn [help]                local mutate/evaluate/promote/rollback engine\n";
     try std.testing.expectEqual(@import("build_options").learn, std.mem.indexOf(u8, out.written(), learn_line) != null);
+    try std.testing.expectEqual(!@import("build_options").minimal, std.mem.indexOf(u8, out.written(), "graff learn roster-grid") != null);
 }

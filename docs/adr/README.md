@@ -384,6 +384,7 @@ record only when you need the evidence or the edge cases.
 | [0356](0356-compound-simulator-tests-check-pasteboard-sync.md) | Compound Simulator workflows verify clipboard synchronization, paste and the resulting app behavior in sequence. |
 | [0359](0359-count-logical-calls-and-disable-resends-separately.md) | Model-call permits count logical calls. An opt-in flag disables in-call resends, and terminal DNS failure in same-origin server compaction ends preflight without a second retry ladder. |
 | [0360](0360-scope-bundled-input-to-a-graff-turn.md) | A separate bundled NanoCUA input grant follows the turn-owned connection. Other MCP clients retain the connection scope in ADR 0354. |
+| [0363](0363-worker-reuse-grid-is-not-runtime-promotion.md) | The worker grid ships independently of the policy-learning engine. Its results do not change runtime defaults. |
 
 ## When to write one
 
