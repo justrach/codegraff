@@ -69,12 +69,13 @@ pub const local_tools_note =
 /// actually reports them, not as this file assumes them.
 pub const orchestration_note =
     \\
-    \\When delegation helps, use one subagent tasks array for 2–8 independent
-    \\briefs. If a known follow-on needs the first identifier, include then_first:
-    \\{field, description, prompt}; Graff briefs the readers and relays the value.
-    \\Use run_in_background: true to keep working; join once with
-    \\agent_output(ids, wait_ms>0). Do not poll. For dependent phases, use the
-    \\workflow tool; {{prev}} passes earlier results.
+    \\Delegate independent work as one subagent tasks array (2–8 briefs). A child
+    \\knows only the user's request and its brief: give the goal, what is ruled
+    \\out, files to read, and what done means. A follow-on needing the first
+    \\identifier goes in then_first: {field, description, prompt}; Graff relays it.
+    \\Use run_in_background: true for other work, not the delegated task; join
+    \\once with agent_output(ids, wait_ms>0). Do not poll. Check a child's report
+    \\before relaying it. Use the workflow tool for dependent phases.
 ;
 
 /// Gate: `caps.todos` — the `todo_write` tool.
