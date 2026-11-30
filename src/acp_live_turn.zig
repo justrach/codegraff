@@ -207,7 +207,23 @@ pub const LiveTurn = struct {
         // Match REPL expansion order: review, issue brief, then goal pacing.
         const base_prompt = review_prompt orelse if (issue_report) |report| try @import("issue_cmd.zig").userText(arena, report) else if (auto) |invocation| invocation.prompt else text;
         const prompt = try @import("goal_state.zig").applyGoalSteering(arena, self.root, base_prompt);
-        switch (try @import("turn_dedup.zig").enqueue(self.root, arena, self.out, prompt)) {
+        // The shared enqueue path can print line-REPL notices. A worker waking
+        // the root must never put that bare text on the JSON-RPC transport.
+        var notices: Io.Writer.Allocating = .init(arena);
+        defer notices.deinit();
+        const enqueued = try @import("turn_dedup.zig").enqueue(self.root, arena, &notices.writer, prompt);
+        if (enqueued != .stuck and notices.written().len != 0) {
+            const visible = std.mem.trim(u8, try @import("acp_engine.zig").stripSgr(arena, notices.written()), " \t\r\n");
+            if (visible.len != 0) {
+                output_lock.lockUncancelable(self.root.io);
+                defer output_lock.unlock(self.root.io);
+                if (@import("acp_v2.zig").on()) {
+                    try proto.writeNotification(self.out, "session/update", .{ .sessionId = self.session_id, .update = .{ .sessionUpdate = "notice", .severity = "info", .title = visible } });
+                } else try proto.writeSessionUpdate(self.out, self.session_id, visible);
+                try self.out.flush();
+            }
+        }
+        switch (enqueued) {
             .started => {},
             .skipped => return "",
             .stuck => return @import("turn_dedup.zig").stuck_text,

@@ -235,7 +235,14 @@ class Acp:
         while time.monotonic() < deadline:
             while b"\n" in self.buffer:
                 line, self.buffer = self.buffer.split(b"\n", 1)
-                row = json.loads(line)  # Malformed/contaminated stdout fails the test.
+                try:
+                    row = json.loads(line)
+                except (ValueError, UnicodeError) as err:
+                    # Keep rejecting malformed stdout; identify blank, partial
+                    # and non-protocol frames without dumping their content.
+                    raise AssertionError(f"invalid ACP frame after {len(self.seen)} frames: "
+                                         f"bytes={len(line)} first_byte={line[:1].hex()} "
+                                         f"offset={getattr(err, 'pos', getattr(err, 'start', None))}") from err
                 self.seen.append(row)
                 self.validate(row)
                 if predicate(row):

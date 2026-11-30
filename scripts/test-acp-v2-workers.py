@@ -275,6 +275,16 @@ def detached_batch(binary):
                     if (u := session_update(row, children["alpha"], "state_update")) is not None
                     and u.get("state") == "idle")
 
+                # Let alpha's notification actually wake the idle root before
+                # beta exits. Every frame up to and including that autonomous
+                # turn must be valid JSONL, not line-REPL status text.
+                wake_start = acp.seen.index(remaining) + 1
+                wait_parent(acp, parent, lambda u: u.get("state") == "idle" and
+                            u.get("stopReason") == "end_turn", start=wake_start)
+                wake_rows = acp.seen[wake_start:]
+                assert ROOT_REPLY in json.dumps(updates(wake_rows, parent, "agent_message_chunk"))
+                assert any(u.get("severity") == "info" and "continuing" in u.get("title", "")
+                           for u in updates(wake_rows, parent, "notice")), wake_rows
                 split = len(acp.seen)
                 model.release["beta"].set()
                 cleared = wait_parent(acp, parent, lambda u: "background" in u and
