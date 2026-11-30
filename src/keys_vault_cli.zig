@@ -134,7 +134,18 @@ fn parse(args: []const []const u8) error{Usage}!Opts {
         } else return error.Usage;
     }
     if (o.action.len == 0) return error.Usage;
-    return o;
+    for (actions) |known| if (std.mem.eql(u8, known, o.action)) return o;
+    return error.Usage;
+}
+
+const actions = [_][]const u8{ "status", "enable", "devices", "approve", "remove", "push", "pull", "put", "get" };
+
+/// `graff keys`, `graff keys help` / `--help` / `-h`: the usage is the
+/// answer (stdout, 0). Any other unparsable invocation is a usage error
+/// (stderr, 1; ADR 0374), refused before credentials or the network.
+fn helpRequested(args: []const []const u8) bool {
+    if (args.len == 0) return true;
+    return args.len == 1 and (std.mem.eql(u8, args[0], "help") or std.mem.eql(u8, args[0], "--help") or std.mem.eql(u8, args[0], "-h"));
 }
 
 fn confirm(io: Io, out: *Io.Writer, question: []const u8) bool {
@@ -165,8 +176,10 @@ pub fn command(gpa: Allocator, io: Io, arena: Allocator, home: []const u8, env: 
     const out = &w.interface;
     defer out.flush() catch {};
     const o = parse(args) catch {
-        try out.writeAll(usage);
-        return;
+        if (helpRequested(args)) return out.writeAll(usage);
+        out.flush() catch {};
+        std.debug.print("{s}", .{usage});
+        std.process.exit(1);
     };
     const bearer = env.get("HARNESS_BEARER") orelse {
         try out.writeAll("graff keys: set HARNESS_BEARER (Harness passes it to graff)\n");
@@ -283,6 +296,11 @@ test "splitItem and parse" {
     try std.testing.expectEqualStrings("dev-1", o.arg);
     try std.testing.expect(o.yes);
     try std.testing.expectError(error.Usage, parse(&.{ "status", "--bogus" }));
+    // ADR 0374: an unknown action is refused by parse, before credentials.
+    try std.testing.expectError(error.Usage, parse(&.{"bogus"}));
+    try std.testing.expectError(error.Usage, parse(&.{"help"}));
+    for (actions) |a| _ = try parse(&.{a});
+    try std.testing.expect(helpRequested(&.{}) and helpRequested(&.{"--help"}) and !helpRequested(&.{"bogus"}));
 }
 
 test "providerPath maps graff's logins to their usual files" {

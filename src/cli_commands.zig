@@ -194,6 +194,14 @@ fn distance(a: []const u8, b: []const u8, limit: usize) usize {
     return rows[(a.len + 1) % 3][b.len];
 }
 
+/// The usage line for a command invoked without an operand it cannot do
+/// without, checked in args.parse before any credential or network work;
+/// null when the positionals are well formed (ADR 0374).
+pub fn usageError(positionals: []const []const u8) ?[]const u8 {
+    if (positionals.len == 1 and std.mem.eql(u8, positionals[0], "title")) return "usage: graff title <prompt>";
+    return null;
+}
+
 /// The usage error for `route`'s `.unknown`, on stderr. Exit status 1 like
 /// every other graff usage error (std.process.fatal: unknown flag, missing
 /// flag value, unknown login).

@@ -250,7 +250,7 @@ fn listPorcelain(gpa: Allocator, io: Io) ?process_runner.CappedRun {
 /// under the canonical identity of the checkout you are standing in (#320).
 pub fn listWithAge(gpa: Allocator, io: Io, arena: Allocator, out: *Io.Writer) !void {
     const r = listPorcelain(gpa, io) orelse {
-        try out.writeAll("not a git repository (no worktrees)\n");
+        try out.writeAll("✗ not a git repository (no worktrees)\n");
         return;
     };
     defer {
@@ -280,33 +280,39 @@ pub fn listWithAge(gpa: Allocator, io: Io, arena: Allocator, out: *Io.Writer) !v
 /// unconditional (that is what prune always did); directory removal only
 /// happens when the user names a retention window (#112).
 pub fn pruneCommand(gpa: Allocator, io: Io, arena: Allocator, out: *Io.Writer, args: []const []const u8) !void {
-    const p = runCapped(gpa, io, &.{ "git", "worktree", "prune" }, 8192, 8192, 30_000) catch {
-        try out.writeAll("not a git repository (nothing to prune)\n");
-        return;
-    };
-    gpa.free(p.stdout);
-    gpa.free(p.stderr);
-    try out.writeAll("✓ pruned stale worktree registrations\n");
-
-    const window = parseOlderThanArg(args) orelse {
-        try out.writeAll("  directories left alone — `graff worktree prune older-than <days>` also removes stale ones\n");
-        return;
-    };
-    const older_than_ms = window orelse {
+    // A bad window is a usage error, refused before anything is pruned so the
+    // usage line is the first (status-deciding) line.
+    const window = parseOlderThanArg(args);
+    if (window) |w| if (w == null) {
         try out.writeAll("usage: graff worktree prune [older-than <days>]   (days: a non-negative number)\n");
         return;
     };
+    const p = runCapped(gpa, io, &.{ "git", "worktree", "prune" }, 8192, 8192, 30_000) catch {
+        try out.writeAll("✗ not a git repository (nothing to prune)\n");
+        return;
+    };
+    const pruned = ranOk(p);
+    gpa.free(p.stdout);
+    gpa.free(p.stderr);
+    if (!pruned) {
+        try out.writeAll("✗ not a git repository (nothing to prune)\n");
+        return;
+    }
+    try out.writeAll("✓ pruned stale worktree registrations\n");
+
+    const older_than_ms = (window orelse {
+        try out.writeAll("  directories left alone — `graff worktree prune older-than <days>` also removes stale ones\n");
+        return;
+    }).?;
     try removeStale(gpa, io, arena, out, older_than_ms);
 }
 
 /// null = the window was not asked for; `.?` = null means it was asked for with
 /// a value we refuse.
 ///
-/// Both spellings are accepted on purpose. `older-than <days>` is the one that
-/// works today: args.zig's global flag loop fatals on any unrecognised `--flag`
-/// before a subcommand ever sees it, and only `mcp`/`learn` are on its
-/// pass-everything-through list. `--older-than` is the spelling #112 asks for,
-/// so it is honoured here and lights up as soon as `worktree` joins that list.
+/// Both spellings are accepted: `older-than <days>` and `--older-than <days>`
+/// (#112). `worktree` passes its arguments through args.parse unparsed
+/// (cli_flags.passesThrough, ADR 0374), so the flag spelling reaches here.
 pub fn parseOlderThanArg(args: []const []const u8) ??i64 {
     for (args, 0..) |a, i| {
         const key = std.mem.trimStart(u8, a, "-");

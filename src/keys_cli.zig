@@ -411,8 +411,17 @@ test "StoredKeyScope selects all, one provider, or an exact mask and reads keys 
 pub fn keyCommand(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, args: []const []const u8) !void {
     var obuf: [4096]u8 = undefined;
     var ow = Io.File.stdout().writer(io, &obuf);
-    const out = &ow.interface;
+    var ebuf: [1024]u8 = undefined;
+    var ew = Io.File.stderr().writer(io, &ebuf);
+    const code = try keyCommandTo(io, gpa, arena, home, args, &ow.interface, &ew.interface);
+    try ow.interface.flush();
+    try ew.interface.flush();
+    if (code != 0) std.process.exit(code);
+}
 
+/// `graff key …` against explicit writers: reports on `out`, usage errors and
+/// failures on `err`; returns the exit status (ADR 0374: usage/failure is 1).
+pub fn keyCommandTo(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, args: []const []const u8, out: *Io.Writer, err: *Io.Writer) !u8 {
     if (args.len == 0 or std.mem.eql(u8, args[0], "list")) {
         var stored_keys: provider_mod.Keys = .{ .values = @splat(null) };
         loadMissingStoredKeys(io, gpa, arena, home, &stored_keys, .all);
@@ -422,33 +431,50 @@ pub fn keyCommand(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, ar
             const stored = stored_keys.get(spec.id) != null;
             try out.print("  {s:<14}{s:<22}{s}\n", .{ spec.id, spec.env_key, if (stored) "yes" else "—" });
         }
-        try out.flush();
-        return;
+        return 0;
     }
     if (std.mem.eql(u8, args[0], "set")) {
         if (args.len < 3) {
-            try out.writeAll("usage: graff key set <provider> <key>\n");
-            try out.flush();
-            return;
+            try err.writeAll("usage: graff key set <provider> <key>\n");
+            return 1;
         }
         const provider = args[1];
         const key = args[2];
         if (provider_mod.specFor(provider) == null) {
-            try out.print("unknown provider '{s}' — see /models for valid ids\n", .{provider});
-            try out.flush();
-            return;
+            try err.print("unknown provider '{s}' — `graff key list` shows the valid ids\n", .{provider});
+            return 1;
         }
         if (storeKey(io, gpa, arena, home, provider, key)) {
             const where = if (builtin.os.tag == .macos) "macOS Keychain" else "~/" ++ keys_file;
             try out.print("✓ stored {s} key in the {s}\n", .{ provider, where });
-        } else {
-            try out.writeAll("✗ failed to store key\n");
+            return 0;
         }
-        try out.flush();
-        return;
+        try err.writeAll("✗ failed to store key\n");
+        return 1;
     }
-    try out.writeAll("usage: graff key set <provider> <key>  |  graff key list\n");
-    try out.flush();
+    try err.writeAll("usage: graff key set <provider> <key>  |  graff key list\n");
+    return 1;
+}
+
+test "graff key: usage errors and unknown providers go to stderr with status 1, before any store" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const []const u8{ &.{"bogus"}, &.{"set"}, &.{ "set", "openai" }, &.{ "set", "no-such-provider", "k" } }) |argv| {
+        var out: Io.Writer.Allocating = .init(arena);
+        var err: Io.Writer.Allocating = .init(arena);
+        // HOME "" guarantees nothing could be written even if a path regressed.
+        const code = try keyCommandTo(std.testing.io, std.testing.allocator, arena, "", argv, &out.writer, &err.writer);
+        try std.testing.expectEqual(@as(u8, 1), code);
+        try std.testing.expectEqual(@as(usize, 0), out.written().len);
+        try std.testing.expect(err.written().len > 0);
+    }
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    _ = try keyCommandTo(std.testing.io, std.testing.allocator, arena, "", &.{ "set", "no-such-provider", "k" }, &out.writer, &err.writer);
+    // The hint names the CLI command, not a REPL slash command.
+    try std.testing.expect(std.mem.indexOf(u8, err.written(), "graff key list") != null);
+    try std.testing.expect(std.mem.indexOf(u8, err.written(), "/models") == null);
 }
 
 /// Load (or create on first run) a 32-hex-char anonymous id at ~/<fname>.

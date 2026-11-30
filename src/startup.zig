@@ -500,10 +500,8 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
         const home = keys_cli.homeEnv(init.environ_map) orelse std.process.fatal("no HOME/USERPROFILE", .{});
         const codex_home = oauth.codexHomeDir(arena, home) orelse "";
         const codex_auth = oauth.loadCodexAuthFrom(io, arena, codex_home);
-        const refreshing = catalog == .refresh or (flags.positionals.items.len > 1 and
-            (std.mem.eql(u8, flags.positionals.items[1], "refresh") or
-                std.mem.eql(u8, flags.positionals.items[1], "--refresh") or
-                std.mem.eql(u8, flags.positionals.items[1], "update")));
+        const refreshing = catalog == .refresh or flags.refresh_flag or (flags.positionals.items.len > 1 and
+            (std.mem.eql(u8, flags.positionals.items[1], "refresh") or std.mem.eql(u8, flags.positionals.items[1], "update")));
         models_cache.loadCodexCatalog(
             io,
             gpa,

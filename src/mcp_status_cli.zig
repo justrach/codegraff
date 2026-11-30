@@ -26,7 +26,7 @@ pub fn run(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, merged: m
     const is_macos = @import("builtin").os.tag == .macos;
     const cmd = args[0];
     if (std.mem.eql(u8, cmd, "enable") or std.mem.eql(u8, cmd, "disable")) {
-        if (names.items.len != 1) return usage(out, "graff mcp enable|disable <name>");
+        if (names.items.len != 1) usage(out, "graff mcp enable|disable <name>");
         const name = names.items[0];
         if (merged.servers.get(name) == null and merged.disabled.get(name) == null) {
             if (std.mem.eql(u8, name, nanocua_default.server_name) and nanocua_default.missingStatusNote(io, arena, home, merged, is_override, is_macos) != null)
@@ -37,7 +37,7 @@ pub fn run(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, merged: m
         return report(try only(try mcp_status.offline(io, arena, home, merged, environ_map), names.items), json, null, false, out);
     }
     if (std.mem.eql(u8, cmd, "reconnect")) {
-        if (names.items.len == 0 and !all) return usage(out, "graff mcp reconnect <name>... | --all [--json]");
+        if (names.items.len == 0 and !all) usage(out, "graff mcp reconnect <name>... | --all [--json]");
         for (names.items) |n| if (merged.servers.get(n) == null) {
             if (std.mem.eql(u8, n, nanocua_default.server_name) and nanocua_default.missingStatusNote(io, arena, home, merged, is_override, is_macos) != null)
                 std.process.fatal("mcp reconnect: nanocua.app is not installed — run `graff computer install` (or `graff update`)", .{});
@@ -68,9 +68,11 @@ fn only(rows: []mcp_status.Row, names: []const []const u8) ![]mcp_status.Row {
     return rows[0..n];
 }
 
-fn usage(out: *Io.Writer, text: []const u8) !void {
-    try out.print("usage: {s}\n", .{text});
-    try out.flush();
+/// A usage error: stderr, exit 1 (ADR 0374).
+fn usage(out: *Io.Writer, text: []const u8) noreturn {
+    out.flush() catch {};
+    std.debug.print("usage: {s}\n", .{text});
+    std.process.exit(1);
 }
 
 fn report(rows: []const mcp_status.Row, json: bool, note: ?[]const u8, named: bool, out: *Io.Writer) !void {
