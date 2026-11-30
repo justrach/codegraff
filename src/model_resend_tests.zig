@@ -156,3 +156,38 @@ test "#1932: standalone server compaction consumes the logical model-call permit
     try std.testing.expectEqual(@as(u32, 0), budget.active.load(.acquire));
     try std.testing.expectEqual(@as(u32, 1), agent.history_rewrites);
 }
+
+test "#581: a pin latch left by an earlier turn does not skip this turn's compaction" {
+    const gpa = std.testing.allocator;
+    const provider_mod = @import("provider.zig");
+    const prior_pct = provider_mod.g_compact_pct_override;
+    provider_mod.g_compact_pct_override = 1; // compact at 10k of a 1M window, far from the wall
+    defer provider_mod.g_compact_pct_override = prior_pct;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var client: std.http.Client = .{ .allocator = gpa, .io = std.testing.io };
+    defer client.deinit();
+    // Every model call is refused before it is sent: the test reads only
+    // what the turn decided before its first request.
+    var budget: budget_mod.RunBudget = .{ .max_model_calls = 1 };
+    budget.model_calls.store(1, .release);
+    var provider = transport.provider("http://127.0.0.1:9/v1/chat/completions");
+    provider.context = 1_000_000;
+    var agent = agentFor(a, &client, provider, &budget);
+    const messages = @import("messages.zig");
+    const earlier = try a.alloc(u8, 60_000);
+    @memset(earlier, 'x');
+    try agent.messages.append(try messages.textMessage(a, "user", earlier));
+    try agent.messages.append(try messages.textMessage(a, "assistant", "answered"));
+    try agent.messages.append(try messages.textMessage(a, "user", "the next prompt"));
+    try std.testing.expect(agent.inputOverCompactThreshold());
+    // The latch an earlier turn's pinned compaction set, never cleared because
+    // no compaction ran while that turn's history ended resolved.
+    agent.compact_pin_degraded = true;
+
+    _ = agent.runTurn() catch {};
+    // runTurn started a new turn, so the stale latch is gone and this turn's
+    // compaction was attempted (and refused by the budget), not skipped.
+    try std.testing.expect(!agent.compact_pin_degraded);
+}

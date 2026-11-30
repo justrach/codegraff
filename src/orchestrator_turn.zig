@@ -174,7 +174,10 @@ fn isAutonomousOrNoticeTurn(items: []const std.json.Value, raw_user_text: []cons
 
 pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, singlePhase: SinglePhaseFn) anyerror![]const u8 {
     if (root.fallback_blocked) return singlePhase(root, keys, arena, out);
-    if (!root.sub and !orchestrator.handoff_active) retireDirectives(root);
+    if (!root.sub and !orchestrator.handoff_active) {
+        retireDirectives(root);
+        @import("agent_compact_recover.zig").turnStarted(root); // once per user turn, not per phase
+    }
     if (root.sub or main_mod.plan_mode or root.text_only or
         root.output_schema != null or root.review_mode or orchestrator.g_mode == .off or
         activeAutonomousGoal(root) or @import("unharnessed_mode.zig").enabled())

@@ -30,6 +30,9 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.yielded = null;
     self.read_miss.reset();
     self.tool_repeat.reset();
+    // #581: the pin latch is per user turn. Inside an orchestrator baton the
+    // phases share one turn, and orchestrator_turn.run cleared it once.
+    if (self.sub or !@import("orchestrator_mode.zig").handoff_active) @import("agent_compact_recover.zig").turnStarted(self);
     @import("named_work.zig").beginTurn(self);
     @import("worker_roster.zig").beforeHuman(self);
     if (!self.sub) _ = @import("plugin_management.zig").reloadAtBoundary();
