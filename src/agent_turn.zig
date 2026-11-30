@@ -77,10 +77,13 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             const recovery_meter = self.effectiveContextTokens();
             const server = @import("agent_server_compact.zig");
             defer self.closeCodexWs();
+            const generation = self.history_rewrites;
             server.autocompactForRequest(self, recovery_meter, server.enabled(self.provider)) catch |err| {
                 try @import("agent_request_scratch.zig").preserveFailedRequest(self);
                 return err;
             };
+            if (self.history_rewrites != generation)
+                @import("compact_backoff.zig").compacted(&self.compact_backoff, self.history_rewrites, self.inputOverCompactThreshold());
         }
         // ADR 0030: showcase rlm once the existing compact meter is
         // actually large. Schema rides the tail; head bytes stay put.

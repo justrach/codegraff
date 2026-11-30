@@ -94,3 +94,19 @@ from the directive onward. All of this happened once per turn.
   marker. Rewriting such a directive in place is still possible, but only at
   a point where the history is re-sent anyway, such as a compaction or a seat
   switch.
+
+## Addendum: a compaction that got under the line holds nothing
+
+The backoff learns of a compaction at the first step after it ran. A step
+under the line after a compaction reset its step count instead of proving the
+compaction worked. The next step over the line, typically after one large
+tool batch, then read as "compacted the step before and still over". It held
+until the context grew by a twentieth of the window, which on a large window
+is more than the whole compaction threshold.
+
+A step under the line now ends any hold and marks the last compaction as one
+that bought room, so the next crossing compacts. A compaction the pre-send gate
+runs is also recorded at that step, with whether it got under the line, so a
+prune or cut followed at once by a large tool batch is not mistaken for one
+that bought nothing. A compaction that leaves the context over the line still
+holds the next one (#1686).
