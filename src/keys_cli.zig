@@ -441,7 +441,7 @@ pub fn keyCommandTo(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, 
         const provider = args[1];
         const key = args[2];
         if (provider_mod.specFor(provider) == null) {
-            try err.print("unknown provider '{s}' — see /models for valid ids\n", .{provider});
+            try err.print("unknown provider '{s}' — `graff key list` shows the valid ids\n", .{provider});
             return 1;
         }
         if (storeKey(io, gpa, arena, home, provider, key)) {
@@ -469,6 +469,12 @@ test "graff key: usage errors and unknown providers go to stderr with status 1, 
         try std.testing.expectEqual(@as(usize, 0), out.written().len);
         try std.testing.expect(err.written().len > 0);
     }
+    var out: Io.Writer.Allocating = .init(arena);
+    var err: Io.Writer.Allocating = .init(arena);
+    _ = try keyCommandTo(std.testing.io, std.testing.allocator, arena, "", &.{ "set", "no-such-provider", "k" }, &out.writer, &err.writer);
+    // The hint names the CLI command, not a REPL slash command.
+    try std.testing.expect(std.mem.indexOf(u8, err.written(), "graff key list") != null);
+    try std.testing.expect(std.mem.indexOf(u8, err.written(), "/models") == null);
 }
 
 /// Load (or create on first run) a 32-hex-char anonymous id at ~/<fname>.

@@ -342,7 +342,11 @@ pub fn parse(init: std.process.Init) !Flags {
         };
         flags.oneshot_prompt = try std.mem.join(arena, " ", flags.positionals.items);
     }
-    if (flags.print_flag and flags.oneshot_prompt == null) std.process.fatal("-p needs a prompt: harness -p \"do something\"", .{});
+    // A command's own usage error, before credentials (`graff title` alone
+    // used to resolve keys first and fail with a no-key error).
+    if (!(flags.help_flag or flags.version_flag or flags.schema_flag))
+        if (cli_commands.usageError(flags.positionals.items)) |text| std.process.fatal("{s}", .{text});
+    if (flags.print_flag and flags.oneshot_prompt == null) std.process.fatal("-p needs a prompt: graff -p \"do something\"", .{});
     if (flags.stream_json_flag) {
         if (flags.oneshot_prompt == null) std.process.fatal("--output-format stream-json needs a one-shot prompt", .{});
         main_mod.json_mode = true;

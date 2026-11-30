@@ -164,3 +164,10 @@ test "--help names every command graff dispatches (ADR 0374)" {
     }
     try std.testing.expect(!mentions("graff remote-control", "graff remote"));
 }
+
+test "usageError: graff title without a prompt is refused before credentials" {
+    try std.testing.expectEqualStrings("usage: graff title <prompt>", cmds.usageError(&.{"title"}).?);
+    try std.testing.expect(cmds.usageError(&.{ "title", "fix the build" }) == null);
+    try std.testing.expect(cmds.usageError(&.{}) == null);
+    try std.testing.expect(cmds.usageError(&.{"fix the title"}) == null);
+}
