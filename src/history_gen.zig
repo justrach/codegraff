@@ -33,7 +33,12 @@ pub const Cause = enum {
 
 pub fn note(self: *Agent, cause: Cause) void {
     switch (cause) {
-        .compaction => self.history_rewrites +%= 1,
+        .compaction => {
+            self.history_rewrites +%= 1;
+            // The directive's meter measured the uncut history; the next
+            // pre-send gate measures again (in-request recovery included).
+            self.presend_context_tokens = 0;
+        },
         .edit => self.history_edits +%= 1,
     }
 }

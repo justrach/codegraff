@@ -174,6 +174,7 @@ pub const Agent = struct {
     goal_flag: ?[]const u8 = null, // --goal objective verbatim: re-applied over EVERY loadSession, including /resume, so the flag's contract survives restores (#318)
     loop_deadline_ms: ?i64 = null, // the running /goal run's wall-clock deadline (goal_pacing.LoopClock); read by the subagent spawn path so a child inherits it. Run-local: never saved, cleared on stop/steer
     history_rewrites: u32 = 0, // compaction generation (history_gen.zig): compact()/emergencyTrim; state pasted into the dead history (e.g. the run's checklist copy) must be re-carried (#318)
+    presend_context_tokens: u64 = 0, // the pre-send gate's estimate of the request going out: last usage + what was appended since
     history_edits: u32 = 0, // in-place edits that compacted nothing (history_gen.zig, ADR 0371); never a compaction to any reader
     worker_family: ?[]const u8 = null,
     worker_id: ?[]const u8 = null,

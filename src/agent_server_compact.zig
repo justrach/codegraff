@@ -112,8 +112,11 @@ pub fn directive(self: anytype) ?u64 {
     // with steering_not_supported (probed on Codex). It is inert below its
     // threshold, so a root turn that can steer leaves it off until the
     // context comes within a quarter of the threshold; from there compaction
-    // wins and a follow-up supersedes the reply instead (agent_ws_steer).
-    if (@import("agent_ws_steer.zig").rootTurnOnSteeringRoute(self) and self.last_context_tokens +| threshold / 4 < threshold) return null;
+    // wins and a follow-up supersedes the reply instead (agent_ws_steer). The
+    // context is the request being sent: the previous response's count missed
+    // a tool batch appended since, so the directive went out a request late.
+    const context = @max(self.last_context_tokens, self.presend_context_tokens);
+    if (@import("agent_ws_steer.zig").rootTurnOnSteeringRoute(self) and context +| threshold / 4 < threshold) return null;
     return threshold;
 }
 
