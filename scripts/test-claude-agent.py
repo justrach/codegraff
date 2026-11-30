@@ -21,6 +21,12 @@ A third run loads a tool, so graff tells Claude Code its list changed; the
 fake is already streaming the next response then. Those first events must
 reach the turn, not be dropped while graff waits for the re-list (that left a
 response with no message_start: "unparseable response").
+
+A last run is an ACP v2 session (GRAFF_ACP_V2=1, protocol 2) whose first turn
+ends on attempt_completion, a call Claude Code still holds. The next prompt
+must reach a fresh process as its own user turn, never inside that call's
+result (ADR 0309 addendum), and the restart must not show on the v2 wire: one
+user_message and one running/idle pair per prompt, distinct message ids.
 """
 import json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
@@ -67,6 +73,14 @@ if scenario == "llm_query":
     name, args = "rlm", {"code": 'a = llm_query("what is six times seven")\nprint(a)'}
 elif scenario == "relist_streaming":
     name, args = "load_tool_schemas", {"tools": ["subagent"]}
+elif scenario == "complete_then_prompt":
+    spawns = os.environ["FAKE_CLAUDE_LOG"] + ".spawns"
+    n = int(open(spawns).read()) + 1 if os.path.exists(spawns) else 1
+    open(spawns, "w").write(str(n))
+    if n > 1:
+        answer("msg_again", ["SECOND-DONE"])
+        while True: read()
+    name, args = "attempt_completion", {"result": "FIRST-DONE"}
 elif scenario == "bare_tool_retry":
     name, args = "write_file", {"path": "once.txt", "content": "prefixed\n"}
     # First response calls bare `write_file` (without `mcp__graff__`), which
@@ -161,6 +175,7 @@ def main():
         llm_query_case(binary, temp, env)
         relist_streaming_case(binary, temp, env)
         bare_tool_retry_case(binary, temp, env)
+        acp_v2_held_completion_case(binary, temp, env)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
 
@@ -228,6 +243,72 @@ def bare_tool_retry_case(binary, temp, base_env):
     assert (work / 'once.txt').read_text() == 'prefixed\n'
     print('PASS claude-agent: unprefixed tool_use rejected by Claude Code does not execute (#1811)', flush=True)
 
+
+
+def acp_v2_held_completion_case(binary, temp, base_env):
+    """ACP v2: a turn that ends on a held attempt_completion, then a prompt."""
+    import queue, threading, time
+    log = temp / 'held.log'
+    work = temp / 'proj-held'
+    work.mkdir()
+    env = dict(base_env, FAKE_CLAUDE_LOG=str(log), FAKE_SCENARIO='complete_then_prompt', GRAFF_ACP_V2='1')
+    proc = subprocess.Popen([binary, 'acp', '--model', 'claude-agent/sonnet', '--yolo'], cwd=work, env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(l) for l in proc.stdout] and lines.put(None), daemon=True).start()
+    seen = []
+
+    def until(done, what):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            line = lines.get(timeout=max(.01, deadline - time.monotonic()))
+            assert line is not None, f'ACP exited during {what}'
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            seen.append(m)
+            if done(m):
+                return m
+        raise AssertionError(f'{what} timed out')
+
+    def call(i, method, params):
+        proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': i, 'method': method, 'params': params}) + '\n')
+        proc.stdin.flush()
+        return until(lambda m: m.get('id') == i and 'method' not in m, method)
+
+    def update(m):
+        return ((m.get('params') or {}).get('update') or {}) if m.get('method') == 'session/update' else {}
+    try:
+        assert call(1, 'initialize', {'protocolVersion': 2})['result']['protocolVersion'] == 2
+        sid = call(2, 'session/new', {'cwd': str(work), 'mcpServers': []})['result']['sessionId']
+        acks = []
+        for i, text in ((3, 'first task'), (4, 'second task')):
+            acks.append(call(i, 'session/prompt', {'sessionId': sid, 'prompt': [{'type': 'text', 'text': text}]})['result']['messageId'])
+            idle = until(lambda m: update(m).get('state') == 'idle', text)
+            assert update(idle).get('stopReason') == 'end_turn', idle
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    rows = [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
+    assert len([r for r in rows if r['kind'] == 'argv']) == 2, 'expected one restart after the held completion'
+    users = [r['obj'] for r in rows if r['kind'] == 'in' and r['obj'].get('type') == 'user']
+    blocks = users[-1]['message']['content']
+    assert blocks[-1] == {'type': 'text', 'text': 'second task'}, blocks
+    assert all(b.get('type') != 'tool_result' for b in blocks), blocks
+    updates = [update(m) for m in seen if m.get('method') == 'session/update']
+    assert all((m.get('params') or {}).get('sessionId') == sid for m in seen if m.get('method') == 'session/update'), 'an update for another session'
+    assert len(set(acks)) == 2, acks
+    assert [u.get('messageId') for u in updates if u.get('sessionUpdate') == 'user_message'] == acks, updates
+    states = [u.get('state') for u in updates if u.get('sessionUpdate') == 'state_update']
+    assert states == ['running', 'idle', 'running', 'idle'], states
+    chunks = [u for u in updates if u.get('sessionUpdate') == 'agent_message_chunk']
+    later = [u['messageId'] for u in chunks if 'SECOND-DONE' in json.dumps(u)]
+    assert later and not set(later) & {u['messageId'] for u in chunks if 'SECOND-DONE' not in json.dumps(u)}, chunks
+    print('PASS claude-agent (ACP v2): a held completion restarts once; the next prompt is its own turn, ids intact', flush=True)
 
 if __name__ == '__main__':
     main()

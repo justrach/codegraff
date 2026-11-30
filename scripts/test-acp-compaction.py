@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Offline: /compact over ACP reports compaction_update only to clients that
-advertise clientCapabilities.session.compaction (ACP v1)."""
+advertise clientCapabilities.session.compaction (ACP v1), and always on an
+ACP v2 connection (GRAFF_ACP_V2=1, protocolVersion 2), inside the turn."""
 import json, os, queue, shutil, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'eval'))
 from mock_model import ScriptedModel
 
 
-def run(binary, opted):
+def run(binary, opted, v2=False):
     script = [{'text': 'A hash map stores key/value pairs.'}, {'text': 'Summary: the user asked about hash maps; answered.'}]
     model = ScriptedModel(script)
     # Windows keeps a killed process's files open briefly; do not fail on cleanup.
@@ -17,6 +18,8 @@ def run(binary, opted):
         config = Path(temp) / 'mcp.json'
         config.write_text('{"mcpServers":{}}')
         env.update(HOME=temp, AI_GATEWAY_API_KEY='local', GRAFF_MCP_CONFIG=str(config), GRAFF_NO_TELEMETRY='1', GRAFF_FLEET='off', GRAFF_NO_SMOLIFY='1', GRAFF_NO_CODEDB_GUARD='1')
+        if v2:
+            env['GRAFF_ACP_V2'] = '1'
         port = model.start(0)
         env['GRAFF_VERCEL_URL'] = f'http://127.0.0.1:{port}/v1/chat/completions'
         proc = subprocess.Popen([binary, 'acp', '--model', 'vercel', '--old', '--no-lean', '--yolo'], cwd=temp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=os.name == 'posix')
@@ -34,14 +37,19 @@ def run(binary, opted):
                     m = json.loads(line)
                 except ValueError:
                     continue
-                if m.get('id') == id and 'method' not in m:
-                    return m, updates
                 u = m.get('params', {}).get('update', {})
                 if u.get('sessionUpdate', '').startswith('compaction'):
                     updates.append(u)
+                if m.get('id') == id and 'method' not in m:
+                    if not (v2 and method == 'session/prompt'):
+                        return m, updates
+                    continue  # v2: answered on insertion; the turn ends with state_update idle
+                if v2 and method == 'session/prompt' and u.get('sessionUpdate') == 'state_update' and u.get('state') == 'idle':
+                    return {'result': {'stopReason': u.get('stopReason')}}, updates
         try:
             caps = {'session': {'compaction': {}}} if opted else {}
-            call(1, 'initialize', {'protocolVersion': 1, 'clientCapabilities': caps})
+            init, _ = call(1, 'initialize', {'protocolVersion': 2} if v2 else {'protocolVersion': 1, 'clientCapabilities': caps})
+            assert init['result']['protocolVersion'] == (2 if v2 else 1), init
             result, _ = call(2, 'session/new', {'cwd': temp, 'mcpServers': []})
             sid = result['result']['sessionId']
             call(3, 'session/prompt', {'sessionId': sid, 'prompt': [{'type': 'text', 'text': 'What is a hash map?'}]})
@@ -55,7 +63,7 @@ def run(binary, opted):
             assert updates[0]['compactionId'] == updates[1]['compactionId'], updates
             summary = updates[1]['summary'][0]
             assert summary['type'] == 'text' and summary['text'].strip(), updates
-            print('PASS ACP compaction: in_progress then completed with the summary', flush=True)
+            print(f"PASS ACP compaction{' (v2, no v1 capability)' if v2 else ''}: in_progress then completed with the summary, before the turn ended", flush=True)
         finally:
             if os.name == 'posix':
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -71,3 +79,4 @@ if __name__ == '__main__':
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else 'zig-out/bin/graff').resolve())
     run(binary, True)
     run(binary, False)
+    run(binary, True, v2=True)

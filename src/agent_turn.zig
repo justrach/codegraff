@@ -30,6 +30,9 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.yielded = null;
     self.read_miss.reset();
     self.tool_repeat.reset();
+    // #581: the pin latch is per user turn. Inside an orchestrator baton the
+    // phases share one turn, and orchestrator_turn.run cleared it once.
+    if (self.sub or !@import("orchestrator_mode.zig").handoff_active) @import("agent_compact_recover.zig").turnStarted(self);
     @import("named_work.zig").beginTurn(self);
     @import("worker_roster.zig").beforeHuman(self);
     if (!self.sub) _ = @import("plugin_management.zig").reloadAtBoundary();
@@ -77,10 +80,13 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             const recovery_meter = self.effectiveContextTokens();
             const server = @import("agent_server_compact.zig");
             defer self.closeCodexWs();
+            const generation = self.history_rewrites;
             server.autocompactForRequest(self, recovery_meter, server.enabled(self.provider)) catch |err| {
                 try @import("agent_request_scratch.zig").preserveFailedRequest(self);
                 return err;
             };
+            if (self.history_rewrites != generation)
+                @import("compact_backoff.zig").compacted(&self.compact_backoff, self.history_rewrites, self.inputOverCompactThreshold());
         }
         // ADR 0030: showcase rlm once the existing compact meter is
         // actually large. Schema rides the tail; head bytes stay put.
@@ -106,6 +112,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
         const reply_start = self.messages.items.len;
         defer @import("agent_length_cutoff.zig").discardEmptyReply(self, root, reply_start);
         const done = try length.step(self, root);
+        @import("compaction_notice.zig").afterReply(self, reply_start); // a server compaction in this reply
         if (done == null) if (self.tool_repeat.stopText()) |stop| { // #1706: every wire's tool batch lands here
             try self.say("{s}\n", .{stop});
             _ = @import("tool_call_repair.zig").endsTurn(self, stop);

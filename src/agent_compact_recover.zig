@@ -35,7 +35,7 @@ pub fn emergencyTrim(self: *Agent) usize {
         self.messages = fresh;
         self.reclaimMessages();
         self.goal_note_fp = 0; // trimmed history may have carried the goal note (#318)
-        self.history_rewrites +%= 1; // and the run's checklist gate's pasted copies (#318)
+        @import("history_gen.zig").note(self, .compaction); // and the run's checklist gate's pasted copies (#318)
         // No synthetic message exists here to hang the standing state on (unlike
         // compact()'s handoff), so it rides the next turn's one-shot slot. Only
         // when that slot is free: a queued /goal replace|clear note is the USER's
@@ -53,7 +53,7 @@ pub fn emergencyTrim(self: *Agent) usize {
     // rewrite: the stubbed outputs may include the last todo_write render the
     // suppressed run note points the model at (#318).
     if (compact.trimOldestToolOutputs(self) > 0) {
-        self.history_rewrites +%= 1;
+        @import("history_gen.zig").note(self, .compaction);
         if (self.pending_goal_note == null)
             self.pending_goal_note = goal_flow.compactionSnapshot(self.arena, self) catch null;
         return 1;
@@ -100,21 +100,37 @@ pub fn compactOrRecover(self: *Agent, trim_on_fail: bool) void {
     compactBeforeRequest(self, trim_on_fail) catch {}; // between-turn and explicit callers have no pending send
 }
 
+/// A new turn: the last one's pin latch and stall (#581, #706) no longer
+/// apply. They are per unresolved turn, and clearing them only when a
+/// compaction happened to run while history ended resolved left them set
+/// into later turns: every compaction after the first silently skipped.
+pub fn turnStarted(self: *Agent) void {
+    self.compact_pin_degraded = false;
+    compact_cut.resetStall(&self.compact_stall);
+}
+
+/// True when this compaction is skipped because the current turn's pinned
+/// suffix already proved over the keep budget (#581). Near the wall
+/// (`trim_on_fail`) recovery runs regardless.
+pub fn pinLatched(self: *Agent, trim_on_fail: bool) bool {
+    if (compact_cut.lastIsResolved(self.messages.items)) turnStarted(self);
+    if (!self.compact_pin_degraded or trim_on_fail) return false;
+    if (self.tracer) |tr| tr.note("compact", "skipped: this turn's pinned suffix is over the keep budget (#581); next turn or near the wall");
+    return true;
+}
+
 /// Propagate terminal resolver failures from server compaction to the pending
 /// provider request. DNS failure is independent of history size.
 pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ApiError}!void {
-    if (compact_cut.lastIsResolved(self.messages.items)) {
-        self.compact_pin_degraded = false;
-        compact_cut.resetStall(&self.compact_stall);
-    }
-    if (self.compact_pin_degraded and !trim_on_fail) return;
+    if (pinLatched(self, trim_on_fail)) return;
     const has_opaque = @import("compaction_window.zig").latestBlob(self.messages.items) != null;
     if (!has_opaque and !server_compact.serverOnly(self.provider)) {
         const threshold = self.provider.compactAt();
-        if (threshold > 0 and self.approxTokens() >= threshold) {
+        const before = self.approxTokens();
+        if (threshold > 0 and before >= threshold) {
             const reclaimed = @import("compact_prune.zig").pruneOldToolResults(self, 6, 4096);
             if (reclaimed > 0 and self.approxTokens() < threshold * 9 / 10) {
-                if (self.tracer) |tr| tr.note("compact", "deterministic tool-result prune stayed under compactAt");
+                @import("compaction_notice.zig").report(self, "deterministic tool-result prune stayed under compactAt", before, self.approxTokens(), "");
                 return;
             }
         }
@@ -170,4 +186,27 @@ pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ApiError}!vo
             self.say("[warning: context too large to compact and could not be trimmed safely]\n", .{}) catch {};
         }
     }
+}
+
+test "a pin latch set in one turn does not skip the next turn's compaction (#581)" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "claude-agent", .anthropic, "claude-sonnet-5-5");
+    const batch = [_][]const u8{
+        "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read_file\",\"input\":{}}]}",
+        "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"four files\"}]}",
+    };
+    // Turn 2: a compaction with an unread batch pinned over the keep budget
+    // sets the latch. The turn ends on an answer, but no compaction runs
+    // while history ends resolved, so nothing clears it there.
+    for (batch) |m| try agent.messages.append(try std.json.parseFromSliceLeaky(Value, a, m, .{}));
+    agent.compact_pin_degraded = true;
+    try std.testing.expect(pinLatched(&agent, false));
+    try std.testing.expect(!pinLatched(&agent, true)); // the wall always recovers
+    // Turn 3 starts (agent_turn.run) and reads another batch: over the line again.
+    turnStarted(&agent);
+    try agent.messages.append(try std.json.parseFromSliceLeaky(Value, a, "{\"role\":\"user\",\"content\":\"next prompt\"}", .{}));
+    for (batch) |m| try agent.messages.append(try std.json.parseFromSliceLeaky(Value, a, m, .{}));
+    try std.testing.expect(!pinLatched(&agent, false));
 }

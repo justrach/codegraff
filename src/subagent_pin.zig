@@ -547,7 +547,8 @@ pub fn personaPolicyFrontmatter(arena: std.mem.Allocator, name: []const u8) []co
         const mdl = if (t.model) |m| std.fmt.allocPrint(arena, "model: {s}\n", .{m}) catch "" else "";
         const rung = if (t.tier) |x| std.fmt.allocPrint(arena, "tier: {s}\n", .{x.label()}) catch "" else "";
         const eff = if (t.effort) |e| std.fmt.allocPrint(arena, "effort: {s}\n", .{@tagName(e)}) catch "" else "";
-        return std.fmt.allocPrint(arena, "{s}{s}{s}{s}", .{ iso, mdl, rung, eff }) catch "";
+        const ro: []const u8 = if (t.read_only) "read_only: true\n" else ""; // ADR 0372: promotion must not lift it
+        return std.fmt.allocPrint(arena, "{s}{s}{s}{s}{s}", .{ iso, mdl, rung, eff, ro }) catch "";
     }
     return "";
 }

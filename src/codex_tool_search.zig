@@ -310,7 +310,7 @@ pub fn sanitizeForProvider(self: *@import("agent.zig").Agent) bool {
         changed = true;
     }
     if (loaded_any) self.invalidateRootTools();
-    if (changed) self.history_rewrites +%= 1;
+    if (changed) @import("history_gen.zig").note(self, .edit); // compacted nothing (ADR 0371)
     return changed;
 }
 

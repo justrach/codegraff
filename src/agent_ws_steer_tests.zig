@@ -348,3 +348,25 @@ test "a GPT-6 root turn leaves server compaction off until the context nears its
     agent.provider.model = "gpt-5.6-sol";
     try std.testing.expectEqual(threshold, sc.directive(&agent).?);
 }
+
+test "the server directive follows the request being sent, not the previous response's count" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "codex", .responses, "gpt-6-sol");
+    const sc = @import("agent_server_compact.zig");
+    const threshold = agent.provider.compactAt();
+    // The previous response counted half the threshold...
+    agent.last_context_tokens = threshold / 2;
+    agent.context_local_tokens = agent.fullRequestEstimateTokens();
+    agent.last_usage_includes_output = false;
+    try expect(sc.directive(&agent) == null);
+    // ...then a tool batch of another half was appended, and the pre-send
+    // gate measured the request about to go out.
+    const batch = try a.alloc(u8, @intCast(threshold * 2));
+    @memset(batch, 'x');
+    try agent.messages.append(try @import("messages.zig").textMessage(a, "user", batch));
+    try expect(agent.inputOverCompactThreshold());
+    try std.testing.expectEqual(threshold, sc.directive(&agent).?);
+    try expect(!steer.steers(&agent));
+}
