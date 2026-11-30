@@ -337,3 +337,83 @@ test "ADR 0252: the default, opt-out and a missing login leave compaction local"
     hosted.setLoginKey(std.testing.io, "cg_sk_synthetic");
     try std.testing.expect(try hosted.run(&agent) == null); // opted out
 }
+
+/// An orchestrator notice exactly as the harness records one.
+pub fn orchestratorNotice(a: Allocator, text: []const u8) !Value {
+    var notice = try @import("named_work.zig").userNudge(a, .anthropic, text);
+    try notice.object.put(a, @import("session_wake.zig").origin_key, .{ .string = "notification" });
+    return notice;
+}
+
+const plain_history =
+    \\[{"role":"user","content":"fix the parser"},
+    \\ {"role":"assistant","content":[{"type":"text","text":"reading"},{"type":"tool_use","id":"t1","name":"read_file","input":{"path":"p.zig"}}]},
+    \\ {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"parser body"}]},
+    \\ {"role":"assistant","content":"fixed"}]
+;
+
+/// plain_history with a notice at the head, a peer inject between a call and
+/// its result, a retirement marker before the answer and a peer inject last.
+pub fn mixedHistory(a: Allocator) ![]const Value {
+    const plain = try parse(a, plain_history);
+    const directive = try orchestratorNotice(a, "[orchestrator mode — phase 1: plan]\nCall exit_plan_mode before editing.");
+    const retired = try orchestratorNotice(a, @import("orchestrator_turn.zig").retired_marker);
+    const peer = try @import("messages.zig").textMessage(a, "user", "[peer] reviewer: ship it");
+    return a.dupe(Value, &.{ directive, plain[0], plain[1], peer, plain[2], retired, plain[3], peer });
+}
+
+test "ADR 0373: peer injects and orchestrator notices stay out of the hosted transcript" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const mixed = try mixedHistory(a);
+    const msgs = try wire.transcript(a, mixed);
+    const body = try wire.request(a, msgs, "clef", null);
+    for ([_][]const u8{ "[peer]", "ship it", "orchestrator", "exit_plan_mode" }) |leak|
+        try std.testing.expect(std.mem.indexOf(u8, body, leak) == null);
+    // Ordinary user, assistant and tool content goes out unchanged.
+    const clean = try wire.request(a, try wire.transcript(a, try parse(a, plain_history)), "clef", null);
+    try std.testing.expectEqualStrings(clean, body);
+    // Every native item still belongs to exactly one message, in order.
+    var next: usize = 0;
+    for (msgs) |m| {
+        try std.testing.expectEqual(next, m.lo);
+        next = m.hi;
+    }
+    try std.testing.expectEqual(mixed.len, next);
+}
+
+test "ADR 0373: a hidden item rides its neighbour's range back into the installed history" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const mixed = try mixedHistory(a);
+    const msgs = try wire.transcript(a, mixed);
+    // The endpoint echoes what it was sent and decides nothing.
+    const sent = field(try std.json.parseFromSliceLeaky(Value, a, try wire.request(a, msgs, "clef", null), .{}), "messages");
+    var out: std.Io.Writer.Allocating = .init(a);
+    try out.writer.writeAll("{\"stats\":{\"summarized\":false},\"decisions\":[],\"messages\":");
+    try std.json.Stringify.value(sent, .{}, &out.writer);
+    try out.writer.writeAll("}");
+    const reply = try wire.parseReply(a, try std.json.parseFromSliceLeaky(Value, a, out.writer.buffered(), .{ .allocate = .alloc_always }));
+    const p = try wire.plan(a, msgs, &reply, null);
+    const stubber: TestStub = .{};
+    const fresh = try wire.apply(a, mixed, msgs, p, &reply.decisions, 0, null, &stubber);
+    try std.testing.expectEqual(mixed.len, fresh.items.len);
+    for (mixed, fresh.items) |was, now|
+        try std.testing.expectEqualStrings(try std.json.Stringify.valueAlloc(a, was, .{}), try std.json.Stringify.valueAlloc(a, now, .{}));
+}
+
+test "ADR 0373: an item that carries a tool result is never hidden" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const msgs = try wire.transcript(a, try parse(a,
+        \\[{"role":"user","content":"go"},
+        \\ {"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"bash","input":{"cmd":"ls"}}]},
+        \\ {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"listing"},{"type":"text","text":"[peer] bob: hi"}]}]
+    ));
+    try std.testing.expectEqual(@as(usize, 3), msgs.len);
+    try std.testing.expectEqualStrings("t1", msgs[2].results[0].id);
+    try std.testing.expectEqualStrings("listing", msgs[2].results[0].text);
+}

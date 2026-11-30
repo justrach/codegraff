@@ -29,6 +29,12 @@ pub fn dropped(item: Value, verbatim: bool) bool {
     return !verbatim and orchestrator_turn.isOrchestratorNotice(item);
 }
 
+/// What summaryInput leaves out outside a cache fork. Hosted compaction's
+/// transcripts read the same rule (ADR 0373).
+pub fn summaryDrops(item: Value) bool {
+    return peer_context.isPeerInject(item) or dropped(item, false);
+}
+
 fn cloneKept(arena: Allocator, items: []const Value, verbatim: bool, drop_peer: bool) Allocator.Error!std.json.Array {
     var out = std.json.Array.init(arena);
     try out.ensureTotalCapacity(items.len);
