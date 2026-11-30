@@ -93,6 +93,9 @@ pub fn translateHistory(arena: Allocator, items: []const Value, out: *std.ArrayL
     var pending_outputs: std.ArrayList(GwResult) = .empty;
     for (items) |m| {
         if (m != .object) continue;
+        // ADR 0373: what the local summary never reads. Only text messages
+        // match, and decisions never apply to those.
+        if (@import("compaction_input.zig").summaryDrops(m)) continue;
         const obj = m.object;
         if (strField(obj, "type")) |t| {
             if (std.mem.eql(u8, t, "function_call")) {

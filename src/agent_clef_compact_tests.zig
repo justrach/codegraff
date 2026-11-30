@@ -44,6 +44,20 @@ test "translateHistory pairs Responses calls with outputs" {
     try testing.expectEqualStrings("ok", out.items[1].toolResults.items[0].text);
 }
 
+test "ADR 0373: translateHistory leaves peer injects and orchestrator notices out" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var out: std.ArrayList(GwMessage) = .empty;
+    try translateHistory(a, try @import("gateway_compact_tests.zig").mixedHistory(a), &out);
+    try testing.expectEqual(@as(usize, 4), out.items.len);
+    const body = try clef.compactBody(a, out.items);
+    for ([_][]const u8{ "[peer]", "ship it", "orchestrator", "exit_plan_mode" }) |leak|
+        try testing.expect(std.mem.indexOf(u8, body, leak) == null);
+    try testing.expectEqualStrings("fix the parser", out.items[0].text);
+    try testing.expectEqualStrings("fixed", out.items[3].text);
+}
+
 test "parseDecisions keeps unknown actions (safety-first)" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
