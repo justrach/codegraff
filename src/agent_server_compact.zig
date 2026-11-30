@@ -421,6 +421,8 @@ pub fn pruneIf(self: *Agent, server_arm: bool) bool {
         } else return false; // orphaned output — not safe to prune
     }
     const dropped = k;
+    // Decide before reclaimMessages below frees the arena `items` lives in.
+    const report_cut = @import("compaction_notice.zig").cutNeedsReport(items[k]);
     var fresh = std.json.Array.init(self.historyAlloc());
     fresh.appendSlice(items[k..]) catch return false;
     @import("compaction_checkpoint.zig").preserve(self, items[0..k], fresh.items[0..1]) catch return false;
@@ -434,7 +436,8 @@ pub fn pruneIf(self: *Agent, server_arm: bool) bool {
     self.goal_note_fp = 0;
     @import("history_gen.zig").note(self, .compaction); // breaks the codex chain → next request re-anchors
     notePrune(dropped);
-    @import("acp_compaction.zig").completedNow(!self.sub and self.call_kind != .title);
+    if (report_cut) @import("acp_compaction.zig").completedNow(!self.sub and self.call_kind != .title);
+    if (self.tracer) |tr| tr.note("compact", "cut local history to the server's compaction item");
     if (!main_mod.json_mode) {
         if (@import("repl.zig").g_debug)
             self.say("[server compacted context: {d} earlier item(s) now carried by the model's compaction state]\n", .{dropped}) catch {}

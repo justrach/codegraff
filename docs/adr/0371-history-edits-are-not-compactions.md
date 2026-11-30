@@ -110,3 +110,26 @@ runs is also recorded at that step, with whether it got under the line, so a
 prune or cut followed at once by a large tool batch is not mistaken for one
 that bought nothing. A compaction that leaves the context over the line still
 holds the next one (#1686).
+
+## Addendum: compactions without a model call are reported when they happen
+
+Two compactions ran without a model call and without a report at the time:
+
+- an in-stream server compaction on the Responses wire. The compaction item
+  arrives inside an ordinary reply, and graff only cuts local history to it
+  at the next safe point.
+- the deterministic tool-result prune that alone gets back under the line.
+
+These are now reported at the point they take effect, through the existing
+`compact` trace note and the ACP `compaction_update`. The update is
+`completed`, and its summary text carries the context before and after. A
+child's own compaction is traced but never reported over ACP, and it never
+displaces the root's record of which item it already reported. The
+wire shape does not change. The later cut to the server's item does not
+report the same compaction again. A cut after a reload, in a process that
+never saw the item arrive, reports as it did before.
+
+The in-stream report's "after" figure is the size once local history is cut
+to the item, so it says so: the meter keeps the uncut figure until the cut.
+Compaction ids (`compaction-N`) count per process. They used to count per
+live turn, which reused `compaction-1` for every turn's compaction.

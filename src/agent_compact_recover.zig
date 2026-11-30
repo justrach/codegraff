@@ -111,10 +111,11 @@ pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ApiError}!vo
     const has_opaque = @import("compaction_window.zig").latestBlob(self.messages.items) != null;
     if (!has_opaque and !server_compact.serverOnly(self.provider)) {
         const threshold = self.provider.compactAt();
-        if (threshold > 0 and self.approxTokens() >= threshold) {
+        const before = self.approxTokens();
+        if (threshold > 0 and before >= threshold) {
             const reclaimed = @import("compact_prune.zig").pruneOldToolResults(self, 6, 4096);
             if (reclaimed > 0 and self.approxTokens() < threshold * 9 / 10) {
-                if (self.tracer) |tr| tr.note("compact", "deterministic tool-result prune stayed under compactAt");
+                @import("compaction_notice.zig").report(self, "deterministic tool-result prune stayed under compactAt", before, self.approxTokens(), "");
                 return;
             }
         }

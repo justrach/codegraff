@@ -67,6 +67,12 @@ class Script:
         return events
 
 
+def compactions(events):
+    """Final statuses of the ACP compaction_update events seen so far."""
+    return [u["status"] for e in events for u in [((e.get("params") or {}).get("update") or {})]
+            if u.get("sessionUpdate") == "compaction_update" and u.get("status") != "in_progress"]
+
+
 class Acp:
     def __init__(self, cwd, env, model):
         self.err = open(cwd / f"acp-{time.time_ns()}.stderr", "w")
@@ -97,7 +103,9 @@ class Acp:
                 except queue.Empty:
                     continue
                 if chunk is None:
-                    raise AssertionError(f"ACP exited during {method}")
+                    self.err.flush()
+                    tail = Path(self.err.name).read_text(errors="replace")[-6000:]
+                    raise AssertionError(f"ACP exited during {method}; stderr tail:\n{tail}")
                 self.pending += chunk
             while b"\n" in self.pending:
                 line, self.pending = self.pending.split(b"\n", 1)
@@ -124,43 +132,61 @@ class Acp:
         self.err.close()
 
 
+def setup(route, state, tmp, port, extra_env=None):
+    """A fresh home and work dir for one route; returns (cwd, env, model)."""
+    home, cwd = tmp / route / state / "home", tmp / route / state / "work"
+    cwd.mkdir(parents=True)
+    (home / ".harness").mkdir(parents=True)
+    (home / ".harness" / "settings.json").write_text(json.dumps({"ai_title": False, "skills": {"codedbpro": False}}))
+    (tmp / "mcp.json").write_text('{"mcpServers":{}}')
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY") and not k.startswith(("GRAFF_", "CODEX_", "HARNESS_"))}
+    env.update(HOME=str(home), NO_COLOR="1", GRAFF_FLEET="off", GRAFF_NO_TELEMETRY="1", GRAFF_LEARN_AUTO="off",
+               GRAFF_BEHAVIOR_UPLOAD="off", GRAFF_MCP_CONFIG=str(tmp / "mcp.json"))
+    if route == "codex":
+        codex_home = home / "codex"
+        codex_home.mkdir()
+        (codex_home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "mock", "account_id": "acct"}}))
+        env.update(CODEX_HOME=str(codex_home), GRAFF_CODEX_WS="off",
+                   GRAFF_CODEX_URL=f"http://127.0.0.1:{port}/backend-api/codex/responses")
+        model = "codex/gpt-5.5"
+    else:
+        creds = home / ".graff" / "credentials"
+        creds.mkdir(parents=True, mode=0o700)
+        record = creds / "chatgpt-new.json"
+        record.write_text(json.dumps({"access_token": "mock", "scopes": ["chatgpt.tokens.use.direct"],
+                                      "expires_at": int(time.time()) + 86_400}))
+        record.chmod(0o600)
+        env.update(GRAFF_CHATGPT_URL=f"http://127.0.0.1:{port}/v1/responses")
+        model = "chatgpt-new/gpt-6.1-sol"
+    env.update(extra_env or {})
+    return cwd, env, model
+
+
 def run(route, state, tmp):
     script = Script(state)
     mock = CodexMock(events_for_request=script)
     port = mock.start()
     try:
-        home, cwd = tmp / route / state / "home", tmp / route / state / "work"
-        cwd.mkdir(parents=True)
-        (home / ".harness").mkdir(parents=True)
-        (home / ".harness" / "settings.json").write_text(json.dumps({"ai_title": False, "skills": {"codedbpro": False}}))
-        (tmp / "mcp.json").write_text('{"mcpServers":{}}')
-        env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY") and not k.startswith(("GRAFF_", "CODEX_", "HARNESS_"))}
-        env.update(HOME=str(home), NO_COLOR="1", GRAFF_FLEET="off", GRAFF_NO_TELEMETRY="1", GRAFF_LEARN_AUTO="off",
-                   GRAFF_BEHAVIOR_UPLOAD="off", GRAFF_MCP_CONFIG=str(tmp / "mcp.json"))
-        if route == "codex":
-            codex_home = home / "codex"
-            codex_home.mkdir()
-            (codex_home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "mock", "account_id": "acct"}}))
-            env.update(CODEX_HOME=str(codex_home), GRAFF_CODEX_WS="off",
-                       GRAFF_CODEX_URL=f"http://127.0.0.1:{port}/backend-api/codex/responses")
-            model = "codex/gpt-5.5"
-        else:
-            creds = home / ".graff" / "credentials"
-            creds.mkdir(parents=True, mode=0o700)
-            record = creds / "chatgpt-new.json"
-            record.write_text(json.dumps({"access_token": "mock", "scopes": ["chatgpt.tokens.use.direct"],
-                                          "expires_at": int(time.time()) + 86_400}))
-            record.chmod(0o600)
-            env.update(GRAFF_CHATGPT_URL=f"http://127.0.0.1:{port}/v1/responses")
-            model = "chatgpt-new/gpt-6.1-sol"
+        cwd, env, model = setup(route, state, tmp, port)
         new = {"cwd": str(cwd), "mcpServers": []}
 
         a = Acp(cwd, env, model)
-        a.request("initialize", {"protocolVersion": 1})
+        a.request("initialize", {"protocolVersion": 1, "clientCapabilities": {"session": {"compaction": {}}}})
         sid = a.request("session/new", new)["result"]["sessionId"]
         a.prompt(sid, "start")
+        arrived = compactions(a.events)
         warm = a.prompt(sid, "warm follow-up")
         a.close()
+        if state == "compaction":
+            # ADR 0371: the in-stream compaction is reported when its reply lands,
+            # once; the later cut to the item does not report it again.
+            assert arrived == ["completed"], f"{route}: compaction updates on arrival {arrived}"
+            assert compactions(a.events) == ["completed"], f"{route}: compaction updates {compactions(a.events)}"
+            notes = [json.loads(l).get("detail", "") for f in (cwd / ".graff" / "traces").glob("*.jsonl")
+                     for l in f.read_text().splitlines() if '"compact"' in l]
+            assert any(n.startswith("server compacted the context in-stream: context ~8000") for n in notes), notes
+        else:
+            assert compactions(a.events) == [], f"{route}: reasoning reported as a compaction"
         saved = [json.loads(f.read_text()) for f in (cwd / ".graff" / "sessions").glob("*.session.json")]
         assert len(saved) == 1, saved
         if state == "compaction":
@@ -197,11 +223,41 @@ def run(route, state, tmp):
         mock.stop()
 
 
+def run_cut(route, tmp):
+    """ADR 0371: the in-stream item arrives over the compaction line, so the
+    next turn cuts local history to it. The cut reclaims the session arena;
+    reading the old history after that crashed the session (a use-after-free
+    the unit suite cannot see: it has no session arena). Two more turns must
+    run on the cut history, and the compaction is reported once."""
+    script = Script("compaction")
+    mock = CodexMock(events_for_request=script)
+    port = mock.start()
+    try:
+        cwd, env, model = setup(route, "cut", tmp, port, {"GRAFF_COMPACT_PCT": "5"})
+        a = Acp(cwd, env, model)
+        a.request("initialize", {"protocolVersion": 1, "clientCapabilities": {"session": {"compaction": {}}}})
+        sid = a.request("session/new", {"cwd": str(cwd), "mcpServers": []})["result"]["sessionId"]
+        a.prompt(sid, "start")
+        before = len(mock.recorded_requests())
+        a.prompt(sid, "after the cut")
+        a.prompt(sid, "and once more")
+        a.close()
+        cut = [i for i in mock.recorded_requests()[before].body.get("input") or [] if i.get("role") != "developer"]
+        assert cut and cut[0].get("type") == "compaction", f"{route}/cut: the next turn was not cut to the item: {cut[:1]}"
+        assert compactions(a.events)[:1] == ["completed"], f"{route}/cut: {compactions(a.events)}"
+        assert compactions(a.events).count("completed") == 1 + sum(threshold(q.body) == 1000 for q in mock.recorded_requests()), (
+            f"{route}/cut: the cut reported the arrival again: {compactions(a.events)}")
+        print(f"ok {route}/cut: cut to the server item at the next turn, two more turns, reported once")
+    finally:
+        mock.stop()
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         for route in ("codex", "chatgpt-new"):
             for state in ("compaction", "reasoning"):
                 run(route, state, Path(tmp))
+            run_cut(route, Path(tmp))
 
 
 if __name__ == "__main__":

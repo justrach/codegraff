@@ -44,11 +44,13 @@ pub const Sink = struct {
     /// The agent's buffered event writer: flushed first so this update lands
     /// after everything the turn already produced.
     events: ?*Io.Writer = null,
-    next: u32 = 0,
     active: bool = false,
 };
 
 var g_sink: ?*Sink = null;
+/// Compaction ids count per process, not per turn: a live turn installs a
+/// fresh Sink, and a per-sink count reused "compaction-1" every turn.
+var g_next = std.atomic.Value(u32).init(0);
 
 pub fn install(sink: *Sink) void {
     g_sink = sink;
@@ -87,9 +89,8 @@ pub fn start(is_root: bool) Run {
     const sink = g_sink orelse return .{};
     if (sink.active) return .{};
     sink.active = true;
-    sink.next +%= 1;
     var run: Run = .{ .sink = sink };
-    const written = std.fmt.bufPrint(&run.id_buf, "compaction-{d}", .{sink.next}) catch "compaction";
+    const written = std.fmt.bufPrint(&run.id_buf, "compaction-{d}", .{g_next.fetchAdd(1, .monotonic) +% 1}) catch "compaction";
     run.id_len = written.len;
     send(sink, run.id(), "in_progress", null, null);
     return run;
@@ -152,6 +153,7 @@ test "a run sends in_progress once and one final status, only when opted in" {
     try std.testing.expectEqual(@as(usize, 0), out.buffered().len);
 
     client_opted_in.store(true, .release);
+    g_next.store(0, .monotonic);
     var run = start(true);
     var nested = start(true); // the outer compaction owns the report
     nested.finish(.failed, null, "inner");
@@ -166,6 +168,9 @@ test "a run sends in_progress once and one final status, only when opted in" {
     try std.testing.expect(std.mem.indexOf(u8, text, "inner") == null and std.mem.indexOf(u8, text, "late") == null);
 
     out = .fixed(&buf);
+    var next_turn: Sink = .{ .out = &out, .output_lock = &lock, .io = std.testing.io, .session_id = "s1" };
+    install(&next_turn); // each live turn installs its own sink; ids still never repeat
     completedNow(true);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.buffered(), "compaction_update"));
+    try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "\"compactionId\":\"compaction-2\"") != null);
 }

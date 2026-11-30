@@ -492,7 +492,7 @@ pub fn autoCompact(self: *Agent, _: std.Io) bool {
     const reclaimed = @import("compact_prune.zig").pruneOldToolResults(self, 6, 4096);
     if (reclaimed > 0) {
         if (self.approxTokens() < threshold * 9 / 10) {
-            if (self.tracer) |tr| tr.note("compact", "deterministic tool-result prune stayed under compactAt");
+            @import("compaction_notice.zig").report(self, "deterministic tool-result prune stayed under compactAt", before, self.approxTokens(), "");
             return true;
         }
     }
