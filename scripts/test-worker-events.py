@@ -338,7 +338,7 @@ def json_turn(binary, root, home, port, prompt):
     env['NO_COLOR'] = '1'
     done = subprocess.run([str(binary), '--json', '--yolo', '--old', '--no-lean', '--model', 'vercel'],
                           cwd=root, env=env, input=json.dumps({'type': 'user', 'text': prompt}) + '\n',
-                          text=True, capture_output=True, timeout=120)
+                          text=True, encoding='utf-8', capture_output=True, timeout=120)
     assert done.returncode == 0, (done.returncode, done.stdout[-2000:], done.stderr[-2000:])
 
 
@@ -398,7 +398,7 @@ def oneshot_turn(binary, root, home, port, prompt, expected, model):
     env = isolated_env(home, port)
     env['NO_COLOR'] = '1'
     done = subprocess.run([str(binary), '--yolo', '--model', 'vercel', '-p', prompt],
-                          cwd=root, env=env, text=True, capture_output=True, timeout=100)
+                          cwd=root, env=env, text=True, encoding='utf-8', capture_output=True, timeout=100)
     model.check()
     assert done.returncode == 0 and expected in done.stdout, (done.returncode, done.stdout[-2000:], done.stderr[-2000:])
 

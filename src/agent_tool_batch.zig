@@ -112,7 +112,9 @@ pub fn runExternal(self: *Agent, calls: []const ToolCall, ext_idx: []const usize
     if (esc_watch) if (Agent.rawNonblockStdin()) |tio| {
         esc_tio = tio;
         Agent.esc_watch_done.store(false, .release);
-        esc_fut = self.io.async(Agent.escWatchTask, .{});
+        // async may run inline on a busy pool. Only this caller can stop the
+        // watcher, so never run it in place of the tools it is watching.
+        esc_fut = self.io.concurrent(Agent.escWatchTask, .{}) catch null;
     };
     defer if (esc_tio) |tio| {
         Agent.esc_watch_done.store(true, .release);

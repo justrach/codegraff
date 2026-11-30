@@ -13,6 +13,7 @@ current is part of cutting a release.
 ## v0.302.74.85
 
 - Opt-in ACP v2 clients can follow individual workers, see linked messages and first-ready handoffs, and cancel one worker without cancelling its siblings. Detached workers stay visible while the parent takes another prompt. ACP v1 remains the default.
+- Keep the terminal responsive while workers run on a machine with few CPU cores. Waiting for keyboard input no longer blocks the tool it is meant to interrupt.
 - Reject a bare unknown command with a usage error. `graff --version` now prints one line; use `graff changelog` for release notes (#1946).
 
 ## v0.302.74.84

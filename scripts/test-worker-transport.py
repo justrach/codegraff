@@ -188,6 +188,7 @@ def check(binary, use_ws, surface='json', reanchor=False, cancel=False):
                     cwd=root,
                     env=env,
                     text=True,
+                    encoding='utf-8',
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
