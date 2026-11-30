@@ -87,6 +87,7 @@ pub fn load(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Request
         .provider => |id| id,
         .rejected => |message| return reject(w, req, message),
     };
+    if (v2.on()) if (d.mcp_servers) |attach| attach(d.ctx, arena, req.params) catch {};
     // Flush the outgoing conversation before replacing provider-native state.
     session.saveSession(live.root, arena, live.root.session_name) catch |err| {
         return proto.writeError(w, req.id, engine.err_internal, @errorName(err));
@@ -103,8 +104,27 @@ pub fn load(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Request
     d.durable_session_id = live.session_id;
     // Peers address this chat by its session id: re-register under the loaded one.
     @import("presence.zig").noteLabelsFrom(live.root.io, live.root.gpa, arena, live.root.session_title, live.root.session_name);
-    // v2 session/resume replays only when asked (`replayFrom: {type: start}`).
-    if (!v2.on() or replayFromStart(params)) try replayHistory(arena, live.root, w, live.session_id);
+    if (v2.on()) {
+        // Prepare the response before emitting the barrier: a rejected setup
+        // must not claim that it successfully completed replay.
+        const options = engine.configOptions(d, arena) catch |err| return proto.writeError(w, req.id, engine.err_internal, @errorName(err));
+        const commands = @import("acp_t3.zig").commands(arena, proto.slashCommands()) catch |err| return proto.writeError(w, req.id, engine.err_internal, @errorName(err));
+        const meta = acp_workspace.meta(env, arena);
+        const activity = @import("acp_v2_activity.zig");
+        try activity.beginResume(live.root.io, live.session_id);
+        defer activity.endResume(live.root.io);
+        if (replayFromStart(params)) {
+            try replayHistory(arena, live.root, w, live.session_id);
+            if (req.id != null) try proto.writeNotification(w, "session/update", .{
+                .sessionId = live.session_id,
+                .update = .{ .sessionUpdate = "replay_complete" },
+            });
+        }
+        if (req.id != null) try activity.resumeStateLocked(w, live.session_id);
+        try @import("acp_v2_setup.zig").writeResumeResult(w, req, options, commands, meta);
+        return w.flush();
+    }
+    try replayHistory(arena, live.root, w, live.session_id);
     const options = engine.configOptions(d, arena) catch |err| return proto.writeError(w, req.id, engine.err_internal, @errorName(err));
     try proto.writeResult(w, req.id, .{ .configOptions = options, ._meta = acp_workspace.meta(env, arena) });
     try proto.writeAvailableCommands(w, live.session_id, try @import("acp_t3.zig").commands(arena, proto.slashCommands()));

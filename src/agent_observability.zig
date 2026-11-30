@@ -31,6 +31,7 @@ pub fn firstToken(self: anytype) void {
     if (self.first_token_traced) return;
     const started = self.request_started orelse return;
     self.first_token_traced = true;
+    if (self.worker_timing) |t| t.mark(.semantic);
     emitOneshotProgress();
     const tracer = self.tracer orelse return;
     const ms: i64 = @intCast(@max(0, started.untilNow(self.io, .awake).toMilliseconds()));

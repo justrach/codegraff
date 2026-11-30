@@ -95,6 +95,7 @@ pub const LiveTurn = struct {
 
     pub fn bindSession(ctx: *anyopaque, session_id: []const u8) void {
         const self: *LiveTurn = @ptrCast(@alignCast(ctx));
+        @import("acp_v2_activity.zig").attach(self.root.io, session_id);
         if (!std.mem.eql(u8, self.session_id, session_id)) {
             self.session_id = self.root.arena.dupe(u8, session_id) catch session_id;
             self.root.lsp_registry = @import("lsp_config.zig").load(self.root.io, self.root.arena);
@@ -206,7 +207,23 @@ pub const LiveTurn = struct {
         // Match REPL expansion order: review, issue brief, then goal pacing.
         const base_prompt = review_prompt orelse if (issue_report) |report| try @import("issue_cmd.zig").userText(arena, report) else if (auto) |invocation| invocation.prompt else text;
         const prompt = try @import("goal_state.zig").applyGoalSteering(arena, self.root, base_prompt);
-        switch (try @import("turn_dedup.zig").enqueue(self.root, arena, self.out, prompt)) {
+        // The shared enqueue path can print line-REPL notices. A worker waking
+        // the root must never put that bare text on the JSON-RPC transport.
+        var notices: Io.Writer.Allocating = .init(arena);
+        defer notices.deinit();
+        const enqueued = try @import("turn_dedup.zig").enqueue(self.root, arena, &notices.writer, prompt);
+        if (enqueued != .stuck and notices.written().len != 0) {
+            const visible = std.mem.trim(u8, try @import("acp_engine.zig").stripSgr(arena, notices.written()), " \t\r\n");
+            if (visible.len != 0) {
+                output_lock.lockUncancelable(self.root.io);
+                defer output_lock.unlock(self.root.io);
+                if (@import("acp_v2.zig").on()) {
+                    try proto.writeNotification(self.out, "session/update", .{ .sessionId = self.session_id, .update = .{ .sessionUpdate = "notice", .severity = "info", .title = visible } });
+                } else try proto.writeSessionUpdate(self.out, self.session_id, visible);
+                try self.out.flush();
+            }
+        }
+        switch (enqueued) {
             .started => {},
             .skipped => return "",
             .stuck => return @import("turn_dedup.zig").stuck_text,
@@ -317,7 +334,13 @@ pub const LiveTurn = struct {
         // outlives the turn.
         if (isolated)
             try self.root.messages.append(try messages.textMessage(msg_alloc, "assistant", final));
-        session.saveSessionAsync(self.root, self.root.arena, self.root.session_name) catch {};
+        // A v2 host may tear down the process as soon as it sees idle and
+        // resume the session in a different process for the very next prompt.
+        if (@import("acp_v2.zig").on()) {
+            try session.saveSession(self.root, self.root.arena, self.root.session_name);
+        } else {
+            session.saveSessionAsync(self.root, self.root.arena, self.root.session_name) catch {};
+        }
         // saw_text is "the LAST streamed event was answer text" (tool events
         // reset it in the sink): a turn that ended mid-text already delivered
         // the answer; one that ended on tools (attempt_completion flows) has

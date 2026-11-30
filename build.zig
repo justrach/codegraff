@@ -262,6 +262,12 @@ pub fn build(b: *std.Build) void {
     const acp_v2_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-v2.py" });
     acp_v2_test.addArtifactArg(exe);
     test_step.dependOn(&acp_v2_test.step);
+    const acp_v2_workers_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-v2-workers.py" });
+    acp_v2_workers_test.addArtifactArg(exe);
+    test_step.dependOn(&acp_v2_workers_test.step);
+    const acp_v2_relay_test = b.addSystemCommand(&.{ "python3", "scripts/test-worker-handoff.py", "--surface", "acp-v2", "--case", "shortcut", "--graff" });
+    acp_v2_relay_test.addArtifactArg(exe);
+    test_step.dependOn(&acp_v2_relay_test.step);
     const acp_effort_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-effort-config.py" });
     acp_effort_test.addArtifactArg(exe);
     test_step.dependOn(&acp_effort_test.step);
@@ -316,6 +322,14 @@ pub fn build(b: *std.Build) void {
     const subagent_resume_test = b.addSystemCommand(&.{ "python3", "scripts/test-subagent-resume.py" });
     subagent_resume_test.addArtifactArg(exe);
     test_step.dependOn(&subagent_resume_test.step);
+    const transport_test = b.addSystemCommand(&.{ "python3", "scripts/test-worker-transport.py" });
+    transport_test.addArtifactArg(exe);
+    test_step.dependOn(&transport_test.step);
+    for ([_][]const u8{ "scripts/test-subagent-batch.py", "scripts/test-worker-events.py", "scripts/test-worker-handoff.py", "scripts/test-worker-multitask.py" }) |script| {
+        const fleet_test = b.addSystemCommand(&.{ "python3", script, "--graff" });
+        fleet_test.addArtifactArg(exe);
+        test_step.dependOn(&fleet_test.step);
+    }
     const subagent_fork_test = b.addSystemCommand(&.{ "python3", "scripts/test-subagent-fork.py" });
     subagent_fork_test.addArtifactArg(exe);
     test_step.dependOn(&subagent_fork_test.step);

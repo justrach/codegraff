@@ -16,7 +16,7 @@ pub fn wait(self: *Agent, ms: u64) error{Interrupted}!void {
     defer if (orig) |o| Agent.restoreStdin(o);
     var left = ms;
     while (true) {
-        if (Agent.esc_cancel.load(.acquire) or @import("acp_engine.zig").cancel_flag.load(.acquire)) return error.Interrupted;
+        if (@import("agent_interrupt.zig").turnInterrupted(self)) return error.Interrupted;
         if (orig != null and Agent.escPressed(true)) return error.Interrupted;
         if (left == 0) return;
         const chunk = @min(left, 100);

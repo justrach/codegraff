@@ -9,6 +9,32 @@ const std = @import("std");
 pub const enable_seq = "\x1b[?2004h\x1b[>4;2m";
 pub const restore_seq = "\x1b[>4;0m"; // paste mode stays on through the active turn
 
+/// Ctrl-X opens the worker inspector without submitting a draft or a question reply.
+pub fn workerShortcut(gpa: std.mem.Allocator, buf: *std.ArrayList(u8), out: *std.Io.Writer, main_composer: bool) !bool {
+    if (!(comptime @import("build_options").extras) or !main_composer or buf.items.len != 0) return false;
+    try buf.appendSlice(gpa, "/workers");
+    try out.writeAll("\r\n");
+    try out.flush();
+    return true;
+}
+
+test "worker shortcut is restricted to an empty main composer" {
+    const a = std.testing.allocator;
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(a);
+    var storage: [16]u8 = undefined;
+    var out = std.Io.Writer.fixed(&storage);
+    try std.testing.expect(!try workerShortcut(a, &buf, &out, false));
+    try buf.appendSlice(a, "keep draft");
+    try std.testing.expect(!try workerShortcut(a, &buf, &out, true));
+    try std.testing.expectEqualStrings("keep draft", buf.items);
+    try std.testing.expect(out.end == 0);
+    buf.clearRetainingCapacity();
+    const enabled = @import("build_options").extras;
+    try std.testing.expectEqual(enabled, try workerShortcut(a, &buf, &out, true));
+    try std.testing.expectEqualStrings(if (enabled) "/workers" else "", buf.items);
+}
+
 pub const ModifiedDelete = enum {
     delete_word,
     delete_to_start,

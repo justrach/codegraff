@@ -87,9 +87,24 @@ test "#421: a gated-off capability's tool names disappear from the prompt entire
     for ([_][]const u8{ "read_file", "edit_file", "write_file", "codedb", "bash grep", "/trace", "gh issue create", ".graff/traces", "Treat that path as the result" }) |dead|
         try std.testing.expect(std.mem.indexOf(u8, embedder, dead) == null);
 
+    // The handoff guidance belongs only to the orchestration segment. Keep it
+    // in the full prompt but out of both no-subagent and lean compositions.
+    for ([_][]const u8{ "tasks array", "then_first", "run_in_background: true", "agent_output" }) |term|
+        try std.testing.expect(std.mem.indexOf(u8, prompts.main_system_prompt, term) != null);
+    try std.testing.expect(std.mem.indexOf(u8, prompts.main_system_prompt, "subagent tool several times") == null);
     const no_subs = try prompts.composeSegments(a, .{ .subagents = false });
-    for ([_][]const u8{ "subagent tool", "workflow tool", "{{prev}}" }) |dead|
+    for ([_][]const u8{ "subagent tool", "workflow tool", "{{prev}}", "tasks array", "then_first", "run_in_background: true", "agent_output" }) |dead|
         try std.testing.expect(std.mem.indexOf(u8, no_subs, dead) == null);
+
+    const saved_lean = no_local_tools.lean;
+    defer no_local_tools.lean = saved_lean;
+    no_local_tools.lean = true;
+    const lean_caps = prompts.detectCaps();
+    try std.testing.expect(!lean_caps.subagents);
+    const lean_prompt = try prompts.composeBase(a, lean_caps);
+    for ([_][]const u8{ "tasks array", "then_first", "run_in_background: true", "agent_output" }) |dead|
+        try std.testing.expect(std.mem.indexOf(u8, lean_prompt, dead) == null);
+    no_local_tools.lean = saved_lean;
 
     const no_todos = try prompts.composeSegments(a, .{ .todos = false });
     try std.testing.expect(std.mem.indexOf(u8, no_todos, "todo_write") == null);

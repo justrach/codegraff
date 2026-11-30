@@ -39,7 +39,7 @@ pub fn negotiated(params: ?Value) i64 {
 /// Latch the connection's wire at `initialize` (a re-initialize may downgrade).
 pub fn negotiate(params: ?Value, seed: u64) void {
     const v2 = negotiated(params) == version;
-    if (v2) prefix = seed;
+    if (v2) prefix.store(seed, .monotonic);
     kind = .none;
     active.store(v2, .release);
 }
@@ -50,7 +50,7 @@ pub fn negotiate(params: ?Value, seed: u64) void {
 // row that the client already rendered. Callers hold the ACP output lock.
 
 const Kind = enum { none, agent, thought };
-var prefix: u64 = 0;
+var prefix = std.atomic.Value(u64).init(0);
 var counter = std.atomic.Value(u64).init(0);
 var kind: Kind = .none;
 var current: [48]u8 = undefined;
@@ -58,7 +58,7 @@ var current_len: usize = 0;
 
 pub fn mint(buf: *[48]u8, role: []const u8) []const u8 {
     const n = counter.fetchAdd(1, .monotonic) + 1;
-    return std.fmt.bufPrint(buf, "msg_{s}_{x}_{d}", .{ role, prefix, n }) catch "msg";
+    return std.fmt.bufPrint(buf, "msg_{s}_{x}_{d}", .{ role, prefix.load(.monotonic), n }) catch "msg";
 }
 
 fn messageId(k: Kind) []const u8 {
@@ -170,6 +170,7 @@ pub fn writeUsage(w: *Io.Writer, sid: []const u8, used: u64, size: u64) !void {
 }
 
 fn notify(w: *Io.Writer, sid: []const u8, update: anytype) !void {
+    if (@hasField(@TypeOf(update), "state")) return @import("acp_v2_activity.zig").writeState(w, sid, update);
     var s: std.json.Stringify = .{ .writer = w };
     try s.write(.{ .jsonrpc = "2.0", .method = "session/update", .params = .{ .sessionId = sid, .update = update } });
     try w.writeByte('\n');

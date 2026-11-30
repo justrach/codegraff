@@ -91,10 +91,54 @@ pub fn restoreStdin(orig: tty.RawState) void {
     tty.restore(orig);
 }
 
-/// Sleep `ms` watching both the engine cancel flag (ACP/JSON/hosted clients)
-/// and stdin Esc when the root is on a TTY. Never wait out a cancelled backoff.
+pub const ChildHandle = @import("acp_v2_activity.zig").Handle;
+
+/// Only real children have an inbox. Avoid reading feedback for root fixtures
+/// that deliberately initialize only the fields they exercise.
+pub fn childHandle(self: *const Agent) ?ChildHandle {
+    if (!self.sub) return null;
+    const inbox = self.feedback orelse return null;
+    return inbox.acp_child;
+}
+
+/// A v2 child has its own cancellation scope; legacy children and the root
+/// retain the process-wide cancellation behavior.
+pub fn interrupted(io: Io, child: ?ChildHandle) bool {
+    const root_cancelled = Agent.esc_cancel.load(.acquire);
+    if (child) |handle| return @import("acp_v2_activity.zig").interrupted(io, handle, root_cancelled);
+    return root_cancelled;
+}
+
+pub fn foregroundInterrupted(self: *const Agent) bool {
+    const handle = childHandle(self) orelse return Agent.esc_cancel.load(.acquire);
+    return interrupted(self.io, handle);
+}
+
+/// Paths that historically also checked the ACP root latch must not apply it
+/// to a detached child, but still honor it for ordinary agents.
+pub fn turnInterrupted(self: *const Agent) bool {
+    return foregroundInterrupted(self) or (childHandle(self) == null and @import("acp_engine.zig").cancel_flag.load(.acquire));
+}
+
+/// Deadline watchdog for scoped transports. The bounded sleep is the same
+/// select-arm strategy used by the existing root watchdog, not a spin loop.
+pub fn deadlineStallTask(io: Io, poll_stdin: bool, budget_ms: u64, child: ?ChildHandle) @import("http.zig").WatchdogFired {
+    var waited: u64 = 0;
+    while (waited < budget_ms) {
+        if (interrupted(io, child)) return .esc;
+        io.sleep(.fromMilliseconds(50), .awake) catch return .deadline;
+        waited += 50;
+        if (poll_stdin and Agent.drainSteerStdin(true)) {
+            cancel_source.cancelFromStdin();
+            return .esc;
+        }
+    }
+    return if (interrupted(io, child)) .esc else .deadline;
+}
+
+/// Sleep `ms` watching the applicable cancel scope and root TTY Esc.
 pub fn sleepInterruptible(self: *Agent, ms: u64) error{Interrupted}!void {
-    if (Agent.esc_cancel.load(.acquire)) return error.Interrupted;
+    if (foregroundInterrupted(self)) return error.Interrupted;
     const watch = !self.sub and self.in != null and main_mod.use_color and !main_mod.json_mode;
     const orig_tio: ?tty.RawState = if (watch) rawNonblockStdin() else null;
     defer if (orig_tio) |o| tty.restore(o);
@@ -103,7 +147,7 @@ pub fn sleepInterruptible(self: *Agent, ms: u64) error{Interrupted}!void {
         const chunk = @min(left, 100);
         self.io.sleep(.fromMilliseconds(@intCast(chunk)), .awake) catch return error.Interrupted;
         left -= chunk;
-        if (Agent.esc_cancel.load(.acquire) or (orig_tio != null and escPressed(true))) return error.Interrupted;
+        if (foregroundInterrupted(self) or (orig_tio != null and escPressed(true))) return error.Interrupted;
     }
 }
 
@@ -167,6 +211,7 @@ test "retry backoff stops when cancellation arrives during a sleep chunk" {
     vtable.sleep = BackoffSleepProbe.sleep;
     var agent: Agent = undefined;
     agent.in = null;
+    agent.feedback = null;
     for ([_]bool{ false, true }) |sub| {
         agent.sub = sub;
         for ([_]u64{ 1, 2 }) |cancel_at| {
@@ -200,6 +245,7 @@ test "retry backoff respects a pending non-TTY cancellation without sleeping" {
     defer Agent.esc_cancel.store(previous, .release);
     var agent: Agent = undefined;
     agent.in = null;
+    agent.feedback = null;
     for ([_]bool{ false, true }) |sub| {
         agent.sub = sub;
         // io is deliberately undefined: even a long wait must return before

@@ -51,15 +51,17 @@ optional feature or draft extension is enabled.
 | Initialization | `protocolVersion: 2`, `info`, and object-marker `capabilities.session` (`prompt.image`/`embeddedContext`, `mcp.stdio`/`http`); graff extensions in `capabilities._meta`. `authMethods` uses `methodId`, and the terminal login is listed only when the client sends `capabilities.auth.terminal`. | `src/acp_v2.zig`, `scripts/test-acp-v2.py` |
 | Prompt lifecycle | `session/prompt` is answered with `{messageId}` once the user message is inserted, before the turn runs. Then `user_message` (same ID), `state_update` `running`, the turn's updates, and `state_update` `idle` with `stopReason`. A turn that fails after acceptance idles with `stopReason: "_error"` and `_meta["graff/error"]`. Agent-started turns (peer mail) use the same updates with no request. | `src/acp_v2_prompt.zig`, `scripts/test-acp-v2.py` |
 | Messages | Every chunk has a `messageId`. A new ID starts when output switches between thought and text or after a tool event, so later text never appends above an earlier tool row. | `src/acp_v2.zig` |
-| Tool calls | No `tool_call`: the first `tool_call_update` for an ID creates the row. Subagent progress keeps replacing that call's `content`. | `src/acp_stream.zig` |
+| Tool calls | No `tool_call`: the first `tool_call_update` for an ID creates the row. Child tools and text are scoped to the child's session, not appended to the parent tool row. | `src/acp_stream.zig`, `src/acp_child_stream.zig` |
+| Live subagents | A parent `subagent_update` announces each direct worker before its own updates. Delegation, delivered feedback, accepted early findings and successful reports use `session_message` on both sessions, with linked message IDs. A first-ready handoff links the producing worker to the consumer and includes only the selected result field. A client can send `session/cancel` for a worker advertising `capabilities.cancel`; that does not cancel the parent or siblings. No v1 `subagents` capability or vendor notification is required. | `scripts/test-acp-v2-workers.py` |
+| Background workers | Root `state_update.background` lists detached worker session IDs, including when the root is idle. A terminal child state precedes its removal from the list. An empty list clears the worker display; it does not complete another foreground turn. This integration covers workers, not shell terminals. | `src/acp_v2_activity.zig`, `scripts/test-acp-v2-workers.py` |
 | Permissions | `state_update` `requires_action` while a `session/request_permission` is pending, `running` once it is answered. | `src/acp_permission.zig` |
 | Usage | `usage_update` `{used, size}` replaces `gui_context_meter`. Graff-only session updates are `_`-prefixed (`_gui_ask_user`). | `src/acp_engine.zig` |
-| Sessions | `session/close` cancels any running turn and answers `{}`. `session/resume` restores a saved session without replay, and replays it only for `replayFrom: {type: "start"}`. | `src/acp_session_load.zig` |
+| Sessions | `session/close` cancels any running turn and answers `{}`. `session/resume` restores a saved session without replay, and replays root history only for `replayFrom: {type: "start"}`. A successful replay ends with one root `replay_complete` update before the response; failed or no-replay resumes have no barrier. Every successful resume sends the current foreground state and live background list before the response, after any replay barrier. A fresh process reports idle with no live children; it does not reconstruct child-session histories. | `src/acp_session_load.zig`, `scripts/test-acp-v2.py` |
 
 Not yet: stable message IDs across replay (replayed messages get fresh IDs),
 `session/list`, `auth/login` / `auth/logout`, `plan_update`, structured diffs,
-terminal updates, JSON-RPC batches, the draft child-session stream, and
-subagent progress after the prompt goes idle.
+terminal updates, JSON-RPC batches and replay of child-session history after a
+process restart. Live v2 child updates do not change the default v1 wire.
 
 ## Client acceptance checklist
 
