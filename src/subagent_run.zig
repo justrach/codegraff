@@ -178,8 +178,9 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
         .synthesis = .{ .enabled = ctx.synthesis and !std.mem.eql(u8, kind, "judge_task") },
         // #1360: an informational child still needs its read tools; it is
         // read-only, not tool-less. #1813: a child isolated in a worktree is
-        // seated there specifically to produce changes, never read-only.
-        .read_only = isolation != .worktree and @import("task_intent.zig").classify(prompt) == .informational,
+        // seated there specifically to produce changes, never read-only —
+        // unless its persona is (ADR 0372), whatever the spawn overrode.
+        .read_only = @import("subagent_readonly.zig").decide(niche, isolation, prompt),
         .service_tier = worker_tier,
         .reasoning = effort orelse .medium, // #292 follow-up: effort pin; unpinned workers keep the default depth, not the root's /effort
     };
@@ -301,6 +302,7 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     const tasked = try @import("subagent_brief.zig").prepare(arena, ctx.io, kind, prompt, agent.agent_cwd, main_mod.g_hooks.pre_tool);
     const task_prompt = playbook.rideBrief(ctx.io, arena, try goal_pacing.childTaskPrompt(arena, tasked, ctx.loop_deadline_ms, util.unixMs(ctx.io)));
     try @import("subagent_retained.zig").restore(&agent, ctx);
+    if (fleet.personaReadOnly(niche)) agent.read_only = true; // a restored record must not lift the persona's limit
     if (!std.mem.eql(u8, kind, "judge_task") and agent.messages.items.len == 0) {
         if (ctx.fork_source) |snapshot| try snapshot.seed(&agent);
     }
