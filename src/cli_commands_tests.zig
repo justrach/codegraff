@@ -138,3 +138,29 @@ test "commandShaped and nearMiss stay conservative" {
     try std.testing.expect(cmds.nearMiss("cute") == null);
     try std.testing.expect(cmds.nearMiss("reply") == null);
 }
+
+/// True when `text` contains `word` as a whole token: the next byte is not a
+/// letter, digit or hyphen (`graff remote` must not match `graff remote-control`).
+pub fn mentions(text: []const u8, word: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, text, from, word)) |at| {
+        const end = at + word.len;
+        if (end == text.len or !(std.ascii.isAlphanumeric(text[end]) or text[end] == '-')) return true;
+        from = at + 1;
+    }
+    return false;
+}
+
+test "--help names every command graff dispatches (ADR 0374)" {
+    const build_options = @import("build_options");
+    const usage = @import("cli_text_source.zig").usage_text;
+    inline for (cmds.commands) |c| {
+        // `graff learn` is compiled out of minimal builds, and its help line with it.
+        const shown = !std.mem.eql(u8, c.name, "learn") or build_options.learn or !build_options.minimal;
+        if (shown) {
+            errdefer std.debug.print("`graff {s}` is missing from usage_text\n", .{c.name});
+            try std.testing.expect(mentions(usage, "graff " ++ c.name));
+        }
+    }
+    try std.testing.expect(!mentions("graff remote-control", "graff remote"));
+}

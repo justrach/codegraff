@@ -15,7 +15,8 @@ pub const usage_text =
     \\  graff [flags]                    start the line REPL
     \\  graff repl                       line REPL (scripted when stdin is piped)
     \\  graff tui [--yes] [args...]         launch graff-tui; installs it from the Harness release on first use
-    \\  graff [-p] "prompt"              one-shot: run the prompt, print the answer, exit
+    \\  graff [-p] "prompt"              one-shot: run the prompt, print the answer, exit; skips approval
+    \\                                   prompts (implies --yolo) unless --safe is given
     \\                                   (one bare word that looks like a command, e.g. `graff status`,
     \\                                   is refused as an unknown command; `graff -p status` sends it)
     \\  graff login                      get a codegraff key (device-code OAuth)
@@ -26,6 +27,7 @@ pub const usage_text =
     \\  graff login kimi                 Kimi Code OAuth login (kimi.ai; kimi.com for China)
     \\  graff login xai                  Grok/SuperGrok OAuth login (device-code)
     \\  graff login zai                  Z.AI Coding Plan OAuth login
+    \\  graff logout chatgpt|claude-agent  sign out of the ChatGPT plan or the Claude Code login
     \\  graff key set <provider> <key>   store a key (Keychain; POSIX 0600 file; Windows home ACL)
     \\  graff key list                   show which providers have keys
     \\  graff refresh                    pull live catalogs (same as `graff models refresh`)
@@ -57,6 +59,9 @@ pub const usage_text =
     \\  graff worktree prune             drop git registrations for worktrees whose dirs were deleted
     \\  graff servers                    background servers graff started (this session's or older): pid, port, age
     \\  graff servers stop <pid>         end one (its whole process tree); `prune` drops records of dead ones
+    \\  graff doctor [--json]            check background jobs, worktree leases and listeners
+    \\  graff keys status|enable|push|pull|…  end-to-end encrypted login vault (graff keys help)
+    \\  graff harness-tree show|digest|check|apply|diff  instructions, skills, agents and hooks as one value
     \\  graff peer list|send|inbox       talk with other agents on this device (Claude Code, Codex, graff)
     \\  graff bot create|run|routine     experimental, off until `graff bot enable`: standing roles with their own memory, log and routines
     \\  graff bot tick                   run every routine that is due, once (for cron, launchd or a client's timer)
@@ -93,6 +98,7 @@ pub const usage_text =
     \\  --no-resume      ignore --resume and start fresh
     \\  --system-prompt <text>          replace the built-in system prompt
     \\  --append-system-prompt <text>   append extra text to the system prompt
+    \\  --output-schema <json|@file>    JSON schema the one-shot's final answer must satisfy
     \\  --goal <text>                   seed a standing objective (tracked as a todo checklist) for every turn; persists across completions
     \\  --eval <cmd>                    scoring command for an eval-driven loop (the `eval` tool runs it)
     \\  --until <0-100>                 eval-loop target score; stop when reached (default 90)
@@ -112,7 +118,8 @@ pub const usage_text =
     \\  --lean           slim tool surface (8 core tools) + MCP schemas folded behind load_tool_schemas — the DEFAULT for -p one-shots (GRAFF_LEAN=1). `.mcp.json` still connects.
     \\  --no-lean        opt a one-shot out of the implied --lean: full tool surface + eager MCP schemas, the pre-default -p behavior
     \\  --no-local-tools embedder mode: hard-disable the built-in bash/bash_output/bash_kill/read_file/edit_file/write_file/codedb tools for the whole process (subagents included), so graff can run outside the sandbox and get its coding tools from an MCP server instead; webfetch, orchestration and MCP tools still work (GRAFF_NO_LOCAL_TOOLS=1)
-    \\  -p, --print      one-shot print mode (answer on stdout, progress on stderr)
+    \\  -p, --print      one-shot print mode (answer on stdout, progress on stderr); implies --yolo
+    \\  --safe           with -p: keep approval prompts instead of the implied --yolo
     \\  --output-format text|stream-json  one-shot output; stream-json emits run_started and result
     \\  --timing         show per-tool wall-clock on result lines
     \\  --cost           show running session spend in the prompt
