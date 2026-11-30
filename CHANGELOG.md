@@ -1,7 +1,7 @@
 # Changelog
 
 Notable changes per release, newest first. Some releases also have longer
-narrative notes under [docs/releases/](docs/releases/), `graff --version`
+narrative notes under [docs/releases/](docs/releases/), `graff changelog`
 prints a short what's-new, and the
 [releases page](https://github.com/justrach/codegraff/releases) has the full
 commit history for every tag.
