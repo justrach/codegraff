@@ -193,7 +193,7 @@ record only when you need the evidence or the edge cases.
 | [0169](0169-aggregate-tool-limits-share-descendant-admission.md) | Invocation tool limits reserve atomically across descendants; legacy per-turn root limits keep their meaning. |
 | [0170](0170-workers-retain-owned-conversations.md) | Workers retain owned conversation state; queue-only messages and explicit resume have distinct semantics. |
 | [0171](0171-cost-rates-belong-to-the-provider-route.md) | Cost estimates use the actual provider route, preserve cache and long-context rates, and leave unknown tariffs unpriced. |
-| [0172](0172-model-guidance-is-request-scoped.md) | Model guidance is composed once per request from the current model, with root-only delegation and stable repeated prefixes. |
+| [0172](0172-model-guidance-is-request-scoped.md) | Model guidance is composed once per request from the current model, with root-only delegation and stable repeated prefixes; guided tiers match by family across GPT-6 versions (addendum). |
 
 | [0173](0173-loaded-tool-order-survives-resume.md) | Native and external schemas share admission order, which survives session save and restore. |
 
