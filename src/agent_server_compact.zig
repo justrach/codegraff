@@ -184,7 +184,7 @@ fn installItems(self: *Agent, items: []const std.json.Value) !void {
     self.context_local_tokens = 0;
     self.last_usage_includes_output = false;
     self.goal_note_fp = 0;
-    self.history_rewrites +%= 1;
+    @import("history_gen.zig").note(self, .compaction);
     session_prunes +|= 1; // manual compaction is not an A/B treatment exposure
     @import("hot_context.zig").afterCompact(self); // #1333: the opaque item replaced history; fold latest keys
     self.reclaimMessages();
@@ -429,7 +429,7 @@ pub fn pruneIf(self: *Agent, server_arm: bool) bool {
     self.last_context_tokens = 0;
     self.context_local_tokens = 0;
     self.goal_note_fp = 0;
-    self.history_rewrites +%= 1; // breaks the codex chain → next request re-anchors
+    @import("history_gen.zig").note(self, .compaction); // breaks the codex chain → next request re-anchors
     notePrune(dropped);
     @import("acp_compaction.zig").completedNow(!self.sub and self.call_kind != .title);
     if (!main_mod.json_mode) {
@@ -556,7 +556,7 @@ pub fn installCompactionItem(self: *Agent, resp: []const u8) bool {
     self.last_context_tokens = 0;
     self.context_local_tokens = 0;
     self.goal_note_fp = 0;
-    self.history_rewrites +%= 1;
+    @import("history_gen.zig").note(self, .compaction);
     if (self.pending_goal_note == null)
         self.pending_goal_note = goal_flow.compactionSnapshot(self.arena, self) catch null;
     notePrune(dropped);

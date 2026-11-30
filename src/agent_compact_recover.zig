@@ -35,7 +35,7 @@ pub fn emergencyTrim(self: *Agent) usize {
         self.messages = fresh;
         self.reclaimMessages();
         self.goal_note_fp = 0; // trimmed history may have carried the goal note (#318)
-        self.history_rewrites +%= 1; // and the run's checklist gate's pasted copies (#318)
+        @import("history_gen.zig").note(self, .compaction); // and the run's checklist gate's pasted copies (#318)
         // No synthetic message exists here to hang the standing state on (unlike
         // compact()'s handoff), so it rides the next turn's one-shot slot. Only
         // when that slot is free: a queued /goal replace|clear note is the USER's
@@ -53,7 +53,7 @@ pub fn emergencyTrim(self: *Agent) usize {
     // rewrite: the stubbed outputs may include the last todo_write render the
     // suppressed run note points the model at (#318).
     if (compact.trimOldestToolOutputs(self) > 0) {
-        self.history_rewrites +%= 1;
+        @import("history_gen.zig").note(self, .compaction);
         if (self.pending_goal_note == null)
             self.pending_goal_note = goal_flow.compactionSnapshot(self.arena, self) catch null;
         return 1;

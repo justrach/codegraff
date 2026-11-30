@@ -61,111 +61,60 @@ fn noticeText(item: std.json.Value) ?[]const u8 {
     };
 }
 
-fn isOrchestratorNotice(item: std.json.Value) bool {
+/// Phase directives, plan reviews and retirement markers alike.
+pub fn isOrchestratorNotice(item: std.json.Value) bool {
     const text = noticeText(item) orelse return false;
     return std.mem.startsWith(u8, text, "[orchestrator mode ") or
         std.mem.startsWith(u8, text, "[orchestrator history ") or
         std.mem.startsWith(u8, text, "[plan review]");
 }
 
-fn replaceNotice(root: *Agent, idx: usize, retired: []const u8) bool {
-    const alloc = root.historyAlloc();
-    var msg = named_work.userNudge(alloc, root.provider.kind, retired) catch return false;
-    msg.object.put(alloc, session_wake.origin_key, .{ .string = "notification" }) catch return false;
-    root.messages.items[idx] = msg;
-    return true;
+/// Appended after directives that no longer apply. Starts with
+/// "[orchestrator history " so isOrchestratorNotice skips it like any
+/// orchestrator notice.
+pub const retired_marker =
+    \\[orchestrator history — retired]
+    \\The orchestrator directives above belonged to an earlier turn and no longer apply: planning mode and the plan handoff tools are off. Handle the latest user request directly with the current tools.
+;
+
+fn isLiveDirective(text: []const u8) bool {
+    return std.mem.startsWith(u8, text, "[orchestrator mode ") or std.mem.startsWith(u8, text, "[plan review]");
 }
 
-/// Remove or rewrite obsolete orchestrator phase directives outside an active
-/// baton so later single-phase turns or forked children never treat Phase 1
-/// read-only rules or `exit_plan_mode`/`enter_plan_mode` prompts as live.
+/// Retire obsolete orchestrator phase directives outside an active baton so
+/// later single-phase turns or forked children never treat Phase 1 read-only
+/// rules or `exit_plan_mode`/`enter_plan_mode` prompts as live (#1908).
+///
+/// ADR 0371: by appending one marker after them, never by rewriting or
+/// removing them. Every wire has already sent those messages: an in-place
+/// edit made claude-agent restart its process, broke the Responses chain's
+/// delta and every prompt cache from the directive on, once per turn.
+/// Idempotent: nothing is appended when the newest orchestrator notice is
+/// already history.
+///
+/// It runs when the next turn starts (run) or before the next request
+/// (retireBeforeRequest), never when a turn ends: the marker then follows the
+/// new prompt instead of sitting between the last turn's tool result and it,
+/// and between turns history still ends on the turn's own answer.
 pub fn retireDirectives(root: *Agent) void {
     const min_idx: usize = if (@import("compaction_window.zig").latestBlob(root.messages.items)) |b| b + 1 else 0;
-    const alloc = root.historyAlloc();
-    var changed = false;
-    var i: usize = min_idx;
-    while (i < root.messages.items.len) {
-        const text = noticeText(root.messages.items[i]) orelse {
-            i += 1;
-            continue;
-        };
-        if (std.mem.startsWith(u8, text, "[orchestrator mode — phase 1: plan]") or
-            std.mem.startsWith(u8, text, "[orchestrator mode - phase 1: plan]"))
-        {
-            _ = root.messages.orderedRemove(i);
-            changed = true;
-            continue;
-        }
-        if (std.mem.startsWith(u8, text, "[orchestrator mode — phase 2: execute]") or
-            std.mem.startsWith(u8, text, "[orchestrator mode - phase 2: execute]"))
-        {
-            const marker = "\n\nApproved plan:\n";
-            const plan = if (std.mem.indexOf(u8, text, marker)) |pos|
-                text[pos + marker.len ..]
-            else if (std.mem.indexOfScalar(u8, text, '\n')) |nl|
-                std.mem.trim(u8, text[nl + 1 ..], " \t\r\n")
-            else
-                "";
-            const retired = std.fmt.allocPrint(
-                alloc,
-                "[orchestrator history — prior plan context]\nHistorical plan from an earlier turn (planning mode and handoff tools are inactive; handle the latest user request directly with current tools):\n{s}",
-                .{plan},
-            ) catch {
-                i += 1;
-                continue;
-            };
-            if (replaceNotice(root, i, retired)) changed = true;
-            i += 1;
-            continue;
-        }
-        if (std.mem.startsWith(u8, text, "[plan review]")) {
-            const start_marker = "Execution escalated back with blocker:\n";
-            const end_marker = "\nInspect the current workspace state read-only";
-            const start = if (std.mem.indexOf(u8, text, start_marker)) |pos|
-                pos + start_marker.len
-            else if (std.mem.indexOfScalar(u8, text, '\n')) |nl|
-                nl + 1
-            else
-                text.len;
-            const end = std.mem.indexOfPos(u8, text, start, end_marker) orelse text.len;
-            const blocker = std.mem.trim(u8, text[start..end], " \t\r\n");
-            const retired = std.fmt.allocPrint(
-                alloc,
-                "[orchestrator history — prior escalation context]\nEarlier turn noted blocker (planning mode and handoff tools are inactive; handle the latest user request directly):\n{s}",
-                .{blocker},
-            ) catch {
-                i += 1;
-                continue;
-            };
-            if (replaceNotice(root, i, retired)) changed = true;
-            i += 1;
-            continue;
-        }
-        if (std.mem.startsWith(u8, text, "[orchestrator mode — final pass]") or
-            std.mem.startsWith(u8, text, "[orchestrator mode - final pass]"))
-        {
-            const hdr_end = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
-            const body_raw = std.mem.trim(u8, text[hdr_end..], " \t\r\n");
-            const end_marker = "\nFinish or report exact blockers";
-            const body = if (std.mem.indexOf(u8, body_raw, end_marker)) |pos|
-                std.mem.trim(u8, body_raw[0..pos], " \t\r\n")
-            else
-                body_raw;
-            const retired = std.fmt.allocPrint(
-                alloc,
-                "[orchestrator history — prior escalation context]\n{s}",
-                .{body},
-            ) catch {
-                i += 1;
-                continue;
-            };
-            if (replaceNotice(root, i, retired)) changed = true;
-            i += 1;
-            continue;
-        }
-        i += 1;
-    }
-    if (changed) root.history_rewrites +%= 1;
+    var i = root.messages.items.len;
+    while (i > min_idx) {
+        i -= 1;
+        const text = noticeText(root.messages.items[i]) orelse continue;
+        if (isLiveDirective(text)) break;
+        if (std.mem.startsWith(u8, text, "[orchestrator history ")) return;
+    } else return;
+    appendHarnessNotice(root, retired_marker) catch {};
+}
+
+/// Before every request: retire outside a baton, and always in a child, which
+/// may have forked the parent's live directive. Never inside a compaction
+/// side call (note to self, summary, mix extract): its last message is its own
+/// instruction, and a marker after that would tell it to go do the user's task.
+pub fn retireBeforeRequest(self: *Agent) void {
+    if (self.compaction_request) return;
+    if (self.sub or !orchestrator.handoff_active) retireDirectives(self);
 }
 
 fn restorePlannerSeat(
@@ -173,20 +122,15 @@ fn restorePlannerSeat(
     arena: Allocator,
     saved_planner: Provider,
     saved_fallback_active: bool,
-    retire_all: bool,
     allow_live_compact: bool,
 ) void {
     const same_seat = std.mem.eql(u8, root.provider.id, saved_planner.id) and
         std.mem.eql(u8, root.provider.model, saved_planner.model);
-    if (same_seat) {
-        if (retire_all) retireDirectives(root);
-        return;
-    }
+    if (same_seat) return;
     const had_blob = @import("compaction_window.zig").latestBlob(root.messages.items) != null;
     root.closeCodexWs();
     _ = providers.applyProviderInner(root, arena, saved_planner, false) catch {};
     root.fallback_active = saved_fallback_active;
-    if (retire_all) retireDirectives(root);
     if (had_blob and @import("compaction_window.zig").latestBlob(root.messages.items) == null) {
         const threshold = root.provider.compactAt();
         if (threshold > 0 and root.effectiveContextTokens() >= threshold) {
@@ -276,7 +220,7 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
         orchestrator.g_replan_reason = null;
         orchestrator.g_replan_exhausted = false;
         main_mod.plan_mode = saved_plan_mode;
-        restorePlannerSeat(root, arena, saved_planner, saved_fallback_active, true, false);
+        restorePlannerSeat(root, arena, saved_planner, saved_fallback_active, false);
         root.fallback_active = saved_fallback_active;
         root.subagent_provider = saved_subagent_provider;
         root.invalidateRootTools();
@@ -364,7 +308,7 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
             orchestrator.g_replan_exhausted = false;
             main_mod.plan_mode = saved_plan_mode;
             root.invalidateRootTools();
-            restorePlannerSeat(root, arena, saved_planner, saved_fallback_active, true, singlePhase == &providers.runSinglePhaseWithFallback);
+            restorePlannerSeat(root, arena, saved_planner, saved_fallback_active, singlePhase == &providers.runSinglePhaseWithFallback);
             return phase2_text;
         };
 
@@ -372,7 +316,7 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
             orchestrator.g_phase = .executing;
             orchestrator.g_replan_exhausted = true;
             main_mod.plan_mode = false;
-            restorePlannerSeat(root, arena, saved_planner, saved_fallback_active, false, singlePhase == &providers.runSinglePhaseWithFallback);
+            restorePlannerSeat(root, arena, saved_planner, saved_fallback_active, singlePhase == &providers.runSinglePhaseWithFallback);
             emitStatus(root, out, "[orchestrator] replan cap reached; finishing on planner seat");
             const cap_note = try std.fmt.allocPrint(
                 arena,
@@ -396,7 +340,6 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
             orchestrator.g_replan_exhausted = false;
             main_mod.plan_mode = saved_plan_mode;
             root.invalidateRootTools();
-            retireDirectives(root);
             return final_text;
         }
 
@@ -404,7 +347,7 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
         orchestrator.g_phase = .planning;
         orchestrator.g_handoff_plan = null;
         main_mod.plan_mode = true;
-        restorePlannerSeat(root, arena, saved_planner, saved_fallback_active, false, singlePhase == &providers.runSinglePhaseWithFallback);
+        restorePlannerSeat(root, arena, saved_planner, saved_fallback_active, singlePhase == &providers.runSinglePhaseWithFallback);
 
         const esc_banner = try std.fmt.allocPrint(
             arena,
