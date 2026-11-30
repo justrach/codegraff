@@ -6,6 +6,10 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.85
+    \\  • Follow live workers, linked handoffs and background progress in ACP v2 Preview. ACP v1 remains the default.
+    \\  • Refuse bare unknown commands; print one line for --version.
+    \\
     \\0.302.74.84
     \\  • Compare worker reuse with the offline roster grid or replay saved attempts.
     \\

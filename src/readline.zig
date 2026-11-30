@@ -241,6 +241,7 @@ pub fn readLine(
                 try pastes.expand(gpa, buf);
                 break;
             },
+            0x18 => if (try rl_keys.workerShortcut(gpa, buf, out, prompt_text == null)) return buf.items,
             0x01 => { // Ctrl-A → start of line
                 cur = 0;
                 redraw(out, buf.items, cur, marks.items, &pastes, &rstate, prompt_col);

@@ -71,7 +71,7 @@ pub fn configureBackground(io: Io, parent: []const u8, enabled: bool) void {
 
 fn backgroundSendLocked(io: Io, handle: BackgroundHandle, id: []const u8, seq: u64, event: anytype) bool {
     const state = background orelse return false;
-    if (state.generation != handle.generation) return false;
+    if (state.generation != handle.generation or @import("acp_v2.zig").on()) return false;
     state.output_lock.lockUncancelable(io);
     defer state.output_lock.unlock(io);
     proto.writeNotification(state.out, "graff/subagent_event", .{
@@ -153,6 +153,7 @@ pub fn uninstall(io: Io) void {
 }
 
 pub fn announce(io: Io, id: []const u8, name: []const u8, task: []const u8, parent_call_id: []const u8, provider: []const u8, model: []const u8) bool {
+    if (@import("acp_v2.zig").on()) return false;
     main.g_gui_mu.lockUncancelable(io);
     defer main.g_gui_mu.unlock(io);
     const state = active orelse return false;
@@ -175,6 +176,8 @@ pub fn announce(io: Io, id: []const u8, name: []const u8, task: []const u8, pare
 /// call: a top-level `subagent` with a known parent call, in a prompt whose
 /// client did not choose the draft child-session stream.
 pub fn progressFor(io: Io, kind: []const u8, depth: u8, parent_call_id: []const u8) bool {
+    // The v2 registry owns routing even if an association could not be made.
+    if (@import("acp_v2.zig").on()) return false;
     if (depth != 0 or parent_call_id.len == 0 or !std.mem.eql(u8, kind, "subagent")) return false;
     if (!progress.enabled()) return false;
     main.g_gui_mu.lockUncancelable(io);
@@ -205,6 +208,7 @@ const FinishMeta = struct {
 };
 
 pub fn finish(io: Io, id: []const u8, outcome: []const u8, why: ?Why, parent_call_id: []const u8) void {
+    if (@import("acp_v2.zig").on()) return;
     main.g_gui_mu.lockUncancelable(io);
     defer main.g_gui_mu.unlock(io);
     const state = active orelse return;
@@ -225,6 +229,8 @@ pub const ChildSink = struct {
     id: []const u8,
     io: Io,
     recorder: ?sink.EngineSink = null,
+    v2_handle: ?@import("acp_v2_activity.zig").Handle = null,
+    child_stream: @import("acp_child_stream.zig").Stream = .{},
     background_handle: ?BackgroundHandle = null,
     seq: u64 = 1,
     progress: ?progress.Progress = null,
@@ -238,6 +244,11 @@ pub const ChildSink = struct {
     fn emit(ctx: *anyopaque, stamped: sink.Stamped) void {
         const self: *ChildSink = @ptrCast(@alignCast(ctx));
         if (self.recorder) |record| record.vt.emit(record.ctx, stamped);
+        if (self.v2_handle) |handle| {
+            @import("acp_v2_activity.zig").childEvent(self.io, handle, &self.child_stream, stamped, @import("acp_child_stream.zig").Stream.emit);
+            return;
+        }
+        if (@import("acp_v2.zig").on()) return;
         if (self.background_handle) |handle| {
             self.emitBackground(stamped, handle);
             return;
@@ -298,6 +309,7 @@ pub const ChildSink = struct {
     }
 
     fn publishProgress(self: *ChildSink, state_label: []const u8, why: ?Why) void {
+        if (@import("acp_v2.zig").on()) return;
         const p = &(self.progress orelse return);
         main.g_gui_mu.lockUncancelable(self.io);
         defer main.g_gui_mu.unlock(self.io);
@@ -453,4 +465,125 @@ test "detached child continues streaming progress across turn boundaries via Bac
     try std.testing.expect(std.mem.indexOf(u8, wire, "\"sessionId\":\"parent-sess\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, wire, "\"toolCallId\":\"bg-call-1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, wire, "\"state\":\"completed\"") != null);
+}
+
+fn enableV2ForWorkerTest() !void {
+    const v2 = @import("acp_v2.zig");
+    v2.gate = true;
+    var params: std.json.ObjectMap = .empty;
+    defer params.deinit(std.testing.allocator);
+    try params.put(std.testing.allocator, "protocolVersion", .{ .integer = 2 });
+    v2.negotiate(.{ .object = params }, 1);
+}
+
+fn disableV2ForWorkerTest() void {
+    const v2 = @import("acp_v2.zig");
+    v2.negotiate(null, 0);
+    v2.gate = null;
+}
+
+fn workerTestCtx(budget: ?*@import("run_budget.zig").RunBudget) @import("tools.zig").ToolCtx {
+    return .{ .gpa = std.testing.allocator, .io = std.testing.io, .client = undefined, .provider = undefined, .parent_tool_call_id = "call-1", .from_sub = false, .registry = null, .tracer = null, .approvals = null, .run_budget = budget };
+}
+
+test "v2 worker preflight failure terminates once without legacy progress" {
+    const cancelled = @import("agent.zig").Agent.esc_cancel.swap(false, .acq_rel);
+    defer @import("agent.zig").Agent.esc_cancel.store(cancelled, .release);
+    try enableV2ForWorkerTest();
+    defer disableV2ForWorkerTest();
+    const io = std.testing.io;
+    const activity = @import("acp_v2_activity.zig");
+    var output_lock: Io.Mutex = .init;
+    var bytes: [16384]u8 = undefined;
+    var out: Io.Writer = .fixed(&bytes);
+    activity.install(io, &out, &output_lock);
+    defer activity.uninstall(io);
+    activity.attach(io, "parent");
+    try std.testing.expect(!progressFor(io, "subagent", 0, "call-1"));
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_depth = 0 };
+    const run = try @import("subagent_run.zig").runSub(workerTestCtx(&budget), "subagent", "Scout", "Inspect", null, "", .shared_cwd, false, null, null);
+    defer std.testing.allocator.free(run.output.text);
+    try std.testing.expect(run.output.is_error);
+    const wire = out.buffered();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, wire, "\"sessionUpdate\":\"subagent_update\""));
+    try std.testing.expect(std.mem.indexOf(u8, wire, "agent depth limit reached") != null);
+    try std.testing.expect(std.mem.indexOf(u8, wire, "\"stopReason\":\"error\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, wire, "graff/subagent_event") == null);
+    try std.testing.expect(std.mem.indexOf(u8, wire, "tool_call_update") == null);
+}
+
+test "v2 queued cancellation retires once and never consumes an admission slot" {
+    try enableV2ForWorkerTest();
+    defer disableV2ForWorkerTest();
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    const activity = @import("acp_v2_activity.zig");
+    const sub = @import("subagent.zig");
+    var output_lock: Io.Mutex = .init;
+    var bytes: [16384]u8 = undefined;
+    var out: Io.Writer = .fixed(&bytes);
+    activity.install(io, &out, &output_lock);
+    defer activity.uninstall(io);
+    activity.attach(io, "parent");
+    const saved = sub.g_agent_jobs;
+    sub.g_agent_jobs = .{};
+    defer {
+        sub.g_agent_jobs.list.deinit(gpa);
+        sub.g_agent_jobs = saved;
+    }
+    var label = [_]u8{'x'};
+    var job: sub.AgentJob = .{ .id = 91, .label = &label, .prompt = &label, .niche = &label, .isolation = .shared_cwd, .isolation_fallback = false, .ctx = workerTestCtx(null) };
+    defer job.feedback.deinit(gpa);
+    defer gpa.free(job.result);
+    job.feedback.setSubId(1, "child-queued");
+    job.feedback.acp_child = activity.announceChild(io, "child-queued", "Scout", "Inspect", "call-1", null, true) orelse return error.MissingChild;
+    try sub.g_agent_jobs.list.append(gpa, &job);
+    // Another root must not be able to cancel this owner's child.
+    activity.attach(io, "other");
+    try std.testing.expect(!activity.cancelChild(io, "child-queued"));
+    activity.attach(io, "parent");
+    try std.testing.expect(activity.cancelChild(io, "child-queued"));
+    try std.testing.expect(@import("subagent_acp_job.zig").cancelQueued(io, "child-queued"));
+    try std.testing.expect(!@import("subagent_acp_job.zig").cancelQueued(io, "child-queued"));
+    try std.testing.expect(job.done and job.is_error and !job.admitted);
+    try std.testing.expect(job.feedback.acp_child != null); // immutable association for handoff provenance
+    try std.testing.expectEqual(@as(u32, 0), sub.g_agent_jobs.active);
+    try std.testing.expect(job.mailbox.final_seq != 0);
+    try std.testing.expect(sub.admitOneLocked(&sub.g_agent_jobs) == null);
+    const wire = out.buffered();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, wire, "\"sessionUpdate\":\"subagent_update\""));
+    try std.testing.expect(std.mem.indexOf(u8, wire, "\"stopReason\":\"cancelled\"") != null);
+    try std.testing.expect(std.mem.lastIndexOf(u8, wire, "\"background\":[]") != null);
+}
+
+test "v2 feedback is linked only after atomic history delivery" {
+    try enableV2ForWorkerTest();
+    defer disableV2ForWorkerTest();
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    const activity = @import("acp_v2_activity.zig");
+    var output_lock: Io.Mutex = .init;
+    var bytes: [16384]u8 = undefined;
+    var out: Io.Writer = .fixed(&bytes);
+    activity.install(io, &out, &output_lock);
+    defer activity.uninstall(io);
+    activity.attach(io, "parent");
+    var inbox: @import("subagent_feedback.zig").Inbox = .{};
+    defer inbox.deinit(gpa);
+    inbox.acp_child = activity.announceChild(io, "child-feedback", "Scout", "Inspect", "call-1", null, true) orelse return error.MissingChild;
+    try inbox.enqueue(gpa, io, "steer after enqueue");
+    try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "session_message") == null);
+    var failing = std.testing.FailingAllocator.init(gpa, .{ .fail_index = 0 });
+    var failed_history: std.json.Array = .init(failing.allocator());
+    defer failed_history.deinit();
+    try std.testing.expectError(error.OutOfMemory, inbox.deliver(gpa, io, failing.allocator(), &failed_history));
+    try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "session_message") == null);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var history: std.json.Array = .init(arena.allocator());
+    try std.testing.expect(try inbox.deliver(gpa, io, arena.allocator(), &history));
+    try std.testing.expectEqual(@as(usize, 1), history.items.len);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.buffered(), "\"sessionUpdate\":\"session_message\""));
+    try std.testing.expect(!try inbox.deliver(gpa, io, arena.allocator(), &history));
+    activity.childFinish(io, inbox.acp_child.?, "completed", null);
 }

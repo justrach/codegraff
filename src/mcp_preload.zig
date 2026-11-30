@@ -39,7 +39,7 @@ pub fn namedServers(self: *Agent) bool {
         };
     }
     const mcp_loaded = loaded.items.len > 0;
-    namedNatives(msg_alloc, text, &loaded);
+    namedNatives(self, msg_alloc, text, &loaded);
     if (loaded.items.len == 0) return false;
     note(self, loaded.items, mcp_loaded);
     return true;
@@ -56,14 +56,39 @@ const named_natives = [_]struct { words: []const []const u8, tools: []const []co
     .{ .words = &.{"peer_message"}, .tools = &.{"peer_message"} },
 };
 
-fn namedNatives(arena: std.mem.Allocator, text: []const u8, loaded: *std.ArrayList(u8)) void {
+fn among(word: []const u8, choices: []const []const u8) bool {
+    for (choices) |choice| if (std.ascii.eqlIgnoreCase(word, choice)) return true;
+    return false;
+}
+
+/// Match a direct assignment ("have two readers…"), not arbitrary mentions of
+/// a worker pool or of parallel code. This exposes schemas; it never spawns.
+fn requestsWorkers(text: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, text, " \r\n\t,.;:!?()[]{}\"`");
+    var previous: []const u8 = "";
+    var seeking = false;
+    while (words.next()) |word| {
+        if (seeking and among(word, &.{ "reader", "readers", "worker", "workers", "reviewer", "reviewers", "agent", "agents" })) return true;
+        if (among(word, &.{ "use", "ask", "launch", "assign", "spawn" }) or (std.ascii.eqlIgnoreCase(word, "have") and (previous.len == 0 or among(previous, &.{ "please", "and", "then" })))) {
+            seeking = !among(previous, &.{ "not", "never", "don't", "don’t" });
+        } else if (!among(word, &.{ "a", "an", "one", "two", "three", "four", "2", "3", "4", "some", "several", "separate", "independent", "parallel", "background" })) seeking = false;
+        previous = word;
+    }
+    return false;
+}
+
+fn namedNatives(root: ?*Agent, arena: std.mem.Allocator, text: []const u8, loaded: *std.ArrayList(u8)) void {
     const fold = @import("native_fold.zig");
     for (named_natives) |entry| {
         const asked = for (entry.words) |w| {
             if (names(text, w)) break true;
         } else false;
-        if (!asked) continue;
+        if (!asked and !(std.mem.eql(u8, entry.tools[0], "subagent") and requestsWorkers(text))) continue;
         for (entry.tools) |tool| if (fold.blocked(tool)) {
+            if (root) |agent| {
+                if (@import("unharnessed_mode.zig").enabled() or @import("hard_policy_context.zig").checkAgent(agent, arena, "tool.use", tool) != null) continue;
+                if ((@import("native_fold_load.zig").canLoadFoldedSpec(arena, tool) catch null) == null) continue;
+            }
             fold.markLoaded(tool);
             loaded.print(arena, "{s}{s}", .{ if (loaded.items.len == 0) "" else ", ", tool }) catch {};
         };
@@ -135,13 +160,19 @@ test "asking for subagents loads subagent and agent_output with the request (ADR
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var loaded: std.ArrayList(u8) = .empty;
-    namedNatives(arena_state.allocator(), "Fix the parser and run the tests.", &loaded);
+    namedNatives(null, arena_state.allocator(), "Fix the parser and run the tests.", &loaded);
     try std.testing.expectEqual(@as(usize, 0), loaded.items.len);
-    namedNatives(arena_state.allocator(), "Split the 8 issues across two sibling subagents.", &loaded);
+    namedNatives(null, arena_state.allocator(), "Split the 8 issues across two sibling subagents.", &loaded);
     if (fold.enabled) {
         try std.testing.expectEqualStrings("subagent, agent_output", loaded.items);
         try std.testing.expect(fold.isLoaded("subagent") and fold.isLoaded("agent_output"));
     }
+}
+
+test "natural worker assignments reveal delegation without loading it for implementation discussion" {
+    try std.testing.expect(requestsWorkers("Please have two readers check the sources in parallel."));
+    try std.testing.expect(requestsWorkers("Use independent workers to verify the results."));
+    for ([_][]const u8{ "Fix the worker pool.", "We have two workers in the queue.", "Use a thread pool with two workers.", "Do not use two reviewers.", "Don't spawn a worker.", "Read a file yourself." }) |text| try std.testing.expect(!requestsWorkers(text));
 }
 
 test "a peer wake loads peer_message with the turn it starts (ADR 0311)" {
@@ -151,9 +182,9 @@ test "a peer wake loads peer_message with the turn it starts (ADR 0311)" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var loaded: std.ArrayList(u8) = .empty;
-    namedNatives(arena_state.allocator(), "Message the peer when you are done.", &loaded);
+    namedNatives(null, arena_state.allocator(), "Message the peer when you are done.", &loaded);
     try std.testing.expectEqual(@as(usize, 0), loaded.items.len);
-    namedNatives(arena_state.allocator(), "[peer] 1 unread from lead \u{2014} parked; peer_message action=inbox when relevant", &loaded);
+    namedNatives(null, arena_state.allocator(), "[peer] 1 unread from lead \u{2014} parked; peer_message action=inbox when relevant", &loaded);
     if (fold.enabled) {
         try std.testing.expectEqualStrings("peer_message", loaded.items);
         try std.testing.expect(fold.isLoaded("peer_message"));

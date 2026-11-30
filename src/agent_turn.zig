@@ -42,7 +42,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
         try task_scope.beforeRequest(self);
         if (try @import("turn_chrome.zig").beforeRequest(self)) |paused| return review_deadline.finish(paused);
         // Esc during a tool join lands here; root consumes, subagents bail.
-        if (Agent.esc_cancel.load(.acquire)) {
+        if (@import("agent_interrupt.zig").foregroundInterrupted(self)) {
             if (!self.sub) Agent.esc_cancel.store(false, .release);
             return error.Interrupted;
         }
@@ -97,6 +97,9 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             if (try @import("agent_length_cutoff.zig").recoverRunaway(self, err, hist_len)) continue;
             return review_deadline.finish(try @import("agent_model_loop.zig").finishError(self, err));
         };
+        // Cancellation can race a successful final frame; do not run its tools
+        // or publish a report after the selected child has been stopped.
+        if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
         // request() may compact history; capture this reply's actual boundary.
         // Keep reasoning available to recovery, then exclude non-replayable
         // empty length replies on every exit before another call or save.

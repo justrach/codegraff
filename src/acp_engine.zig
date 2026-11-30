@@ -12,6 +12,7 @@ const util = @import("util.zig");
 const acp_auth = @import("acp_auth.zig");
 const v2 = @import("acp_v2.zig");
 const v2_prompt = @import("acp_v2_prompt.zig");
+const v2_setup = @import("acp_v2_setup.zig");
 
 pub const parseRequest = proto.parseRequest;
 pub const negotiateVersion = proto.negotiateVersion;
@@ -138,6 +139,7 @@ pub fn configOptions(d: *Dispatch, arena: Allocator) ![]const ConfigOption {
     if (d.service_tier_config) |tier_cfg| if (try tier_cfg(d.ctx, arena)) |option| try items.append(arena, option);
     if (d.orchestrator_config) |orch_cfg| if (try orch_cfg(d.ctx, arena)) |option| try items.append(arena, option);
     if (d.unharnessed_config) |unh_cfg| if (try unh_cfg(d.ctx, arena)) |option| try items.append(arena, option);
+    if (v2.on()) try v2_setup.validateOptions(items.items);
     return items.items;
 }
 
@@ -145,6 +147,10 @@ pub fn emitConfigChange(d: *Dispatch, arena: Allocator, w: *Io.Writer, sid: []co
     if (d.config == null and d.model_config == null and d.service_tier_config == null and d.orchestrator_config == null and d.unharnessed_config == null) return;
     const after = try configOptions(d, arena);
     if (@import("acp_model_option.zig").same(before, after)) return;
+    if (v2.on()) return proto.writeNotification(w, "session/update", .{ .sessionId = sid, .update = .{
+        .sessionUpdate = "config_option_update",
+        .configOptions = v2_setup.configOptions(after),
+    } });
     try proto.writeNotification(w, "session/update", .{ .sessionId = sid, .update = .{
         .sessionUpdate = "config_option_update",
         .configOptions = after,
@@ -312,9 +318,9 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         @import("acp_t3.zig").note(req.params);
         @import("acp_elicit.zig").configure(req.params);
         @import("acp_compaction.zig").noteInitialize(req.params);
-        // The draft child-session RFD is a v1 shape; v2 gets tool-call progress.
+        // These two extensions are v1-only. V2 has native child sessions.
         d.subagents = !v2.on() and supportsSubagents(req.params);
-        d.background_subagents = supportsBackgroundSubagents(req.params);
+        d.background_subagents = supportsBackgroundSubagents(req.params); // preserve the client latch; only v1 publishes extension events
         return respondInitialize(w, req, d.load_session != null);
     }
     if (std.mem.eql(u8, req.method, "authenticate"))
@@ -322,10 +328,21 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
     if (std.mem.eql(u8, req.method, "session/new")) {
         if (d.load_session != null and d.session_id != null)
             return respondError(w, req, -32000, "This ACP process already owns a session");
+        if (v2.on()) if (v2_setup.validateSessionSetup(req.params, d.mcp_servers != null)) |message|
+            return respondError(w, req, -32602, message);
         // The client's MCP servers join before the reply: its first prompt
-        // must already see their tools. A bad entry never fails the session.
+        // must already see their tools. Runtime connection failures stay soft.
         if (d.workspace) |env| acp_workspace.adopt(env, arena, req.params) catch |err|
             return respondError(w, req, -32602, acp_workspace.errorText(err));
+        if (v2.on()) {
+            const options = configOptions(d, arena) catch |err| return respondError(w, req, err_internal, @errorName(err));
+            const commands = try @import("acp_t3.zig").commands(arena, proto.slashCommands());
+            if (d.mcp_servers) |attach| attach(d.ctx, arena, req.params) catch {};
+            d.created += 1;
+            d.session_id = d.durable_session_id orelse (std.fmt.bufPrint(&d.fallback_id_buf, "acp-{x}-{d}", .{ d.seed, d.created }) catch "acp-0");
+            if (d.workspace) |env| return v2_setup.writeNewResult(w, req, d.session_id.?, options, commands, acp_workspace.meta(env, arena));
+            return v2_setup.writeNewResult(w, req, d.session_id.?, options, commands, null);
+        }
         if (d.mcp_servers) |attach| attach(d.ctx, arena, req.params) catch {};
         d.created += 1;
         d.session_id = d.durable_session_id orelse (std.fmt.bufPrint(&d.fallback_id_buf, "acp-{x}-{d}", .{ d.seed, d.created }) catch "acp-0");
@@ -342,8 +359,9 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         try proto.writeAvailableCommands(w, d.session_id.?, try @import("acp_t3.zig").commands(arena, proto.slashCommands()));
         return;
     }
+    const can_set = d.set_config != null or d.set_service_tier != null or d.set_orchestrator != null or d.set_unharnessed != null or (v2.on() and d.set_model != null);
     if ((d.load_session != null and (std.mem.eql(u8, req.method, "session/prompt") or std.mem.eql(u8, req.method, "session/cancel") or std.mem.eql(u8, req.method, "session/close") or std.mem.eql(u8, req.method, "_session/steering"))) or
-        ((d.set_config != null or d.set_service_tier != null or d.set_orchestrator != null or d.set_unharnessed != null) and std.mem.eql(u8, req.method, "session/set_config_option")))
+        (can_set and std.mem.eql(u8, req.method, "session/set_config_option")))
     {
         const params = req.params orelse return respondError(w, req, -32602, "Invalid session ID");
         if (params != .object) return respondError(w, req, -32602, "Invalid session ID");
@@ -357,16 +375,24 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         if (on_cancel) |hook| hook();
         return respond(w, req, struct {}{});
     }
-    if (v2.on() and std.mem.eql(u8, req.method, "session/close")) return respond(w, req, struct {}{});
+    if (v2.on() and std.mem.eql(u8, req.method, "session/close")) {
+        if (d.workspace) |env| if (d.session_id) |sid| @import("acp_v2_activity.zig").close(env.io, sid);
+        return respond(w, req, struct {}{});
+    }
     if (std.mem.eql(u8, req.method, if (v2.on()) "session/resume" else "session/load")) {
         if (d.load_session) |load| {
-            if (d.mcp_servers) |attach| attach(d.ctx, arena, req.params) catch {};
+            if (v2.on()) {
+                if (v2_setup.validateSessionSetup(req.params, d.mcp_servers != null)) |message|
+                    return respondError(w, req, -32602, message);
+            } else if (d.mcp_servers) |attach| attach(d.ctx, arena, req.params) catch {};
             return load(d.ctx, arena, w, req);
         }
     }
-    if (std.mem.eql(u8, req.method, "session/set_config_option") and (d.set_config != null or d.set_service_tier != null or d.set_orchestrator != null or d.set_unharnessed != null)) {
+    if (std.mem.eql(u8, req.method, "session/set_config_option") and can_set) {
         const params = req.params orelse return respondError(w, req, -32602, "Invalid configuration option");
         if (params != .object) return respondError(w, req, -32602, "Invalid configuration option");
+        if (v2.on() and !std.mem.eql(u8, util.strFieldObj(params.object, "type") orelse "", "id"))
+            return respondError(w, req, -32602, "Invalid configuration value type");
         const id = util.strFieldObj(params.object, "configId") orelse return respondError(w, req, -32602, "Invalid configuration option");
         const value = util.strFieldObj(params.object, "value") orelse return respondError(w, req, -32602, "Invalid configuration value");
         const setter = if (std.mem.eql(u8, id, "thought_level"))
@@ -384,6 +410,7 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         const accepted = setter(d.ctx, value) catch |err| return respondError(w, req, err_internal, @errorName(err));
         if (!accepted) return respondError(w, req, -32602, "Invalid configuration value");
         const options = configOptions(d, arena) catch |err| return respondError(w, req, err_internal, @errorName(err));
+        if (v2.on()) return respond(w, req, .{ .configOptions = v2_setup.configOptions(options) });
         return respond(w, req, .{ .configOptions = options });
     }
     // Live steering is consumed by acp_inbox; an idle, queued-mode or

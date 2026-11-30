@@ -1,5 +1,4 @@
-//! One isolated subagent run: provider selection, failure classification,
-//! worktree lifecycle, usage emission, and trajectory recording.
+//! One isolated subagent run, including retries and trajectory recording.
 
 const std = @import("std");
 const Io = std.Io;
@@ -8,7 +7,6 @@ const Allocator = std.mem.Allocator;
 const main_mod = @import("main.zig");
 const Agent = @import("agent.zig").Agent;
 pub const Provider = @import("provider.zig").Provider;
-const route_policy = @import("route_policy.zig"); // #376 rung stratification
 const util = @import("util.zig");
 const goal_pacing = @import("goal_pacing.zig");
 const playbook = @import("playbook.zig"); // #381/#383: the constraint + learned block every brief carries
@@ -181,42 +179,8 @@ pub fn childProvider(root: Provider, pinned: ?Provider, allow_cross_provider: bo
     return if (std.mem.eql(u8, child.id, root.id) or allow_cross_provider) child else root;
 }
 
-/// Capability tier ("frontier" | "mid" | "small") of the model that ran variant
-/// `i` of a workflow phase — the provider-class axis of the MAP-Elites cell.
-///
-/// `seat` is the PHASE's resolved provider (#376). It used to be derived from
-/// `ctx` here, on the standing assumption that a phase always ran the session
-/// default; route_phase.forPhase may now re-seat a whole phase, so the model
-/// a variant actually ran on has to be passed in or every row this feeds would
-/// name a model that never ran.
-///
-/// It is still the same value for every `i`, and that is the #290 property,
-/// not an accident: a phase takes ONE seat for all of its workers, so
-/// scoreVariants keeps ranking prompt variants that shared a configuration.
-/// #292's per-spawn pins likewise still reach `subagent` only, never a phase
-/// task or a pipeline stage. The lookup stays per-variant so that whenever a
-/// finer grain does reach a phase, this pair of functions is the seam that has
-/// to learn about it instead of a phase-level constant going stale.
-pub fn variantProviderClass(seat: Provider, i: usize) []const u8 {
-    _ = i; // phase-uniform by construction — route_phase.forPhase
-    return scoring.providerClass(seat.model);
-}
-
-/// #376 — the routing STRATUM variant `i` was observed in: the resolved model
-/// itself, not its capability bucket.
-///
-/// providerClass once bucketed gpt-5.6-sol/-terra/-luna identically as
-/// "frontier" (the #291 gap, closed since), and a class stays coarser than a
-/// model regardless — "frontier" pools sol with bare gpt-5.6 — so a
-/// matched-tournament guard keyed on it was blind to a rung-only difference,
-/// which made phase routing unsafe. Keyed on this it is not: a phase whose
-/// variants somehow spanned two models is refused as unscoreable, and every
-/// fitness row records the same value so a cross-run comparison can stratify
-/// by it (fitness_strata.zig) rather than averaging over rungs.
-pub fn variantStratum(seat: Provider, i: usize) []const u8 {
-    _ = i;
-    return route_policy.stratumOf(seat.model);
-}
+pub const variantProviderClass = @import("subagent_stratum.zig").variantProviderClass;
+pub const variantStratum = @import("subagent_stratum.zig").variantStratum;
 
 pub const AgentUsage = struct {
     duration_ms: u64 = 0,
@@ -246,10 +210,9 @@ pub fn agentUsageEvent(sub_id: []const u8, ok: bool, usage: AgentUsage) AgentUsa
     };
 }
 
-pub const SubRun = struct { output: ToolOutput, usage: AgentUsage };
+pub const SubRun = struct { output: ToolOutput, usage: AgentUsage, handoff_stamp: ?@import("worker_handoff.zig").Stamp = null };
 
-/// `pin` (#292) is an already-resolved, provider-local per-spawn model
-/// override — subagent_pin.forSpawn's answer for this one call. It replaces
+/// `pin` (#292) is the resolved provider-local override for this spawn. It replaces
 /// the session-level worker choice for this child only; null keeps it. It is
 /// deliberately a resolved Provider rather than a name: resolution (catalog
 /// lookup, graceful fallback, provider locality) happens once at the call
@@ -259,20 +222,38 @@ pub const SubRun = struct { output: ToolOutput, usage: AgentUsage };
 /// forSpawn's resolved per-spawn/per-persona depth; null keeps the worker
 /// default (medium — a child never inherits the root's /effort implicitly).
 pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort) !SubRun {
+    var live = @import("subagent_acp_lifecycle.zig").Lifecycle.init(ctx, kind, label, prompt, if (isolation == .shared_cwd) ctx.agent_cwd else null);
+    var result = runWithLifecycle(ctx, kind, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, &live) catch |err| {
+        live.fail(err);
+        return if (live.finish(ctx)) error.Interrupted else err;
+    };
+    if (live.finish(ctx) and !result.output.cancelled) {
+        ctx.gpa.free(result.output.text);
+        result.output = subagentFailure(ctx.gpa, live.id(), error.Interrupted, null, 0);
+        result.handoff_stamp = null;
+    }
+    return result;
+}
+
+fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, live: *@import("subagent_acp_lifecycle.zig").Lifecycle) !SubRun {
     const gpa = ctx.gpa;
     defer if (ctx.retained_worker) |state| state.release(ctx.io);
-    if (ctx.run_budget) |budget| if (ctx.depth >= budget.max_depth) return .{
-        .output = .{
-            .text = try gpa.dupe(u8, "agent depth limit reached (max depth 1) — do this work in the current agent"),
-            .is_error = true,
-        },
-        .usage = .{},
-    };
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     var scratch_state = std.heap.ArenaAllocator.init(gpa);
     defer scratch_state.deinit();
     const arena = arena_state.allocator();
+    if (live.interrupted(ctx)) return error.Interrupted;
+    if (ctx.run_budget) |budget| if (ctx.depth >= budget.max_depth) {
+        live.reason.fromText("agent depth limit reached");
+        return .{
+            .output = .{
+                .text = try gpa.dupe(u8, "agent depth limit reached (max depth 1) — do this work in the current agent"),
+                .is_error = true,
+            },
+            .usage = .{},
+        };
+    };
     // #292: a resolved per-spawn/per-persona pin replaces the session-level
     // worker choice for this child. Already provider-local (see
     // subagent_pin), so the cross-provider consent check childProvider
@@ -281,7 +262,10 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     const child_provider = pin orelse base_provider;
     const service_tier = @import("service_tier.zig");
     const worker_tier: service_tier.Tier = if (std.mem.eql(u8, kind, "judge_task")) .standard else ctx.worker_service_tier;
-    if (!service_tier.supportsRoute(child_provider, worker_tier)) return error.WorkerServiceTierUnavailable;
+    if (!service_tier.supportsRoute(child_provider, worker_tier)) {
+        live.fail(error.WorkerServiceTierUnavailable);
+        return error.WorkerServiceTierUnavailable;
+    }
 
     var agent: Agent = .{
         .gpa = gpa,
@@ -324,6 +308,7 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         .service_tier = worker_tier,
         .reasoning = effort orelse .medium, // #292 follow-up: effort pin; unpinned workers keep the default depth, not the root's /effort
     };
+    defer @import("worker_transport_timing.zig").retire(&agent); // Checkpoints own history, not sockets.
     const sub_start = Io.Timestamp.now(ctx.io, .awake);
     if (sys_override) |so| if (telemetry.g_telem) |t| {
         if (fleet.promptIsPublic(so)) _ = learning_privacy.approveTemplate(ctx.io, so);
@@ -339,11 +324,8 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
             t.fleetEvent("propose", niche, &child_fp, parent_sha, providerClass(agent.provider.model), "", 0, so)
         else if (ctx.tracer) |tr| tr.note("fleet", "propose skipped: genome > 64KB");
     };
-
-    const preset = if (ctx.subagent_feedback) |fb| (if (fb.subId().len > 0) fb else null) else null;
-    const ordinal = if (preset) |fb| fb.ordinal else cards.g_subagent_seq.fetchAdd(1, .monotonic);
-    var id_buf: [40]u8 = undefined;
-    const sub_id = if (preset) |fb| fb.subId() else cards.subagentId(&id_buf, ordinal, label, prompt);
+    const ordinal = live.ordinal;
+    const sub_id = live.id();
     var local_feedback: @import("subagent_feedback.zig").Inbox = .{};
     defer if (ctx.subagent_feedback == null) local_feedback.deinit(gpa);
     if (ctx.subagent_feedback == null) {
@@ -363,6 +345,7 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         recorder.setModel(agent.provider.id, agent.provider.model);
         if (@import("subagent_activity.zig").interruptRequested(ctx.io, recorder.dir, sub_id)) {
             recorder.finish(false, "Interrupted.");
+            live.fail(error.Interrupted);
             return .{ .output = subagentFailure(gpa, sub_id, error.Interrupted, null, 0), .usage = .{} };
         }
         agent.sink = recorder.engineSink();
@@ -388,10 +371,13 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         if (@import("agent_worktree.zig").agentWorktreeCreateAt(gpa, ctx.io, arena, sub_id, inherited_cwd orelse ".")) |created| {
             wt = created;
         } else |err| {
-            if (!isolation_fallback) return .{
-                .output = .{ .text = try gpa.dupe(u8, jobs.isolationFailureText(err)), .is_error = true },
-                .usage = .{},
-            };
+            if (!isolation_fallback) {
+                live.fail(err);
+                return .{
+                    .output = .{ .text = try gpa.dupe(u8, jobs.isolationFailureText(err)), .is_error = true },
+                    .usage = .{},
+                };
+            }
             isolation_note = "\n\n[note: isolation:\"worktree\" failed and fell back to the shared working tree — isolation_fallback:true allowed it]";
         }
         agent.agent_cwd = if (wt) |w| w.path else inherited_cwd;
@@ -399,30 +385,37 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         agent.agent_cwd = inherited_cwd;
     }
 
-    // ACP v1's draft child-session scope is one foreground prompt. Detached
-    // workers use a separate opted-in Graff notification and retain the
-    // graff/agents inspection path after session/prompt returns.
+    // V2 owns the child association; never fall back to a mutable v1 owner.
     const acp_children = @import("acp_subagent_live.zig");
     const detached = ctx.subagent_feedback != null;
-    const announce_child = acp_children.eligible(kind, ctx.depth, detached);
+    const legacy = live.handle == null and !@import("acp_v2.zig").on();
+    const announce_child = legacy and acp_children.eligible(kind, ctx.depth, detached);
     const announced = announce_child and acp_children.announce(ctx.io, sub_id, label, prompt, ctx.parent_tool_call_id, agent.provider.id, agent.provider.model);
-    const background_handle: ?acp_children.BackgroundHandle = if (detached and std.mem.eql(u8, kind, "subagent") and ctx.depth == 0 and ctx.parent_tool_call_id.len > 0)
+    const background_handle: ?acp_children.BackgroundHandle = if (legacy and detached and std.mem.eql(u8, kind, "subagent") and ctx.depth == 0 and ctx.parent_tool_call_id.len > 0)
         acp_children.announceBackground(arena, ctx.io, sub_id, label, prompt, ctx.parent_tool_call_id, agent.provider.id, agent.provider.model)
     else
         null;
     const background_announced = background_handle != null;
-    const progress_on = !announced and !background_announced and acp_children.progressFor(ctx.io, kind, ctx.depth, ctx.parent_tool_call_id);
+    const progress_on = legacy and !announced and !background_announced and acp_children.progressFor(ctx.io, kind, ctx.depth, ctx.parent_tool_call_id);
     var child_stream: acp_children.ChildSink = .{
         .id = sub_id,
         .io = ctx.io,
         .recorder = agent.sink,
+        .v2_handle = live.handle,
+        .child_stream = .{ .cwd = agent.agent_cwd orelse "" },
         .background_handle = background_handle,
         .progress = if (progress_on) .{ .parent_call_id = ctx.parent_tool_call_id, .child_id = sub_id, .name = label, .provider = agent.provider.id, .model = agent.provider.model } else null,
     };
-    if (announced or background_announced or progress_on) agent.sink = child_stream.engineSink();
+    if (live.handle != null or announced or background_announced or progress_on) agent.sink = child_stream.engineSink();
+    if (live.interrupted(ctx)) return error.Interrupted;
+    live.start(ctx, prompt, &local_feedback);
     if (progress_on) child_stream.startProgress();
     var child_state: []const u8 = "failed";
     var child_why = @import("subagent_reason.zig").Reason.unfinished(); // ADR 0358: why a failed/cancelled child ended
+    defer {
+        live.state = child_state;
+        live.reason = child_why;
+    }
     var attempts: u8 = 0;
     defer if (announced) acp_children.finish(ctx.io, sub_id, child_state, child_why.why(), ctx.parent_tool_call_id);
     defer if (background_handle) |handle| acp_children.finishBackground(ctx.io, handle, sub_id, child_stream.seq, child_state, child_why.why());
@@ -436,8 +429,8 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     if (!std.mem.eql(u8, kind, "judge_task") and agent.messages.items.len == 0) {
         if (ctx.fork_source) |snapshot| try snapshot.seed(&agent);
     }
-    @import("worker_mcp.zig").inherit(&agent); // ADR 0227
-    @import("worker_jev.zig").offer(&agent); // ADR 0232: a child asks Jev for its own effort mid-run
+    agent.worker_early_findings = @import("worker_finding_tool.zig").eligible(&agent, ctx, kind);
+    @import("agent_catalog.zig").rebuildWorkerTools(&agent);
     // ADR 0232: a fresh child starts from the user's request; a resumed one already has it.
     const first = if (ctx.fork_source != null and !std.mem.eql(u8, kind, "judge_task"))
         try std.fmt.allocPrint(arena, "The preceding conversation is forked context, not a request to repeat earlier work. Do only this new task:\n\n{s}", .{task_prompt})
@@ -446,9 +439,9 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     else
         task_prompt;
     @import("named_work.zig").rememberOn(&agent, prompt);
-    try agent.messages.append(try textMessage(arena, "user", first));
     defer agent.tools_used.deinit(gpa);
-    // Retry transient failures against the same child history.
+    try @import("worker_resume_reads.zig").start(&agent, ctx, try @import("worker_handoff.zig").attach(arena, first, ctx.worker_handoff), prompt);
+    @import("worker_handoff.zig").acpDelivered(ctx, live.handle);
     const report: anyerror![]const u8 = ask: {
         while (true) {
             attempts += 1;
@@ -456,12 +449,14 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
             const r = agent.runTurn();
             const err = if (r) |_| break :ask r else |e| e;
             const fail_kind = classifyFailure(err, agent.last_api_error);
-            if (agent.tools_used.count() == 0 and
+            if (ctx.worker_handoff == null and agent.tools_used.count() == 0 and
                 service_tier.supportsRoute(base_provider, service_tier.effective(&agent)) and
                 subagent_retry.shouldFallbackPinnedSeat(err, fail_kind, attempts, pin != null, agent.provider.id, agent.provider.model, base_provider.id, base_provider.model, agent.last_api_error))
             {
                 subagent_retry.traceSeatFallback(ctx.tracer, sub_id, agent.provider.model, base_provider.model, fail_kind, agent.last_api_error);
+                @import("worker_transport_timing.zig").retire(&agent);
                 agent.provider = base_provider;
+                @import("agent_catalog.zig").rebuildWorkerTools(&agent);
                 if (activity) |*recorder| recorder.setModel(agent.provider.id, agent.provider.model);
                 continue;
             }
@@ -546,6 +541,7 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         }
         return .{ .output = out, .usage = usage };
     };
+    if (std.mem.eql(u8, child_state, "completed")) live.setReport(ctx, text);
     const empty = text.len == 0;
     const report_body = if (empty) "subagent finished without a report" else text;
     // task_prompt, not the raw `prompt`: the detail file is the record of what
@@ -580,11 +576,11 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         .output = .{ .text = try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ report_body, extra, unsaved }), .is_error = true },
         .usage = usage,
     };
-    if (detail) |p| return .{
-        .output = .{ .text = try std.fmt.allocPrint(gpa, "{s}\n\n[subagent {s} · inspect: {s}]{s}{s}", .{ text, sub_id, p, extra, unsaved }) },
-        .usage = usage,
-    };
-    return .{ .output = .{ .text = try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ text, extra, unsaved }) }, .usage = usage };
+    const result = if (ctx.joined_resume) try @import("subagent_resume.zig").joinedReport(gpa, text, sub_id, detail, extra, unsaved) else if (detail) |p|
+        try std.fmt.allocPrint(gpa, "{s}\n\n[subagent {s} · inspect: {s}]{s}{s}", .{ text, sub_id, p, extra, unsaved })
+    else
+        try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ text, extra, unsaved });
+    return .{ .output = .{ .text = result }, .usage = usage, .handoff_stamp = @import("worker_handoff.zig").stamp(agent.provider, text, ctx.joined_resume) };
 }
 
 /// The report still stands; only continuing this worker is lost.

@@ -148,12 +148,20 @@ fn skipResult(self: *Agent, call: ToolCall) ExecResult {
     return .{ .text = skipped_text, .is_error = true, .cancelled = true };
 }
 
-fn aborted() bool {
-    return Agent.esc_cancel.load(.acquire);
-}
-
 pub fn takeOutput(self: *Agent, call: ToolCall, output: ToolOutput, handle_threshold: usize, handle_target: tool_handle.Target) !ExecResult {
     self.read_miss.noteOutput(call.name, call.input, output.text, output.is_error);
+    // Only the owner publishes the newly useful continuation schema, after the
+    // batch joins. Ephemeral spawns leave the catalog's stable prefix alone.
+    const fold = @import("native_fold.zig");
+    if (!self.sub and !self.read_only and !main_mod.plan_mode and !output.is_error and
+        std.mem.eql(u8, call.name, "subagent") and @import("json_args.zig").flag(call.input, "retained") and
+        fold.isFolded("subagent_resume") and !fold.isLoaded("subagent_resume"))
+    {
+        const a = self.scratchAlloc();
+        if (@import("hard_policy_context.zig").checkAgent(self, a, "tool.use", "subagent_resume") == null and
+            (@import("native_fold_load.zig").canLoadFoldedSpec(a, "subagent_resume") catch null) != null)
+            fold.markIfFolded("subagent_resume");
+    }
     const reflect = @import("playbook_reflect.zig");
     if (isShellName(call.name)) {
         if (output.is_error) {
@@ -165,9 +173,20 @@ pub fn takeOutput(self: *Agent, call: ToolCall, output: ToolOutput, handle_thres
         reflect.noteEditAfterFailure();
     }
     const msg_alloc = self.historyAlloc();
-    const handled = try tool_handle.forResult(self.gpa, msg_alloc, handle_target, output.text, handle_threshold);
-    @import("context_savings.zig").noteHandle(handled.bytes, handled.text.len);
-    const text = try tool_handle.withFirstNote(msg_alloc, handled, &self.handle_note_shown);
+    const locations = @import("worker_read_locations.zig");
+    const indexed = self.sub and !output.is_error and locations.eligible(call);
+    // The Responses wire would spill these again at 16 KiB, after losing the
+    // original tool name. Apply its real ceiling here for indexable reads.
+    const limit = if ((indexed or call.read_focus != null) and self.provider.kind == .responses) @min(handle_threshold, @import("messages.zig").responses_output_cap) else handle_threshold;
+    const handled = try tool_handle.forResult(self.gpa, msg_alloc, handle_target, output.text, limit);
+    const preview = try tool_handle.withFirstNote(msg_alloc, handled, &self.handle_note_shown);
+    const indexed_preview = if (indexed and handled.path != null) locations.appendFor(msg_alloc, preview, output.text, limit, call.read_focus != null) else preview;
+    const focused = if (call.read_focus) |question| (if (!output.is_error and handled.path != null)
+        @import("worker_read_focus.zig").excerpts(msg_alloc, output.text, question, @min(8192, limit -| indexed_preview.len -| 1))
+    else
+        null) else null;
+    const text = if (focused) |windows| try std.mem.concat(msg_alloc, u8, &.{ indexed_preview, "\n", windows }) else indexed_preview;
+    @import("context_savings.zig").noteHandle(handled.bytes, text.len);
     if (self.eval_cmd != null and eval_control.toolInvalidatesEval(call)) {
         self.eval_verified = false;
         self.eval_repair_pending = false;
@@ -187,7 +206,7 @@ fn runSerial(self: *Agent, ctx: ToolCtx, calls: []const ToolCall, ext_idx: []con
     const handle_threshold = tool_handle.effectiveThreshold(self.provider.perOutputCap());
     const handle_tgt = handleTarget(self);
     for (ext_idx, 0..) |i, k| {
-        if (k > 0 and aborted()) {
+        if (k > 0 and @import("agent_interrupt.zig").foregroundInterrupted(self)) {
             results[i] = skipResult(self, calls[i]);
             continue;
         }
@@ -208,7 +227,7 @@ fn runParallel(self: *Agent, ctx: ToolCtx, calls: []const ToolCall, ext_idx: []c
     var spawn_at: std.ArrayList(usize) = .empty;
     defer spawn_at.deinit(self.gpa);
     for (ext_idx, 0..) |i, k| {
-        if (k > 0 and aborted()) {
+        if (k > 0 and @import("agent_interrupt.zig").foregroundInterrupted(self)) {
             results[i] = skipResult(self, calls[i]);
             continue;
         }

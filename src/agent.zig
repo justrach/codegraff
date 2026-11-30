@@ -97,13 +97,8 @@ pub const Agent = struct {
     codex_ws_opened_ms: i64 = 0, // first connect time; xAI/codex WS hard-cap is 25 minutes
     ix_chain: @import("interactions_chain.zig").Chain = .{}, // Interactions previous_interaction_id chain (interactions_chain.zig)
     sub: bool,
-    /// This agent is served NO tools at all — the `tools` field is omitted
-    /// from the request rather than sent empty, which every provider accepts.
-    /// Set for the variant judge: its own design comment says it "only
-    /// reads/reasons over text handed to it, never the filesystem", but it was
-    /// handed the full subagent catalog anyway and duly spent ~3 calls per
-    /// score re-reading files it had already been given. With no tools it must
-    /// answer from the excerpt in one call, which is what it was designed for.
+    /// Omit the tools field entirely. Variant judges score the supplied excerpt;
+    /// they must not re-read the workspace or receive optional worker tools.
     text_only: bool = false,
     synthesis: @import("workflow_synthesis.zig").State = .{},
     read_only: bool = false, // informational child: reads kept, writes refused (#1360, agent_tool_gate)
@@ -193,6 +188,7 @@ pub const Agent = struct {
     tools_responses: []const u8 = schema.tools_responses_sub,
     tools_interactions: []const u8 = @import("schema_interactions.zig").tools_interactions_sub,
     worker_tools: []const u8 = "", // ADR 0227: a spawned child's catalog plus the MCP tools its root loaded (worker_mcp.inherit); empty = the static child catalog
+    worker_early_findings: bool = false, // granted by this launch only; survives catalog refresh, not resume
     tools_epoch: u64 = 0, // native_fold.catalogEpoch() when tools_* / worker_tools was last built (#492)
     todos: std.ArrayList(TodoItem) = .empty,
     pending_nudged_fp: ?u64 = null, // #1545: fingerprint of the open set the reconciliation guard last nudged; a repeat plain final on an unchanged checklist stops instead of re-reminding
@@ -246,6 +242,7 @@ pub const Agent = struct {
     stall: @import("http_stall.zig").State = .{}, // #680: reconnects made this request (each widens the between-lines budget) + the budget that last tripped
     request_started: ?Io.Timestamp = null, // operational TTFT origin for the active model call (#602)
     first_token_traced: bool = false,
+    worker_timing: ?*@import("worker_transport_timing.zig").Timing = null,
     thinking_open: bool = false, // a live "Thinking" reasoning block is currently streaming (/thinking)
     thinking_rows: usize = 0, // on-screen rows the live Thinking block spans (#75 collapse)
     thinking_col: usize = 0, // running column within the block, for soft-wrap counting
@@ -302,7 +299,6 @@ pub const Agent = struct {
     pub fn usesLiveTransport(_: *const Agent) bool {
         return true; // #682: stall-watched path; paint mute is out/stream_quiet
     }
-
     pub fn toolsJson(self: *const Agent) []const u8 {
         return @import("agent_catalog.zig").toolsJson(self);
     }

@@ -10,6 +10,11 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.85
+
+- Opt-in ACP v2 clients can follow individual workers, see linked messages and first-ready handoffs, and cancel one worker without cancelling its siblings. Detached workers stay visible while the parent takes another prompt. ACP v1 remains the default.
+- Reject a bare unknown command with a usage error. `graff --version` now prints one line; use `graff changelog` for release notes (#1946).
+
 ## v0.302.74.84
 
 - Run `graff learn roster-grid` offline or replay a saved worker comparison without changing agent defaults. Retained-worker reminders remain opt-in.

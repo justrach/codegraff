@@ -81,7 +81,7 @@ pub const State = struct {
         if (done) |text| {
             if (@import("tool_call_repair.zig").isLoopStop(text) or std.mem.eql(u8, text, @import("agent_eval_control.zig").verifier_hard_stop)) return done;
         }
-        if (Agent.esc_cancel.load(.acquire) or @import("acp_engine.zig").cancel_flag.load(.acquire)) return error.Interrupted;
+        if (@import("agent_interrupt.zig").turnInterrupted(self)) return error.Interrupted;
         if (self.run_budget) |budget| {
             if (budget.tool_exhausted.load(.acquire)) return error.ToolBudgetExhausted;
             // #1882: if the root's `#390` final landing call hit max_tokens, settle

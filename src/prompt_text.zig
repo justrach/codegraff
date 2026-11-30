@@ -69,13 +69,12 @@ pub const local_tools_note =
 /// actually reports them, not as this file assumes them.
 pub const orchestration_note =
     \\
-    \\For independent,
-    \\self-contained chunks of work — exploring several directories, running
-    \\unrelated requested checks — fan out when it helps the task: call the
-    \\subagent tool several times in a single response and the subagents run
-    \\in parallel. For larger fan-out work that needs a synthesis step, use
-    \\the workflow tool: sequential phases of parallel subagents, with
-    \\{{prev}} carrying each phase's results into the next.
+    \\When delegation helps, use one subagent tasks array for 2–8 independent
+    \\briefs. If a known follow-on needs the first identifier, include then_first:
+    \\{field, description, prompt}; Graff briefs the readers and relays the value.
+    \\Use run_in_background: true to keep working; join once with
+    \\agent_output(ids, wait_ms>0). Do not poll. For dependent phases, use the
+    \\workflow tool; {{prev}} passes earlier results.
 ;
 
 /// Gate: `caps.todos` — the `todo_write` tool.

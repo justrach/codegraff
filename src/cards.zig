@@ -60,7 +60,7 @@ pub fn subagentId(buf: []u8, ordinal: u32, label: []const u8, prompt: []const u8
     return std.fmt.bufPrint(buf, "sa-{d:0>3}-{s}", .{ ordinal, hex }) catch buf[0..0];
 }
 
-/// One-line launch: `● Agent   {label}  /workers`. The sa- id and prompt are
+/// One-line launch: `● Agent   {label}  /workers · Ctrl+X`. The sa- id and prompt are
 /// not foreground UI (ADR 0021); `/debug` still names the id.
 pub fn subagentLaunchCard(arena: Allocator, id: []const u8, sprite: []const u8, label: []const u8, kind: []const u8, activity: []const u8) void {
     _ = sprite;
@@ -73,7 +73,7 @@ pub fn subagentLaunchCard(arena: Allocator, id: []const u8, sprite: []const u8, 
     if (@import("repl.zig").g_debug) {
         w.print("  {s}● Agent{s}   {s}{s}{s}  [{s}]\n", .{ style.accent, style.reset, style.bold, shown, style.reset, id }) catch return;
     } else {
-        w.print("  {s}● Agent{s}   {s}{s}{s}  {s}/workers{s}\n", .{ style.accent, style.reset, style.bold, shown, style.reset, style.muted, style.reset }) catch return;
+        w.print("  {s}● Agent{s}   {s}{s}{s}  {s}/workers · Ctrl+X{s}\n", .{ style.accent, style.reset, style.bold, shown, style.reset, style.muted, style.reset }) catch return;
     }
     tick_gate.workerLine(aw.writer.buffered());
 }

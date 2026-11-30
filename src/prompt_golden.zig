@@ -73,13 +73,12 @@ pub const full_prompt =
     \\drawing or visual deliverable for review, call show_image before referring
     \\to it as visible in chat, or if show_image is unavailable or fails, give
     \\the saved path and say it was not rendered inline.
-    \\For independent,
-    \\self-contained chunks of work — exploring several directories, running
-    \\unrelated requested checks — fan out when it helps the task: call the
-    \\subagent tool several times in a single response and the subagents run
-    \\in parallel. For larger fan-out work that needs a synthesis step, use
-    \\the workflow tool: sequential phases of parallel subagents, with
-    \\{{prev}} carrying each phase's results into the next.
+    \\When delegation helps, use one subagent tasks array for 2–8 independent
+    \\briefs. If a known follow-on needs the first identifier, include then_first:
+    \\{field, description, prompt}; Graff briefs the readers and relays the value.
+    \\Use run_in_background: true to keep working; join once with
+    \\agent_output(ids, wait_ms>0). Do not poll. For dependent phases, use the
+    \\workflow tool; {{prev}} passes earlier results.
     \\Use todo_write to
     \\track multi-step implementation work. Reading several files for a summary
     \\does not by itself need a checklist. Work directly for small sequential steps.

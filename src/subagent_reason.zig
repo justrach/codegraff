@@ -83,6 +83,13 @@ pub const Reason = struct {
         return r;
     }
 
+    /// Set a non-classified setup or completion failure through the same
+    /// redaction and length bound as classified provider failures.
+    pub fn fromText(r: *Reason, text: []const u8) void {
+        r.* = .{};
+        r.len = clean(&r.buf, text).len;
+    }
+
     /// Record why a child that ended in `state` did so, from runSub's
     /// outcome, replacing anything provisional. A completed child has no
     /// reason and its frames are unchanged.

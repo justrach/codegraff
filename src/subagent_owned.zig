@@ -47,11 +47,18 @@ pub const Owned = struct {
             } else |_| {}
         }
         copy.tools_used = null;
+        copy.prepaid_handoff_wait = false; // applies only to the parent-side collect inside this launch
         copy.plan_read_owner = null;
         copy.worker_family = try a.dupe(u8, source.worker_family);
         copy.session_name = try a.dupe(u8, source.session_name);
         copy.parent_tool_call_id = try a.dupe(u8, source.parent_tool_call_id);
         copy.parent_task = try a.dupe(u8, source.parent_task);
+        if (source.worker_handoff) |d| copy.worker_handoff = try d.clone(a);
+        if (source.worker_read_files.len != 0) {
+            const paths = try a.alloc([]const u8, source.worker_read_files.len);
+            for (source.worker_read_files, paths) |path, *p| p.* = try a.dupe(u8, path);
+            copy.worker_read_files = paths;
+        }
         copy.parent_messages = &.{}; // the caller's history moves on once this call returns
         if (source.fork_source) |snapshot| {
             self.history = .init(source.gpa);

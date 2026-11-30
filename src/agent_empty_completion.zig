@@ -163,7 +163,7 @@ pub fn handle(self: *Agent, final_text: []const u8, hist_len: usize) !bool {
 
 fn handleWithWait(self: *Agent, final_text: []const u8, hist_len: usize, comptime sleep: anytype) !bool {
     if (std.mem.trim(u8, final_text, " \t\r\n").len == 0) {
-        if (Agent.esc_cancel.load(.acquire) or @import("acp_engine.zig").cancel_flag.load(.acquire)) return error.Interrupted;
+        if (@import("agent_interrupt.zig").turnInterrupted(self)) return error.Interrupted;
         if (!shouldRetry(final_text, self.empty_completion_retries)) {
             self.last_api_error = exhausted_text;
             return error.EmptyCompletion;

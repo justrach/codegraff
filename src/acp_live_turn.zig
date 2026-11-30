@@ -95,6 +95,7 @@ pub const LiveTurn = struct {
 
     pub fn bindSession(ctx: *anyopaque, session_id: []const u8) void {
         const self: *LiveTurn = @ptrCast(@alignCast(ctx));
+        @import("acp_v2_activity.zig").attach(self.root.io, session_id);
         if (!std.mem.eql(u8, self.session_id, session_id)) {
             self.session_id = self.root.arena.dupe(u8, session_id) catch session_id;
             self.root.lsp_registry = @import("lsp_config.zig").load(self.root.io, self.root.arena);
@@ -317,7 +318,13 @@ pub const LiveTurn = struct {
         // outlives the turn.
         if (isolated)
             try self.root.messages.append(try messages.textMessage(msg_alloc, "assistant", final));
-        session.saveSessionAsync(self.root, self.root.arena, self.root.session_name) catch {};
+        // A v2 host may tear down the process as soon as it sees idle and
+        // resume the session in a different process for the very next prompt.
+        if (@import("acp_v2.zig").on()) {
+            try session.saveSession(self.root, self.root.arena, self.root.session_name);
+        } else {
+            session.saveSessionAsync(self.root, self.root.arena, self.root.session_name) catch {};
+        }
         // saw_text is "the LAST streamed event was answer text" (tool events
         // reset it in the sink): a turn that ended mid-text already delivered
         // the answer; one that ended on tools (attempt_completion flows) has

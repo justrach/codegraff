@@ -106,7 +106,7 @@ pub fn labelNamed(buf: []u8, shells: []const Shell, agents: []const AgentItem) W
 /// The live registries, read under their own locks one at a time: shell jobs
 /// that will post an exit notice (not the foreground wait, not a job a
 /// finished session detached) and this session's unfinished agents.
-pub fn describe(io: Io, buf: []u8) Waiting {
+pub fn describe(io: Io, session_name: []const u8, buf: []u8) Waiting {
     var agent_items: [8]AgentItem = undefined;
     var label_bufs: [8][32]u8 = undefined;
     var n_agents: usize = 0;
@@ -115,7 +115,7 @@ pub fn describe(io: Io, buf: []u8) Waiting {
         agents.mutex.lockUncancelable(io);
         defer agents.mutex.unlock(io);
         for (agents.list.items) |job| {
-            if (job.done or job.owner == null) continue;
+            if (!ownedLive(job.done, job.owner, session_name)) continue;
             if (n_agents < agent_items.len) {
                 const ln = @min(job.label.len, label_bufs[n_agents].len);
                 @memcpy(label_bufs[n_agents][0..ln], job.label[0..ln]);
@@ -140,9 +140,20 @@ pub fn describe(io: Io, buf: []u8) Waiting {
     return labelNamed(buf, shells[0..n_shells], agent_items[0..n_agents]);
 }
 
+fn ownedLive(done: bool, owner: ?[]const u8, session_id: []const u8) bool {
+    return !done and owner != null and std.mem.eql(u8, owner.?, session_id);
+}
+
+test "worker waiting excludes foreign and unowned agents on both surfaces" {
+    try std.testing.expect(ownedLive(false, "session-a", "session-a"));
+    try std.testing.expect(!ownedLive(false, "session-b", "session-a"));
+    try std.testing.expect(!ownedLive(false, null, "session-a"));
+    try std.testing.expect(!ownedLive(true, "session-a", "session-a"));
+}
+
 /// Emit `_meta["graff/waiting"]` on ACP when background jobs or subagents are
 /// still running at turn end so clients can display and steer them (`@agent-1`).
-pub fn writeAcpWaiting(io: Io, out: *Io.Writer, session_id: []const u8) void {
+pub fn writeAcpWaiting(io: Io, out: *Io.Writer, session_id: []const u8, owner_name: []const u8) void {
     if (session_id.len == 0) return;
     const AcpJob = struct { id: u64, command: []const u8, persistent: bool };
     const AcpAgent = struct { id: u32, subagentId: []const u8, label: []const u8 };
@@ -156,7 +167,7 @@ pub fn writeAcpWaiting(io: Io, out: *Io.Writer, session_id: []const u8) void {
         agents.mutex.lockUncancelable(io);
         defer agents.mutex.unlock(io);
         for (agents.list.items) |job| {
-            if (job.done) continue;
+            if (!ownedLive(job.done, job.owner, owner_name)) continue;
             if (n_agents < agent_rows.len) {
                 const sid = job.feedback.subId();
                 const sn = @min(sid.len, sub_bufs[n_agents].len);

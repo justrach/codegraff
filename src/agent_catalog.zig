@@ -107,13 +107,21 @@ pub fn ensureRootTools(self: *Agent, kind: Provider.Kind) !void {
     if (!self.sub) self.tools_epoch = @import("native_fold.zig").catalogEpoch();
 }
 
+/// The startup and refresh paths must materialize the same child catalog.
+/// An MCP load replaces the base array; append scoped native tools afterwards.
+pub fn rebuildWorkerTools(self: *Agent) void {
+    @import("worker_mcp.zig").inherit(self);
+    @import("worker_jev.zig").offer(self);
+    @import("worker_finding_tool.zig").offer(self);
+}
+
 /// Rebuild cached catalogs when deferred tools auto-loaded (`gateExec`,
 /// `markIfFolded`, `autoLoad`) or session load state changed (#492).
 pub fn syncLoadedTools(self: *Agent, force: bool) !bool {
     const epoch = @import("native_fold.zig").catalogEpoch();
     if (self.sub) {
         if (!force and (self.registry == null or self.tools_epoch == epoch)) return false;
-        @import("worker_mcp.zig").inherit(self);
+        rebuildWorkerTools(self);
         return true;
     }
     const epoch_stale = self.tools_epoch != 0 and self.tools_epoch != epoch;
