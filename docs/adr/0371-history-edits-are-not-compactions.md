@@ -133,3 +133,25 @@ The in-stream report's "after" figure is the size once local history is cut
 to the item, so it says so: the meter keeps the uncut figure until the cut.
 Compaction ids (`compaction-N`) count per process. They used to count per
 live turn, which reused `compaction-1` for every turn's compaction.
+
+## Addendum: the same on ACP v2
+
+Everything above holds on an ACP v2 connection (ADR 0206). There, compaction
+updates go to every client, with no v1 capability needed.
+
+- **Same shape.** The no-model-call reports use the same `compaction_update`
+  shape, with `in_progress` and then `completed`.
+- **Inside the turn.** They are sent before the turn's `idle`.
+- **No duplicate.** The later cut does not report the arrival again.
+- **Message boundary.** A compaction ends the current v2 message, as a tool
+  row does, so text after it starts a new message below it.
+- **Unique ids across reloads.** Compaction ids carry a per-process seed
+  (`compaction-<seed>-<n>`). v2 requires a `compactionId` to be unique within
+  a session, and a reloaded session would otherwise restart at the first id
+  and patch an earlier compaction.
+- **Workers (ADR 0370).** A worker's own compaction is traced but not
+  reported on any session. That is how every worker compaction has always
+  behaved, and it never displaces the root's record.
+- **Replay and listings.** Retired-directive markers and phase notices are
+  harness notices, so session/load replay (v1 and v2) and the user-message
+  listings skip them.

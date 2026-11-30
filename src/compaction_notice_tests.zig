@@ -83,3 +83,52 @@ test "a child's in-stream compaction does not make the root report its own twice
     // The root's later cut to its own item was already reported on arrival.
     try std.testing.expect(!notice.cutNeedsReport(root_item));
 }
+
+fn useV2() !void {
+    const v2 = @import("acp_v2.zig");
+    v2.gate = true;
+    var params: std.json.ObjectMap = .empty;
+    defer params.deinit(std.testing.allocator);
+    try params.put(std.testing.allocator, "protocolVersion", .{ .integer = 2 });
+    v2.negotiate(.{ .object = params }, 1);
+}
+
+fn useV1() void {
+    const v2 = @import("acp_v2.zig");
+    v2.negotiate(null, 0);
+    v2.gate = null;
+}
+
+test "v2: the prune is reported like v1, and a worker's compaction never reaches the root" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    try useV2();
+    defer useV1();
+    acp_compaction.noteInitialize(null); // a v2 client needs no v1 capability
+    var buf: [8192]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    var lock: std.Io.Mutex = .init;
+    var sink: acp_compaction.Sink = .{ .out = &out, .output_lock = &lock, .io = std.testing.io, .session_id = "root" };
+    acp_compaction.install(&sink);
+    defer acp_compaction.uninstall();
+
+    // The deterministic prune: one compaction, in_progress then completed.
+    var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "test", .openai, "test");
+    agent.provider.context = 100_000;
+    const big = try a.alloc(u8, 30_000);
+    @memset(big, 'A');
+    for (0..12) |i| try agent.messages.append(try @import("messages.zig").toolResultMessage(a, .openai, try std.fmt.allocPrint(a, "c{d}", .{i}), big, false));
+    try std.testing.expect(agent.autoCompact(std.testing.io));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.buffered(), "\"sessionUpdate\":\"compaction_update\""));
+    try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "deterministic tool-result prune") != null);
+
+    // A worker's own in-stream compaction writes nothing to the root session.
+    out = .fixed(&buf);
+    var child = try @import("agent_request_body_responses.zig").testAgentFor(a, "chatgpt-new", .responses, "gpt-6.1-sol");
+    child.sub = true;
+    child.messages.clearRetainingCapacity();
+    try child.messages.append(try blob(a, 'W'));
+    notice.afterReply(&child, 0);
+    try std.testing.expectEqual(@as(usize, 0), out.buffered().len);
+}

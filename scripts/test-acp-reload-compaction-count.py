@@ -95,6 +95,10 @@ class Acp:
         target = self.next_id
         self.proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": target, "method": method, "params": params}) + "\n").encode())
         self.proc.stdin.flush()
+        return self.until(lambda item: item.get("id") == target and "method" not in item, method, timeout)
+
+    def until(self, done, what, timeout=90):
+        """Read lines (keeping every one in self.events) until done(line)."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if b"\n" not in self.pending:
@@ -105,20 +109,26 @@ class Acp:
                 if chunk is None:
                     self.err.flush()
                     tail = Path(self.err.name).read_text(errors="replace")[-6000:]
-                    raise AssertionError(f"ACP exited during {method}; stderr tail:\n{tail}")
+                    raise AssertionError(f"ACP exited during {what}; stderr tail:\n{tail}")
                 self.pending += chunk
             while b"\n" in self.pending:
                 line, self.pending = self.pending.split(b"\n", 1)
                 item = json.loads(line)
                 self.events.append(item)
-                if item.get("id") == target and "method" not in item:
+                if done(item):
                     return item
-        raise AssertionError(f"ACP {method} timed out")
+        raise AssertionError(f"ACP {what} timed out")
 
     def prompt(self, sid, text):
         mark = len(self.events)
         r = self.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text}]})
-        assert (r.get("result") or {}).get("stopReason") == "end_turn", (text, r)
+        if "messageId" in (r.get("result") or {}):
+            # ACP v2: answered on insertion; the turn ends with state_update idle.
+            idle = self.until(lambda e: e.get("method") == "session/update" and (e["params"].get("update") or {}).get("state") == "idle"
+                              and e["params"].get("sessionId") == sid, "the v2 turn")
+            assert idle["params"]["update"].get("stopReason") == "end_turn", (text, idle)
+        else:
+            assert (r.get("result") or {}).get("stopReason") == "end_turn", (text, r)
         return [(u.get("used"), u.get("size")) for e in self.events[mark:]
                 for u in [((e.get("params") or {}).get("update") or {})] if u.get("sessionUpdate") == "usage_update"]
 
@@ -223,31 +233,57 @@ def run(route, state, tmp):
         mock.stop()
 
 
-def run_cut(route, tmp):
+class CutScript(Script):
+    """Like Script, but a request that starts from the compaction item is
+    counted small, as the provider counts the cut context."""
+
+    def __call__(self, req):
+        events = super().__call__(req)
+        first = next((i for i in req.body.get("input") or [] if i.get("role") != "developer"), {})
+        if first.get("type") == "compaction":
+            events[-1]["response"]["usage"] = dict(USAGE, input_tokens=CUT_TOKENS, total_tokens=CUT_TOKENS + 1)
+        return events
+
+
+CUT_TOKENS = 12_000
+
+
+def run_cut(route, tmp, v2=False):
     """ADR 0371: the in-stream item arrives over the compaction line, so the
     next turn cuts local history to it. The cut reclaims the session arena;
     reading the old history after that crashed the session (a use-after-free
     the unit suite cannot see: it has no session arena). Two more turns must
-    run on the cut history, and the compaction is reported once."""
-    script = Script("compaction")
+    run on the cut history, the compaction is reported once, and the cut
+    turn's meter shows the cut context. ACP v2 (GRAFF_ACP_V2=1, protocol 2)
+    must behave the same with no v1 capability."""
+    script = CutScript("compaction")
     mock = CodexMock(events_for_request=script)
     port = mock.start()
+    label = f"{route}/cut{'/v2' if v2 else ''}"
     try:
-        cwd, env, model = setup(route, "cut", tmp, port, {"GRAFF_COMPACT_PCT": "5"})
+        cwd, env, model = setup(route, "cut-v2" if v2 else "cut", tmp, port,
+                                {"GRAFF_COMPACT_PCT": "5", **({"GRAFF_ACP_V2": "1"} if v2 else {})})
         a = Acp(cwd, env, model)
-        a.request("initialize", {"protocolVersion": 1, "clientCapabilities": {"session": {"compaction": {}}}})
+        init = a.request("initialize", {"protocolVersion": 2} if v2 else
+                         {"protocolVersion": 1, "clientCapabilities": {"session": {"compaction": {}}}})
+        assert init["result"]["protocolVersion"] == (2 if v2 else 1), init
         sid = a.request("session/new", {"cwd": str(cwd), "mcpServers": []})["result"]["sessionId"]
         a.prompt(sid, "start")
+        arrived = compactions(a.events)
         before = len(mock.recorded_requests())
-        a.prompt(sid, "after the cut")
+        cut_meter = a.prompt(sid, "after the cut")
         a.prompt(sid, "and once more")
         a.close()
+        assert arrived == ["completed"], f"{label}: compaction updates on arrival {arrived}"
+        assert cut_meter and cut_meter[-1][0] < 40_000, f"{label}: the cut turn's meter {cut_meter}"
+        ids = [u["compactionId"] for e in a.events for u in [((e.get("params") or {}).get("update") or {})]
+               if u.get("sessionUpdate") == "compaction_update"]
+        assert len(ids) == 2 * len(set(ids)), f"{label}: compaction ids {ids}"
         cut = [i for i in mock.recorded_requests()[before].body.get("input") or [] if i.get("role") != "developer"]
-        assert cut and cut[0].get("type") == "compaction", f"{route}/cut: the next turn was not cut to the item: {cut[:1]}"
-        assert compactions(a.events)[:1] == ["completed"], f"{route}/cut: {compactions(a.events)}"
+        assert cut and cut[0].get("type") == "compaction", f"{label}: the next turn was not cut to the item: {cut[:1]}"
         assert compactions(a.events).count("completed") == 1 + sum(threshold(q.body) == 1000 for q in mock.recorded_requests()), (
-            f"{route}/cut: the cut reported the arrival again: {compactions(a.events)}")
-        print(f"ok {route}/cut: cut to the server item at the next turn, two more turns, reported once")
+            f"{label}: the cut reported the arrival again: {compactions(a.events)}")
+        print(f"ok {label}: cut to the server item at the next turn, two more turns, reported once, meter {cut_meter[-1][0]}")
     finally:
         mock.stop()
 
@@ -258,6 +294,7 @@ def main():
             for state in ("compaction", "reasoning"):
                 run(route, state, Path(tmp))
             run_cut(route, Path(tmp))
+            run_cut(route, Path(tmp), v2=True)
 
 
 if __name__ == "__main__":
