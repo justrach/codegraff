@@ -31,7 +31,7 @@ pub const usage_text =
     \\  graff key set <provider> <key>   store a key (Keychain; POSIX 0600 file; Windows home ACL)
     \\  graff key list                   show which providers have keys
     \\  graff refresh                    pull live catalogs (same as `graff models refresh`)
-    \\  graff models [refresh]           list the live catalog; refresh Codex + provider lists + models.dev
+    \\  graff models [refresh|--refresh] list the live catalog; refresh Codex + provider lists + models.dev
     \\  graff route <model>…             dry-run which provider/billing a model lands on (no API call)
     \\  graff mcp add <name> -- <cmd>     add a stdio MCP server to .mcp.json
     \\  graff mcp add <name> --url <url>  add a Streamable HTTP MCP server
@@ -108,6 +108,7 @@ pub const usage_text =
     \\  --add-dir <path>                extra file-tool root (repeatable, max 16). Not a cwd switch; no skills/sessions from it
     \\  --context-limit name=N          cap a named prefix: skill_catalog_bytes|mcp_schema_bytes|agents_md_bytes
     \\  --no-autocommit                 with -w, don't auto-commit each turn (default on; land work with `graff worktree merge`)
+    \\  --clock-sleep                   advertise the root-only clock_sleep tool (GRAFF_CLOCK_SLEEP=1)
     \\  --yolo           skip all permission prompts for the session
     \\  --rlm            advertise the rlm REPL (default; persistent binds, subagent(), llm_query, mid-stream spec-ptc; GRAFF_RLM=1)
     \\  --old, --no-rlm  restore the pre-rlm structured-only catalog (GRAFF_OLD=1 or GRAFF_RLM=0)

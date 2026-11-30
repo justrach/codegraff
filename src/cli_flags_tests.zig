@@ -142,3 +142,49 @@ test "no spelling appears twice in the flag table" {
         try std.testing.expect(!std.mem.eql(u8, a, b));
     };
 }
+
+/// Flags deliberately left out of `--help`: internal PTY self-test switches.
+const hidden_from_help = [_][]const u8{ "--selftest-spinner", "--selftest-markdown" };
+
+/// Flags deliberately left out of the `--schema` flag list, which describes
+/// how an SDK client launches a session. Command-owned flags (`owners`) are
+/// left out too: they configure a command (`graff serve --port`), not a session.
+const not_session_flags = [_][]const u8{
+    "--help", "--version", "--schema", // print and exit; no session
+    "--selftest-spinner", "--selftest-markdown", // internal PTY self-tests
+};
+
+fn listed(list: []const []const u8, name: []const u8) bool {
+    for (list) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
+test "drift: every flag the parser accepts is in --help and, unless allow-listed, in --schema" {
+    const usage = @import("cli_text_source.zig").usage_text;
+    const schema_flags = @import("schema_protocol.zig").flags;
+    const mentions = @import("cli_commands_tests.zig").mentions;
+    for (cli_flags.table) |f| {
+        errdefer std.debug.print("flag {s} drifted\n", .{f.name});
+        if (!listed(&hidden_from_help, f.name)) {
+            try std.testing.expect(mentions(usage, f.name));
+            for (f.aliases) |a| try std.testing.expect(mentions(usage, a));
+        }
+        if (f.owners.len == 0 and !listed(&not_session_flags, f.name)) {
+            var buf: [96]u8 = undefined;
+            const entry = try std.fmt.bufPrint(&buf, "{{\"flag\": \"{s}\"", .{f.name});
+            try std.testing.expect(std.mem.indexOf(u8, schema_flags, entry) != null);
+        }
+    }
+    // The allow-lists name real flags, so a rename cannot leave them stale.
+    for (hidden_from_help ++ not_session_flags) |n| try std.testing.expect(cli_flags.find(n) != null);
+}
+
+test "drift: the --schema flag list is valid JSON and names only accepted flags" {
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, @import("schema_protocol.zig").flags, .{});
+    defer parsed.deinit();
+    for (parsed.value.array.items) |entry| {
+        const name = entry.object.get("flag").?.string;
+        errdefer std.debug.print("--schema lists {s}\n", .{name});
+        try std.testing.expect(cli_flags.find(name) != null);
+    }
+}

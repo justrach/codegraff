@@ -387,6 +387,7 @@ record only when you need the evidence or the edge cases.
 | [0363](0363-worker-reuse-grid-is-not-runtime-promotion.md) | The worker grid ships independently of the policy-learning engine. Its results do not change runtime defaults. |
 | [0364](0364-a-bare-unknown-command-word-is-a-usage-error.md) | Without `-p`, a single command-shaped word that is not a graff command but is a reserved CLI verb (`status`, `version`, `init`, …) or a near miss of a real one exits 1 with `graff: unknown command` and the `graff -p "<word>"` escape, before any network or session file. `--version` prints one line; the history is `graff changelog`. |
 | [0370](0370-acp-workers-are-owned-by-the-announcing-session.md) | In ACP v2 Preview, a worker is announced before its own updates, detached membership outlives the parent turn, and message copies are linked by identity rather than display text. |
+| [0374](0374-cli-usage-errors-and-one-flag-table.md) | Subcommand usage errors and failures (`worktree`, `servers`, `mcp`, `key`, `keys`) go to stderr with exit 1. Every accepted flag is in `src/cli_flags.zig`: value flags take `--name=value`, switches refuse `=value`, command-owned flags (`--check`, `--port`, …) are refused without their command, numeric flags enforce their documented ranges, and a test holds `--help` and `--schema` to the table. |
 
 ## When to write one
 
