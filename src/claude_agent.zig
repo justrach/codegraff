@@ -276,6 +276,7 @@ fn sendDelta(self: *Agent, a: std.mem.Allocator, s: *Session, items: []const Val
         return true;
     }
     const d = (try history.delta(a, items[s.seen..])) orelse return false;
+    if (d.results.len > 0 and history.hasPrompt(items[s.seen..])) return false;
     if (d.results.len == 0) {
         // Claude Code is still waiting on a call graff never answered.
         if (s.pending.items.len > 0) return false;
