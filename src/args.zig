@@ -124,13 +124,12 @@ pub fn parse(init: std.process.Init) !Flags {
     const arena = init.arena.allocator();
     var flags: Flags = .{};
     {
+        var owned: std.ArrayList(cli_flags.Flag) = .empty; // command-owned flags seen (ADR 0374)
         var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa);
         defer it.deinit();
         _ = it.next(); // argv[0]
         while (it.next()) |arg| {
-            if (flags.positionals.items.len > 0 and
-                (std.mem.eql(u8, flags.positionals.items[0], "mcp") or std.mem.eql(u8, flags.positionals.items[0], "computer") or std.mem.eql(u8, flags.positionals.items[0], "learn") or std.mem.eql(u8, flags.positionals.items[0], "peer") or std.mem.eql(u8, flags.positionals.items[0], "bot") or std.mem.eql(u8, flags.positionals.items[0], "keys") or std.mem.eql(u8, flags.positionals.items[0], "harness-tree")))
-            {
+            if (flags.positionals.items.len > 0 and cli_flags.passesThrough(flags.positionals.items[0])) {
                 try flags.positionals.append(arena, try arena.dupe(u8, arg));
             } else if (std.mem.startsWith(u8, arg, "-")) {
                 // ADR 0374: every flag is in cli_flags.table; `--name=value`
@@ -139,6 +138,7 @@ pub fn parse(init: std.process.Init) !Flags {
                 const spec = cli_flags.find(sp.name) orelse std.process.fatal("unknown flag '{s}' — graff --help lists them", .{arg});
                 if (cli_flags.refusesInline(spec, sp)) std.process.fatal("{s} does not take a value (got '{s}')", .{ spec.name, arg });
                 const name = spec.name;
+                if (spec.owners.len > 0) try owned.append(arena, spec);
                 if (std.mem.eql(u8, name, "--yolo")) {
                     flags.yolo_flag = true;
                 } else if (std.mem.eql(u8, name, "--safe")) {
@@ -302,6 +302,14 @@ pub fn parse(init: std.process.Init) !Flags {
             }
         }
         acpLoginIsLogin(&flags.positionals);
+        // ADR 0374: `graff --check` without `update` is a usage error, not a session.
+        if (!(flags.help_flag or flags.version_flag)) for (owned.items) |f| {
+            if (!cli_flags.misplaced(f, if (flags.positionals.items.len > 0) flags.positionals.items[0] else null)) continue;
+            var mbuf: [256]u8 = undefined;
+            var mw = std.Io.Writer.fixed(&mbuf);
+            cli_flags.writeMisplaced(&mw, f) catch {};
+            std.process.fatal("{s}", .{mw.buffered()});
+        };
         if (flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "login")) flags.login_flag = true;
         if (flags.login_flag and flags.positionals.items.len > 1) {
             const name = flags.positionals.items[1];

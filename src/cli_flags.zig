@@ -24,6 +24,9 @@ pub const Flag = struct {
     /// Other spellings of the same flag (`-w`, `-h`, `--no-rlm`).
     aliases: []const []const u8 = &.{},
     arg: Arg = .none,
+    /// The commands (positionals[0]) this flag belongs to. Empty: global.
+    /// Given without one of them, the flag is refused (`misplaced`).
+    owners: []const []const u8 = &.{},
 };
 
 pub const table = [_]Flag{
@@ -62,15 +65,15 @@ pub const table = [_]Flag{
     .{ .name = "--no-unharnessed" },
     .{ .name = "--no-autocommit" },
     .{ .name = "--schema" },
-    .{ .name = "--refresh" },
+    .{ .name = "--refresh", .owners = &.{ "login", "models", "refresh" } },
     .{ .name = "--help", .aliases = &.{"-h"} },
     .{ .name = "--version", .aliases = &.{"-V"} },
     .{ .name = "--selftest-spinner" },
     .{ .name = "--selftest-markdown" },
     .{ .name = "--print", .aliases = &.{"-p"} },
-    .{ .name = "--force" },
-    .{ .name = "--check" },
-    .{ .name = "--beta" },
+    .{ .name = "--force", .owners = &.{"update"} },
+    .{ .name = "--check", .owners = &.{ "update", "lsp" } },
+    .{ .name = "--beta", .owners = &.{"update"} },
     .{ .name = "--resume", .arg = .value },
     .{ .name = "--branch", .arg = .value },
     .{ .name = "--session-id", .arg = .value },
@@ -85,10 +88,10 @@ pub const table = [_]Flag{
     .{ .name = "--no-subagent-tier" },
     .{ .name = "--system-prompt", .arg = .value },
     .{ .name = "--append-system-prompt", .arg = .value },
-    .{ .name = "--host", .arg = .value },
-    .{ .name = "--port", .arg = .value },
-    .{ .name = "--token", .arg = .value },
-    .{ .name = "--name", .arg = .value },
+    .{ .name = "--host", .arg = .value, .owners = &.{"serve"} },
+    .{ .name = "--port", .arg = .value, .owners = &.{"serve"} },
+    .{ .name = "--token", .arg = .value, .owners = &.{"serve"} },
+    .{ .name = "--name", .arg = .value, .owners = &.{"remote-control"} },
 };
 
 pub const Split = struct {
@@ -125,6 +128,33 @@ pub fn refusesInline(f: Flag, s: Split) bool {
 pub fn value(s: Split, it: anytype) ?[]const u8 {
     if (s.value) |v| return if (v.len == 0) null else v;
     return it.next();
+}
+
+/// Commands whose own arguments, flags included, pass through unparsed once
+/// the command word is seen (`graff mcp add x -- cmd --flag`,
+/// `graff worktree remove <name> --discard`).
+const passthrough = [_][]const u8{ "mcp", "computer", "learn", "peer", "bot", "keys", "harness-tree", "worktree" };
+
+pub fn passesThrough(command: []const u8) bool {
+    for (passthrough) |c| if (std.mem.eql(u8, c, command)) return true;
+    return false;
+}
+
+/// True when `f` belongs to commands and `command` (positionals[0], null
+/// when there is none) is not one of them: `graff --check` without `update`
+/// would otherwise start a session, and `--port` without `serve` would do
+/// nothing.
+pub fn misplaced(f: Flag, command: ?[]const u8) bool {
+    if (f.owners.len == 0) return false;
+    const word = command orelse return true;
+    for (f.owners) |o| if (std.mem.eql(u8, o, word)) return false;
+    return true;
+}
+
+/// `--check only works with graff update or graff lsp`.
+pub fn writeMisplaced(w: *std.Io.Writer, f: Flag) !void {
+    try w.print("{s} only works with ", .{f.name});
+    for (f.owners, 0..) |o, i| try w.print("{s}graff {s}", .{ if (i == 0) "" else " or ", o });
 }
 
 test {

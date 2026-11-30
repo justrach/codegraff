@@ -96,6 +96,11 @@ pub fn exitCode(text: []const u8) u8 {
 fn runTo(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u8, out: *Io.Writer) !void {
     const action = if (args.len > 0) args[0] else "list";
 
+    // `worktree` arguments pass through args.parse (ADR 0374), so help is ours.
+    if (std.mem.eql(u8, action, "help") or std.mem.eql(u8, action, "--help") or std.mem.eql(u8, action, "-h")) {
+        return out.writeAll(actions_usage ++ "\n");
+    }
+
     if (std.mem.eql(u8, action, "list") or std.mem.eql(u8, action, "ls")) {
         return worktree_prune.listWithAge(gpa, io, arena, out);
     }
@@ -331,8 +336,10 @@ fn runTo(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u8, out
         return worktree_prune.pruneCommand(gpa, io, arena, out, args[1..]);
     }
 
-    try out.print("✗ unknown worktree command '{s}' — use: graff worktree list | create <name> [base] | run <name> | update <name> | land <name> | archive <name> | merge <name> | remove <name> | gc | prune [older-than <days>]\n", .{action});
+    try out.print("✗ unknown worktree command '{s}' — " ++ actions_usage ++ "\n", .{action});
 }
+
+const actions_usage = "use: graff worktree list | create <name> [base] | run <name> | update <name> | land <name> | archive <name> | merge <name> | remove <name> --discard | gc | prune [older-than <days>]";
 
 test "land source gate preserves untracked staged and unstaged work and fails closed" {
     const gpa = std.testing.allocator;
@@ -399,4 +406,12 @@ test "worktree usage errors are status 1: unknown action, missing name, no repos
         try std.testing.expectEqual(@as(u8, 1), exitCode(captured.written()));
     }
     try std.testing.expectEqual(@as(u8, 1), exitCode("✗ not a git repository (no worktrees)\n"));
+}
+
+test "worktree help is answered by the command, status 0" {
+    var captured: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer captured.deinit();
+    try runTo(std.testing.allocator, std.testing.io, std.testing.allocator, &.{"--help"}, &captured.writer);
+    try std.testing.expectEqual(@as(u8, 0), exitCode(captured.written()));
+    try std.testing.expect(std.mem.indexOf(u8, captured.written(), "remove <name> --discard") != null);
 }

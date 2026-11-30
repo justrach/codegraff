@@ -68,6 +68,48 @@ test "aliases resolve to their canonical flag; unknown spellings are unknown" {
     for ([_][]const u8{ "--bogus", "--model=x", "-", "--", "-x", "--Model" }) |n| try std.testing.expect(cli_flags.find(n) == null);
 }
 
+test "command-owned flags are refused without their command and accepted with it" {
+    const F = cli_flags.find;
+    const cases = [_]struct { flag: []const u8, command: ?[]const u8, misplaced: bool }{
+        .{ .flag = "--check", .command = null, .misplaced = true }, // `graff --check` used to start a session
+        .{ .flag = "--check", .command = "update", .misplaced = false },
+        .{ .flag = "--check", .command = "lsp", .misplaced = false }, // `graff lsp setup --check`
+        .{ .flag = "--check", .command = "fix the bug", .misplaced = true },
+        .{ .flag = "--force", .command = "update", .misplaced = false },
+        .{ .flag = "--beta", .command = null, .misplaced = true },
+        .{ .flag = "--port", .command = null, .misplaced = true }, // used to be silently ignored
+        .{ .flag = "--port", .command = "serve", .misplaced = false },
+        .{ .flag = "--port", .command = "mcp", .misplaced = true }, // `graff mcp serve --port` passes through instead
+        .{ .flag = "--host", .command = "remote-control", .misplaced = true },
+        .{ .flag = "--token", .command = "serve", .misplaced = false },
+        .{ .flag = "--name", .command = "remote-control", .misplaced = false },
+        .{ .flag = "--name", .command = null, .misplaced = true },
+        .{ .flag = "--refresh", .command = "login", .misplaced = false },
+        .{ .flag = "--refresh", .command = "models", .misplaced = false },
+        .{ .flag = "--refresh", .command = null, .misplaced = true },
+        .{ .flag = "--model", .command = null, .misplaced = false }, // global flags have no owner
+        .{ .flag = "--yolo", .command = "serve", .misplaced = false },
+    };
+    for (cases) |c| {
+        errdefer std.debug.print("{s} with {?s}\n", .{ c.flag, c.command });
+        try std.testing.expectEqual(c.misplaced, cli_flags.misplaced(F(c.flag).?, c.command));
+    }
+    var buf: [128]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try cli_flags.writeMisplaced(&w, F("--check").?);
+    try std.testing.expectEqualStrings("--check only works with graff update or graff lsp", w.buffered());
+}
+
+test "every flag owner is a real command; worktree arguments pass through" {
+    const cmds = @import("cli_commands.zig");
+    for (cli_flags.table) |f| for (f.owners) |o| {
+        errdefer std.debug.print("{s} owner {s}\n", .{ f.name, o });
+        try std.testing.expect(cmds.find(o) != null);
+    };
+    for ([_][]const u8{ "worktree", "mcp", "keys", "harness-tree" }) |c| try std.testing.expect(cli_flags.passesThrough(c));
+    for ([_][]const u8{ "update", "serve", "login", "fix" }) |c| try std.testing.expect(!cli_flags.passesThrough(c));
+}
+
 test "no spelling appears twice in the flag table" {
     var seen: std.ArrayList([]const u8) = .empty;
     defer seen.deinit(std.testing.allocator);

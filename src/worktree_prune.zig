@@ -310,11 +310,9 @@ pub fn pruneCommand(gpa: Allocator, io: Io, arena: Allocator, out: *Io.Writer, a
 /// null = the window was not asked for; `.?` = null means it was asked for with
 /// a value we refuse.
 ///
-/// Both spellings are accepted on purpose. `older-than <days>` is the one that
-/// works today: args.zig's global flag loop fatals on any unrecognised `--flag`
-/// before a subcommand ever sees it, and only `mcp`/`learn` are on its
-/// pass-everything-through list. `--older-than` is the spelling #112 asks for,
-/// so it is honoured here and lights up as soon as `worktree` joins that list.
+/// Both spellings are accepted: `older-than <days>` and `--older-than <days>`
+/// (#112). `worktree` passes its arguments through args.parse unparsed
+/// (cli_flags.passesThrough, ADR 0374), so the flag spelling reaches here.
 pub fn parseOlderThanArg(args: []const []const u8) ??i64 {
     for (args, 0..) |a, i| {
         const key = std.mem.trimStart(u8, a, "-");
