@@ -24,6 +24,7 @@ test {
     _ = @import("vault_refresh.zig");
     _ = @import("vault_live.zig");
     _ = @import("peer_cli.zig");
+    _ = @import("servers_cmd.zig"); // usage errors exit 1 (ADR 0374)
     _ = @import("bot_tests.zig"); // bots (ADR 0333)
     // engine_events.zig's tests (that file hit the 600-line cap), and the
     // codegraff/runTask facts that cross MCP result -> tool_result -> ACP _meta.
