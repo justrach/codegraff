@@ -182,13 +182,20 @@ const SessionFixture = struct {
     }
 };
 
+/// ADR 0371: a directive already sent stays byte-identical; the next
+/// request retires it with a marker after it, and no planning tool is offered.
 fn expectNoActiveDirectives(agent: *Agent) !void {
+    orchestrator_turn.retireBeforeRequest(agent);
     const body = try agent.buildBody(null, false, true, true);
     defer std.testing.allocator.free(body);
-    try std.testing.expect(std.mem.indexOf(u8, body, "[orchestrator mode — phase") == null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "[plan review]") == null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "exit_plan_mode") == null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "enter_plan_mode") == null);
+    const retired = std.mem.lastIndexOf(u8, body, "[orchestrator history — retired]");
+    for ([_][]const u8{ "[orchestrator mode — phase", "[orchestrator mode — final pass]", "[plan review]" }) |live| {
+        const at = std.mem.lastIndexOf(u8, body, live) orelse continue;
+        try std.testing.expect(retired != null and retired.? > at);
+    }
+    const tool_list = agent.toolsJson();
+    try std.testing.expect(std.mem.indexOf(u8, tool_list, orchestrator.exit_tool_name) == null);
+    try std.testing.expect(std.mem.indexOf(u8, tool_list, orchestrator.enter_tool_name) == null);
 }
 
 test "orchestrator retires phase directives on interrupt, direct exit, replan cap, and error unwind (#1908)" {

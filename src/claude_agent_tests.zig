@@ -452,3 +452,26 @@ test "claude-agent session: a step that stops for graff's tool marks the session
     try std.testing.expect(std.mem.indexOf(u8, src, "s.awaiting = out.held_call;") != null);
     try std.testing.expect(std.mem.indexOf(u8, src, "session.stale(s, now)") != null);
 }
+
+test "claude-agent: a held call's result and a new prompt never share one delta" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // The last turn ended on attempt_completion: its result sits in history,
+    // never sent, and the next turn's prompt follows it.
+    const ended = try parse(a,
+        \\[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"attempt_completion","input":{}}]},
+        \\ {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"done"}]},
+        \\ {"role":"user","content":"read the next four files"}]
+    );
+    try std.testing.expect(history.hasPrompt(ended.array.items));
+    // A steer typed during the tools still rides with the results.
+    var steer = try parse(a,
+        \\[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read_file","input":{}}]},
+        \\ {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"file"}]},
+        \\ {"role":"user","content":"also check the tests"}]
+    );
+    try steer.array.items[2].object.put(a, @import("session_wake.zig").origin_key, .{ .string = @import("session_wake.zig").steer_origin });
+    try std.testing.expect(!history.hasPrompt(steer.array.items));
+    try std.testing.expect((try history.delta(a, steer.array.items)).?.results.len == 1);
+}

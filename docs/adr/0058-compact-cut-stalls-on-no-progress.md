@@ -23,3 +23,13 @@ boundary resets the counter. A resolved turn clears it.
 The harness will not resend an ever-larger pinned current turn. It
 does not invent a mid-turn tool-pair checkpoint; that remains a
 follow-up if stall-then-trim is still too coarse.
+
+## Addendum (2026-11-30): the latch ends with its turn
+
+"A resolved turn clears it" was only checked when a compaction ran while
+history ended resolved. A turn that compacted with its pin over the keep
+budget (#581) kept the latch into every later turn, so later compactions
+skipped silently until the 95% wall or a reload. A new user turn now clears
+the latch and the stall record: once per turn, not again for each phase of an
+orchestrated turn, whose phases share the same pinned prompt. While the latch holds, a skipped compaction
+leaves a `compact` trace note instead of nothing.

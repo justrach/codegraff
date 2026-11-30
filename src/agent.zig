@@ -91,7 +91,7 @@ pub const Agent = struct {
     /// Codex WS prewarm in flight (openai/codex `generate:false`): the writer emits no input/transport fields, so the server prepares instructions+tools state that turn 1 chains onto.
     ws_prewarm: bool = false,
     codex_sent_upto: usize = 0, // messages the server already holds; delta = messages[codex_sent_upto..]
-    codex_chain_rewrites: u32 = 0, // history_rewrites when the chain was anchored; a later compaction/trim invalidates it
+    codex_chain_rewrites: u32 = 0, // history_gen.generation when the chain was anchored; a later compaction, trim or edit invalidates it
     codex_props_fp: u64 = 0, // request properties the server anchored on (model/effort/fast/tools/instructions)
     codex_ws_used_ms: i64 = 0, // .awake-clock ms of the WS's last successful use; gates the idle preemptive re-anchor (#codex-ws)
     codex_ws_opened_ms: i64 = 0, // first connect time; xAI/codex WS hard-cap is 25 minutes
@@ -173,7 +173,9 @@ pub const Agent = struct {
     todos_dirty: bool = false, // todo_write ran in THIS process: a checklist restored from disk is persisted state, never evidence that the current prompt is done (#318)
     goal_flag: ?[]const u8 = null, // --goal objective verbatim: re-applied over EVERY loadSession, including /resume, so the flag's contract survives restores (#318)
     loop_deadline_ms: ?i64 = null, // the running /goal run's wall-clock deadline (goal_pacing.LoopClock); read by the subagent spawn path so a child inherits it. Run-local: never saved, cleared on stop/steer
-    history_rewrites: u32 = 0, // bumped by compact()/emergencyTrim; state pasted into the dead history (e.g. the run's checklist copy) must be re-carried (#318)
+    history_rewrites: u32 = 0, // compaction generation (history_gen.zig): compact()/emergencyTrim; state pasted into the dead history (e.g. the run's checklist copy) must be re-carried (#318)
+    presend_context_tokens: u64 = 0, // the pre-send gate's estimate of the request going out: last usage + what was appended since
+    history_edits: u32 = 0, // in-place edits that compacted nothing (history_gen.zig, ADR 0371); never a compaction to any reader
     worker_family: ?[]const u8 = null,
     worker_id: ?[]const u8 = null,
     session_name: []const u8 = "last", // autosave/resume target (<name>.session.json)
@@ -371,10 +373,8 @@ pub const Agent = struct {
     pub const assembleAnthropic = @import("agent_steps.zig").assembleAnthropic;
     pub const assembleOpenAI = @import("agent_steps.zig").assembleOpenAI;
 
-    // Tool-call dispatch (runTools, the human-approval gate, meta-tool
-    // handling, tool-call/result UX lines) lives in agent_tools.zig (#123,
-    // 600-line goal). Member-aliased so self.runTools(...)/etc. resolve
-    // unchanged.
+    // Tool-call dispatch (runTools, the approval gate, meta-tools, tool UX lines) lives in
+    // agent_tools.zig (#123, 600-line goal). Member-aliased so self.runTools(...) resolves unchanged.
     pub const runTools = @import("agent_tools.zig").runTools;
     pub const rejectToolCall = @import("agent_tools.zig").rejectToolCall;
     pub const toolDedupeKey = @import("agent_tools.zig").toolDedupeKey;

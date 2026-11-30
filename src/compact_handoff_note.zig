@@ -63,7 +63,7 @@ pub const compact_instruction =
     \\that asserts one invents it, and the agent reading you cannot tell the
     \\difference (#738). A standing instruction the user gave in words belongs
     \\here as what they said, attributed to them, not as machine state.
-;
+++ "\n" ++ @import("compaction_input.zig").leave_out;
 const session_transcript = @import("session_transcript.zig");
 const tool_spill = @import("tool_spill.zig");
 const peer_context = @import("peer_context.zig");

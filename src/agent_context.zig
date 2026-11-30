@@ -347,7 +347,8 @@ pub fn inputOverCompactThreshold(self: *Agent) bool {
     // long turn it held ~511k while fullInputEstimateTokens stayed under the wall
     // and the next resend was rejected for "input exceeds the context window"
     // before any compaction ran. Trip a pre-send compact on the accurate meter too.
-    return self.effectiveContextTokens() >= threshold;
+    self.presend_context_tokens = self.effectiveContextTokens(); // also the in-stream directive's meter
+    return self.presend_context_tokens >= threshold;
 }
 
 test "inputOverCompactThreshold (#193): local estimate gates a pre-send compact" {
