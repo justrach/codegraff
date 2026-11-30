@@ -193,7 +193,7 @@ record only when you need the evidence or the edge cases.
 | [0169](0169-aggregate-tool-limits-share-descendant-admission.md) | Invocation tool limits reserve atomically across descendants; legacy per-turn root limits keep their meaning. |
 | [0170](0170-workers-retain-owned-conversations.md) | Workers retain owned conversation state; queue-only messages and explicit resume have distinct semantics. |
 | [0171](0171-cost-rates-belong-to-the-provider-route.md) | Cost estimates use the actual provider route, preserve cache and long-context rates, and leave unknown tariffs unpriced. |
-| [0172](0172-model-guidance-is-request-scoped.md) | Model guidance is composed once per request from the current model, with root-only delegation and stable repeated prefixes. |
+| [0172](0172-model-guidance-is-request-scoped.md) | Model guidance is composed once per request from the current model, with root-only delegation and stable repeated prefixes; guided tiers match by family across GPT-6 versions (addendum). |
 
 | [0173](0173-loaded-tool-order-survives-resume.md) | Native and external schemas share admission order, which survives session save and restore. |
 
@@ -388,6 +388,7 @@ record only when you need the evidence or the edge cases.
 | [0364](0364-a-bare-unknown-command-word-is-a-usage-error.md) | Without `-p`, a single command-shaped word that is not a graff command but is a reserved CLI verb (`status`, `version`, `init`, …) or a near miss of a real one exits 1 with `graff: unknown command` and the `graff -p "<word>"` escape, before any network or session file. `--version` prints one line; the history is `graff changelog`. |
 | [0370](0370-acp-workers-are-owned-by-the-announcing-session.md) | In ACP v2 Preview, a worker is announced before its own updates, detached membership outlives the parent turn, and message copies are linked by identity rather than display text. |
 | [0371](0371-history-edits-are-not-compactions.md) | `history_rewrites` counts compactions only; edits that compact nothing go to `history_edits` (`history_gen.zig`), so they never start a #1686 hold or a claude-agent "compacted" restart. Orchestrator directives are retired by appending one `[orchestrator history — retired]` notice, never by rewriting history a wire already sent. A step under the line after a compaction proves it bought room, so the next crossing compacts. |
+| [0372](0372-subagent-handback-respects-refusals-and-provenance.md) | A declined call is never routed to a subagent; a child's report arrives framed as unverified claims; reviewer/researcher/skeptic are read-only whatever the spawn overrides; negated action words are not requests; spawn text says what a child knows and that its worktree lacks uncommitted changes. |
 | [0373](0373-every-compaction-input-leaves-harness-bookkeeping-out.md) | The local summary's predicate (`compaction_input.summaryDrops`) also keeps peer injects and orchestrator notices out of the hosted transcript and the Clef transcript. A hidden item rides its neighbour's native range; an item carrying a call or result is never hidden. A compaction side call that adds scaffolding works on a copy of the window and restores it, never a saved length. |
 
 ## When to write one

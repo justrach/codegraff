@@ -69,6 +69,7 @@ pub const AgentType = struct {
     model: ?[]const u8 = null, // frontmatter `model: gpt-6-luna`
     tier: ?Tier = null, // frontmatter `tier: mid`
     effort: ?root.ReasoningEffort = null, // frontmatter `effort: max` — reasoning depth, an axis independent of model/tier (vocabulary: subagent_pin.parseEffort)
+    read_only: bool = false, // frontmatter `read_only: true` — enforced at the child's tool gate, whatever model/effort/isolation the spawn picks (ADR 0372)
 };
 
 /// Preloaded niches: deliberately orthogonal *behavioral* dimensions (what
@@ -81,6 +82,7 @@ const builtin_agent_types = [_]AgentType{
         .prompt = "You are an adversarial code reviewer. Read the code you are pointed at and hunt for genuine defects: logic errors, unhandled edge cases, races, leaks, security holes. Assume the code is guilty until proven correct. Report only findings you can defend with a concrete failure scenario, each with file:line and the exact sequence that breaks. No style nits. End with a verdict: the single most dangerous defect, or 'no defensible defects found'.",
         .builtin = true,
         .isolation = .shared_cwd, // same-branch review
+        .read_only = true,
     },
     .{
         .name = "researcher",
@@ -89,6 +91,7 @@ const builtin_agent_types = [_]AgentType{
         .builtin = true,
         .isolation = .shared_cwd,
         .tier = .small, // luna / flash / sonnet — cheap search seat, same as sol+luna
+        .read_only = true,
     },
     .{
         .name = "implementer",
@@ -102,6 +105,7 @@ const builtin_agent_types = [_]AgentType{
         .prompt = "You are a skeptic. You receive a claim or finding; your only goal is to REFUTE it. Search for counterexamples, missing context, and alternative explanations. Default to 'refuted' unless the claim survives your strongest attack. Report the attack you ran, what you found, and a final verdict: refuted (with the counterexample) or survives (with what would have broken it).",
         .builtin = true,
         .isolation = .shared_cwd,
+        .read_only = true,
     },
 };
 
@@ -186,6 +190,7 @@ fn draftToType(d: agent_file.Draft) AgentType {
         .model = d.model,
         .tier = if (d.tier) |s| Tier.parse(s) else null,
         .effort = if (d.effort) |s| @import("subagent_pin.zig").parseEffort(s) else null,
+        .read_only = d.read_only,
     };
 }
 
@@ -274,6 +279,14 @@ pub fn promoteAgents(io: Io, gpa: Allocator, out: *Io.Writer, home: ?[]const u8,
     if (promoted == 0) out.print("  {s}nothing to promote — need scored, niche-tagged genomes (spawn personas via subagent agent:\"<niche>\", then score them){s}\n", .{ style.dim, style.reset }) catch {};
     return promoted;
 }
+/// Whether the named persona is read-only (ADR 0372). Keyed on the niche, not
+/// the prompt: a system_prompt variant, model, effort or isolation on the
+/// spawn changes none of it.
+pub fn personaReadOnly(name: []const u8) bool {
+    for (g_agent_types) |t| if (std.mem.eql(u8, t.name, name)) return t.read_only;
+    return false;
+}
+
 /// Resolve an agent-type name (case-sensitive) to its prompt.
 pub fn agentTypePrompt(name: []const u8) ?[]const u8 {
     for (g_agent_types) |t| {

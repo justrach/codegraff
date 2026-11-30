@@ -20,7 +20,7 @@ pub const Data = struct {
         return .{ .source = d.source, .seq = d.seq, .field = try a.dupe(u8, d.field), .value = try a.dupe(u8, d.value), .source_handle = d.source_handle, .source_session = try a.dupe(u8, d.source_session) };
     }
 };
-pub const Stamp = struct { len: usize, seat: [32]u8 };
+pub const Stamp = struct { len: usize, seat: [32]u8, start: usize = 0 }; // start: the answer's offset in the delivered report (ADR 0372 frame)
 pub const Outcome = union(enum) { data: Data, stop: tools.ToolOutput };
 
 // Process-local comparison only. Do not persist, trace, or return this digest.
@@ -126,8 +126,8 @@ pub fn prepare(ctx: tools.ToolCtx, a: A, v: Value, target: Provider) !Outcome {
     const owner = @import("subagent_retained.zig").family;
     if (!job.done or job.is_error or job.ctx.from_sub or !std.mem.eql(u8, owner(ctx), owner(job.ctx))) return stop(ctx, "source is not an owned successful final");
     const meta = job.handoff_stamp orelse return stop(ctx, "source did not return a bounded JSON object; collect its final report normally");
-    if (!std.mem.eql(u8, &meta.seat, &seat(target)) or meta.len > job.result.len) return stop(ctx, "source and consumer must use the same model and credential route");
-    const val = extract(a, job.result[0..meta.len], field) orelse return stop(ctx, "result field absent or not a bounded identifier; collect the final report normally");
+    if (!std.mem.eql(u8, &meta.seat, &seat(target)) or meta.start + meta.len > job.result.len) return stop(ctx, "source and consumer must use the same model and credential route");
+    const val = extract(a, job.result[meta.start..][0..meta.len], field) orelse return stop(ctx, "result field absent or not a bounded identifier; collect the final report normally");
     return .{ .data = .{ .source = @intCast(id), .seq = job.mailbox.final_seq, .field = field, .value = val, .source_handle = job.feedback.acp_child, .source_session = try a.dupe(u8, job.feedback.subId()) } };
 }
 
