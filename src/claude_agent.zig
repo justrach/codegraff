@@ -152,9 +152,12 @@ pub fn post(self: *Agent, body: []const u8) ![]u8 {
 }
 
 /// Why a held session cannot serve this request, or null if it can.
-fn staleBecause(a: std.mem.Allocator, s: *const Session, props_fp: u64, rewrites: u32, items: []const Value, now: i64) ?[]const u8 {
+/// `rewrites` is the compaction generation (history_gen.zig): any other
+/// change to what the session holds is caught by the hash (ADR 0371).
+pub fn staleBecause(a: std.mem.Allocator, s: *const Session, props_fp: u64, rewrites: u32, items: []const Value, now: i64) ?[]const u8 {
     if (s.props_fp != props_fp) return "restart: model, effort, prompt or tools changed";
-    if (s.rewrites != rewrites or s.seen > items.len) return "restart: history was compacted or trimmed";
+    if (s.rewrites != rewrites) return "restart: history was compacted or trimmed";
+    if (s.seen > items.len) return "restart: earlier history changed";
     if (session.stale(s, now)) |why| return why.note();
     if (history.hashMessages(a, items[0..s.seen]) != s.seen_fp) return "restart: earlier history changed";
     return null;
@@ -273,6 +276,7 @@ fn sendDelta(self: *Agent, a: std.mem.Allocator, s: *Session, items: []const Val
         return true;
     }
     const d = (try history.delta(a, items[s.seen..])) orelse return false;
+    if (d.results.len > 0 and history.hasPrompt(items[s.seen..])) return false;
     if (d.results.len == 0) {
         // Claude Code is still waiting on a call graff never answered.
         if (s.pending.items.len > 0) return false;

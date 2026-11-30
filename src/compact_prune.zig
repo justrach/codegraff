@@ -148,6 +148,9 @@ pub fn pruneOldToolResults(agent: *Agent, keep_recent_messages: usize, min_inlin
     if (reclaimed > 0) {
         const after_local = agent.fullInputEstimateTokens();
         @import("agent_compact.zig").accountForReclaimedTokens(agent, before_local -| after_local);
+        // Already-sent tool outputs got shorter: a trim to every reader
+        // (backoff, chain, claude-agent, the #318 checklist re-carry), ADR 0371.
+        @import("history_gen.zig").note(agent, .compaction);
         if (main_mod.g_session_arena != null) agent.reclaimMessages();
     }
     return reclaimed;

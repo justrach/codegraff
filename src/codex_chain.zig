@@ -17,7 +17,7 @@
 //!
 //!   - the history only GREW since we last sent (a /clear, /new or a trim
 //!     leaves it shorter, so the server's copy is not a prefix of ours),
-//!   - no compaction or emergency trim rewrote it in place (history_rewrites),
+//!   - no compaction, trim or edit rewrote it in place (history_gen.generation),
 //!   - the properties the server anchored the response on are unchanged.
 //!
 //! The per-request passes that also mutate history - capOversizedToolOutputs
@@ -105,7 +105,7 @@ pub fn chainUsable(self: *const Agent) bool {
         self.codex_prev_id != null,
         self.codex_sent_upto,
         self.messages.items.len,
-        self.history_rewrites,
+        @import("history_gen.zig").generation(self),
         self.codex_chain_rewrites,
         propsFor(self),
         self.codex_props_fp,
@@ -116,7 +116,7 @@ pub fn chainUsable(self: *const Agent) bool {
 /// message we have, under these properties and this history generation.
 pub fn record(self: *Agent) void {
     self.codex_sent_upto = self.messages.items.len;
-    self.codex_chain_rewrites = self.history_rewrites;
+    self.codex_chain_rewrites = @import("history_gen.zig").generation(self);
     self.codex_props_fp = propsFor(self);
 }
 

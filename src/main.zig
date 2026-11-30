@@ -572,7 +572,7 @@ test { // ── Unit tests (`zig build test`): pull in tests from imported modu
     _ = @import("agent_gateway_retry.zig"); // #1019: flake vs overflow classification must stay reachable
     _ = .{ @import("agent_responses.zig"), @import("compaction_checkpoint_tests.zig"), @import("agent_context_meter_tests.zig") }; // Responses failures, checkpoint recovery, and context accounting
     _ = @import("agent_server_compact.zig"); // server-side autocompact (codex Responses)
-    _ = .{ @import("compact_status.zig"), @import("compact_mix.zig"), @import("compact_backoff.zig") }; // compact status + GRAFF_COMPACT_MIX mixture arm + #1686 backoff
+    _ = .{ @import("compact_status.zig"), @import("compact_mix.zig"), @import("compact_backoff.zig"), @import("history_gen_tests.zig"), @import("compaction_input.zig"), @import("compaction_notice.zig"), @import("compaction_notice_tests.zig") }; // compact status + GRAFF_COMPACT_MIX mixture arm + #1686 backoff + ADR 0371
     _ = .{ @import("agent_clef_compact.zig"), @import("agent_clef_compact_tests.zig"), @import("agent_clef_archive.zig") }; // gateway /v1/compact client (Clef pruning) + archive mode
     _ = .{ @import("agent_compact_recover.zig"), @import("compact_prune.zig") }; // compaction last-resort recovery + deterministic tool-result prune
     _ = .{ @import("agent_request_search_tests.zig"), @import("model_call.zig") }; // #1665: model-call event pairing

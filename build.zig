@@ -220,6 +220,9 @@ pub fn build(b: *std.Build) void {
     const compaction_meter_loop_test = b.addSystemCommand(&.{ "python3", "scripts/test-compaction-meter-loop.py" });
     compaction_meter_loop_test.addArtifactArg(exe);
     test_step.dependOn(&compaction_meter_loop_test.step);
+    const orchestrator_retire_delta_test = b.addSystemCommand(&.{ "python3", "scripts/test-orchestrator-retire-delta.py" }); // ADR 0371
+    orchestrator_retire_delta_test.addArtifactArg(exe);
+    test_step.dependOn(&orchestrator_retire_delta_test.step);
     const acp_yield_once_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-yield-once.py" });
     acp_yield_once_test.addArtifactArg(exe);
     test_step.dependOn(&acp_yield_once_test.step);
