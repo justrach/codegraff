@@ -26,6 +26,7 @@ const trace = @import("trace.zig");
 const textMessage = @import("messages.zig").textMessage;
 const protocol_seq = @import("protocol_seq.zig"); // #330: monotonic `seq` on every --json event
 const subagent_retry = @import("subagent_retry.zig"); // bounded in-worker re-ask: the failover the root has and a worker did not
+const handback = @import("subagent_handback.zig"); // ADR 0372: report frame + worktree-at-HEAD notes
 
 fn guiEmit(io: Io, ev: anytype) void {
     if (!main_mod.json_mode) return;
@@ -228,6 +229,7 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     }
 
     var wt: ?jobs.AgentWorktree = null;
+    var missing_count: usize = 0; // ADR 0372: the parent's uncommitted paths a fresh worktree lacks
     var isolation_note: []const u8 = "";
     var pool_seat = false;
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -246,6 +248,8 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     } else if (isolation == .worktree) {
         if (@import("agent_worktree.zig").agentWorktreeCreateAt(gpa, ctx.io, arena, sub_id, inherited_cwd orelse ".")) |created| {
             wt = created;
+            // A background parent already read this on its receipt.
+            if (ctx.subagent_feedback == null) missing_count = handback.uncommitted(gpa, ctx.io, inherited_cwd orelse ".");
         } else |err| {
             if (!isolation_fallback) {
                 live.fail(err);
@@ -300,7 +304,8 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     const wf_task = std.mem.eql(u8, kind, "workflow_task");
     if (wf_task) guiEmit(ctx.io, .{ .type = "tool_call", .name = "subagent", .input = .{ .description = label }, .id = sub_id });
     const tasked = try @import("subagent_brief.zig").prepare(arena, ctx.io, kind, prompt, agent.agent_cwd, main_mod.g_hooks.pre_tool);
-    const task_prompt = playbook.rideBrief(ctx.io, arena, try goal_pacing.childTaskPrompt(arena, tasked, ctx.loop_deadline_ms, util.unixMs(ctx.io)));
+    const ridden = playbook.rideBrief(ctx.io, arena, try goal_pacing.childTaskPrompt(arena, tasked, ctx.loop_deadline_ms, util.unixMs(ctx.io)));
+    const task_prompt = if (wt != null) try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ handback.child_worktree_note, ridden }) else ridden;
     try @import("subagent_retained.zig").restore(&agent, ctx);
     if (fleet.personaReadOnly(niche)) agent.read_only = true; // a restored record must not lift the persona's limit
     if (!std.mem.eql(u8, kind, "judge_task") and agent.messages.items.len == 0) {
@@ -448,16 +453,26 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     }
     defer if (extra_owned) gpa.free(extra);
     const unsaved = if (retained_failure) |e| try retainedFailureNote(arena, e) else "";
+    var missing_buf: [256]u8 = undefined;
+    const missing = handback.missingLine(&missing_buf, missing_count);
+    const workspace = if (missing.len > 0) try std.fmt.allocPrint(arena, "{s}\n\n[{s}]", .{ extra, missing }) else extra;
 
     if (empty) return .{
-        .output = .{ .text = try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ report_body, extra, unsaved }), .is_error = true },
+        .output = .{ .text = try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ report_body, workspace, unsaved }), .is_error = true },
         .usage = usage,
     };
-    const result = if (ctx.joined_resume) try @import("subagent_resume.zig").joinedReport(gpa, text, sub_id, detail, extra, unsaved) else if (detail) |p|
-        try std.fmt.allocPrint(gpa, "{s}\n\n[subagent {s} · inspect: {s}]{s}{s}", .{ text, sub_id, p, extra, unsaved })
+    // ADR 0372: a direct spawn's report reaches the parent framed as the
+    // worker's unverified claims. Workflow, judge and joined-resume reports
+    // keep the bare text their parsers read.
+    const framed = std.mem.eql(u8, kind, "subagent") and !ctx.joined_resume;
+    const shown = if (framed) try handback.frame(arena, text) else text;
+    const result = if (ctx.joined_resume) try @import("subagent_resume.zig").joinedReport(gpa, text, sub_id, detail, workspace, unsaved) else if (detail) |p|
+        try std.fmt.allocPrint(gpa, "{s}\n\n[subagent {s} · inspect: {s}]{s}{s}", .{ shown, sub_id, p, workspace, unsaved })
     else
-        try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ text, extra, unsaved });
-    return .{ .output = .{ .text = result }, .usage = usage, .handoff_stamp = @import("worker_handoff.zig").stamp(agent.provider, text, ctx.joined_resume) };
+        try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ shown, workspace, unsaved });
+    var stamp = @import("worker_handoff.zig").stamp(agent.provider, text, ctx.joined_resume);
+    if (stamp) |*s| s.start = if (framed) handback.report_open.len else 0;
+    return .{ .output = .{ .text = result }, .usage = usage, .handoff_stamp = stamp };
 }
 
 /// The report still stands; only continuing this worker is lost.

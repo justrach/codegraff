@@ -10,6 +10,7 @@ const vision_ask = @import("vision_ask.zig");
 const subagent = @import("subagent.zig");
 const AgentJob = subagent.AgentJob;
 const ledger = @import("subagent_ledger.zig");
+const handback = @import("subagent_handback.zig");
 pub fn spawnSubBackground(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask) !ToolOutput {
     const registered = try register(ctx, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, ask, false);
     return .{ .text = registered.receipt, .background_agent_id = registered.id };
@@ -48,6 +49,11 @@ fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_overrid
     const state = ctx.retained_worker;
     const owned_pin = if (pin) |p| try owned.provider(p) else null;
     const owner = if (ctx.interactive_children) try owned.arena.allocator().dupe(u8, ctx.session_name) else null;
+    // ADR 0372: a fresh worktree is cut from HEAD. Counted before the
+    // registry lock: it runs git.
+    const fresh_tree = isolation == .worktree and (if (state) |saved| saved.record.messages.len == 0 else true);
+    var missing_buf: [256]u8 = undefined;
+    const missing = handback.missingLine(&missing_buf, if (fresh_tree) handback.uncommitted(gpa, ctx.io, ctx.agent_cwd orelse ".") else 0);
     const job = try gpa.create(AgentJob);
     job.* = .{
         .id = 0,
@@ -91,14 +97,15 @@ fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_overrid
     // summary parse from the start of the text.
     var next_buf: [192]u8 = undefined;
     const wait = if (ctx.early_findings) std.fmt.bufPrint(&next_buf, "Wait for the first finding or final with agent_output({{\"mode\":\"next\",\"ids\":[{d}],\"wait_ms\":600000}}). Do not poll", .{job.id}) catch unreachable else hint;
-    const notice = if (ctx.early_findings) "" else "It runs in the background and its report reaches you when it finishes: keep working independently. Steer with agent_message; do not poll. When you need the report, ";
+    const notice = if (ctx.early_findings) "" else handback.background_notice;
     const pin_line = vision_ask.pinLine(&job.ask);
     const pin_sep = if (pin_line.len > 0) "\n" else "";
+    const missing_sep = if (missing.len > 0) "\n" else "";
     const receipt = (if (state) |saved| std.fmt.allocPrint(
         gpa,
-        "[agent {d} started: {s}] [task_id {s}]\n{s}{s}{s}{s}. agent_message queues feedback; subagent_resume continues the retained conversation after completion.",
-        .{ job.id, job.label, saved.record.id, pin_line, pin_sep, notice, wait },
-    ) else std.fmt.allocPrint(gpa, "[agent {d} started: {s}]\n{s}{s}{s}{s}.", .{ job.id, job.label, pin_line, pin_sep, notice, wait })) catch |err| {
+        "[agent {d} started: {s}] [task_id {s}]\n{s}{s}{s}{s}{s}{s}. agent_message queues feedback; subagent_resume continues the retained conversation after completion.",
+        .{ job.id, job.label, saved.record.id, pin_line, pin_sep, missing, missing_sep, notice, wait },
+    ) else std.fmt.allocPrint(gpa, "[agent {d} started: {s}]\n{s}{s}{s}{s}{s}{s}.", .{ job.id, job.label, pin_line, pin_sep, missing, missing_sep, notice, wait })) catch |err| {
         subagent.g_agent_jobs.mutex.unlock(ctx.io);
         gpa.destroy(job);
         return err;

@@ -72,7 +72,7 @@ fn dispatch(ctx: tools.ToolCtx, input: Value) tools.ToolOutput {
 }
 
 fn writeLaunch(w: *std.Io.Writer, text: []const u8) !void {
-    const end = std.mem.indexOf(u8, text, "\nIt runs in the background and its report reaches you when it finishes:") orelse
+    const end = std.mem.indexOf(u8, text, "\n" ++ @import("subagent_handback.zig").background_lead) orelse
         std.mem.indexOf(u8, text, "\nWait for the first finding or final with agent_output(") orelse text.len;
     try w.print("{s}\n", .{text[0..end]});
 }
@@ -143,7 +143,9 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
         } else try output.writer.writeAll("Dependent worker not started: the source group was incomplete.\n");
     }
     if (started > 0) {
-        if (!first_ready and (recipe != null or tools.json_args.flag(.{ .object = obj }, "run_in_background"))) try output.writer.writeAll("Keep working independently; steer with agent_message if needed. ");
+        const handback = @import("subagent_handback.zig"); // ADR 0372
+        if (!first_ready and (recipe != null or tools.json_args.flag(.{ .object = obj }, "run_in_background"))) try output.writer.writeAll(handback.batch_notice);
+        try output.writer.writeAll(handback.batch_check);
         if (first_ready) {
             try output.writer.writeAll("For the first useful finding or final, call agent_output({\"mode\":\"next\",\"ids\":[");
         } else try output.writer.writeAll("Collect these agents in one call: agent_output({\"ids\":[");
