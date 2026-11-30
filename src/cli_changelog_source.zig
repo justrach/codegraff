@@ -6,6 +6,13 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.86
+    \\  • Failing subcommands exit 1 on stderr; every flag takes --flag=value; flags are checked against their command and range (#1952).
+    \\  • Compact on time in orchestrator mode and report compactions that need no model call (#1948).
+    \\  • Fix a release-build panic in the compaction mixture; hosted compaction input skips harness notices (#1951).
+    \\  • Subagents respect a declined call, report as unverified claims, and keep read-only personas read-only (#1949).
+    \\  • Give newer planner models their working guidance (#1950).
+    \\
     \\0.302.74.85
     \\  • Follow live workers, linked handoffs and background progress in ACP v2 Preview. ACP v1 remains the default.
     \\  • Keep terminal tools moving while background workers run on a small CPU pool.
