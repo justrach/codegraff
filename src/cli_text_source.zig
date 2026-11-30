@@ -1,4 +1,4 @@
-//! Build-time source for --help and --version.
+//! Build-time source for --help and `graff changelog`.
 
 pub const changelog_text = @import("cli_changelog_source.zig").changelog_text;
 
@@ -16,6 +16,8 @@ pub const usage_text =
     \\  graff repl                       line REPL (scripted when stdin is piped)
     \\  graff tui [--yes] [args...]         launch graff-tui; installs it from the Harness release on first use
     \\  graff [-p] "prompt"              one-shot: run the prompt, print the answer, exit
+    \\                                   (one bare word that looks like a command, e.g. `graff status`,
+    \\                                   is refused as an unknown command; `graff -p status` sends it)
     \\  graff login                      get a codegraff key (device-code OAuth)
     \\  graff login chatgpt              ChatGPT sign-in (also: codex, openai)
     \\  graff login anthropic            Claude subscription browser sign-in (also: ant)
@@ -73,6 +75,7 @@ pub const usage_text =
     \\  graff update [--force|--check]   update graff to the latest stable release
     \\  graff update --beta [--check]   install the newest beta for the next launch
     \\  graff title <prompt>            print the AI tab-title for a prompt (test title styles)
+    \\  graff changelog                  release history (what's new in each version)
     \\
     \\flags:
     \\  --model <name>   start on this model (same fuzzy resolution as /model)
@@ -123,7 +126,7 @@ pub const usage_text =
     \\  --no-telemetry   disable anonymous usage telemetry for this run
     \\  --learning-privacy <mode>       learning egress ceiling: local|aggregate|templates|examples (default aggregate)
     \\  -h, --help       this help
-    \\  -V, --version    print version
+    \\  -V, --version    print one line, `graff <version>` (history: graff changelog)
     \\
     \\keys: <PROVIDER>_API_KEY env vars, `graff key set`, or `graff login`;
     \\a Codex CLI login is picked up automatically.

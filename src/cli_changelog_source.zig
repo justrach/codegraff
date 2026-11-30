@@ -1,6 +1,7 @@
 //! Build-time CLI changelog. Keep all release notes intact.
 
-/// Shown under `graff --version` — a terse "what's new" for recent releases.
+/// Printed by `graff changelog` — a terse "what's new" for recent releases.
+/// (`graff --version` is one line since ADR 0364.)
 /// Keep it short and current; bump alongside the version each release.
 pub const changelog_text =
     \\What's new

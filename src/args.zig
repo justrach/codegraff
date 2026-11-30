@@ -27,6 +27,7 @@ const learning_privacy = @import("learning_privacy.zig");
 const no_local_tools = @import("no_local_tools.zig"); // #330: `--no-local-tools` arms the process-global gate (same set-only pattern as the main_mod globals)
 const context_limits = @import("context_limits.zig");
 const session_select = @import("session_select.zig");
+const cli_commands = @import("cli_commands.zig"); // command words + the unknown-command rule (ADR 0364)
 
 /// Every CLI-flag local main() used to declare, plus the resolved
 /// positionals/subcommand-detection/one-shot-prompt outputs computed right
@@ -320,13 +321,19 @@ pub fn parse(init: std.process.Init) !Flags {
     }
 
     // One-shot print mode: `harness -p "prompt"` or a bare positional prompt
-    // (`harness "say hi"`). Subcommands (login/key) are not prompts.
+    // (`harness "say hi"`). Subcommands (login/key) are not prompts; the
+    // command words live in cli_commands.zig.
     flags.is_subcommand = flags.positionals.items.len > 0 and
-        (std.mem.eql(u8, flags.positionals.items[0], "login") or std.mem.eql(u8, flags.positionals.items[0], "computer") or std.mem.eql(u8, flags.positionals.items[0], "logout") or std.mem.eql(u8, flags.positionals.items[0], "key") or std.mem.eql(u8, flags.positionals.items[0], "mcp") or std.mem.eql(u8, flags.positionals.items[0], "learn") or
-            std.mem.eql(u8, flags.positionals.items[0], "serve") or std.mem.eql(u8, flags.positionals.items[0], "update") or std.mem.eql(u8, flags.positionals.items[0], "title") or std.mem.eql(u8, flags.positionals.items[0], "repl") or (!flags.print_flag and std.mem.eql(u8, flags.positionals.items[0], "tui")) or
-            std.mem.eql(u8, flags.positionals.items[0], "worktree") or std.mem.eql(u8, flags.positionals.items[0], "harness-tree") or std.mem.eql(u8, flags.positionals.items[0], "extensions") or std.mem.eql(u8, flags.positionals.items[0], "lsp") or std.mem.eql(u8, flags.positionals.items[0], "sandboxes") or std.mem.eql(u8, flags.positionals.items[0], "cube") or std.mem.eql(u8, flags.positionals.items[0], "models") or
-            std.mem.eql(u8, flags.positionals.items[0], "remote-control") or std.mem.eql(u8, flags.positionals.items[0], "remote") or @import("acp.zig").isAcpSubcommand(flags.positionals.items[0])); // `acp` also arms ACP's stdout discipline (json_mode) — see acp.isAcpSubcommand
+        // acp first: it also arms ACP's stdout discipline (json_mode) — see acp.isAcpSubcommand
+        (@import("acp.zig").isAcpSubcommand(flags.positionals.items[0]) or cli_commands.isSubcommand(flags.positionals.items[0], flags.print_flag));
     if (!flags.is_subcommand and flags.positionals.items.len > 0) {
+        // ADR 0364: `graff status` without -p is a mistyped command, not a
+        // paid prompt. Refused here, before credentials, network or a session
+        // file; --help/--version/--schema still win (`graff stauts --help`).
+        if (!(flags.help_flag or flags.version_flag or flags.schema_flag)) switch (cli_commands.route(flags.positionals.items, flags.print_flag)) {
+            .unknown => |u| cli_commands.refuse(u),
+            else => {},
+        };
         flags.oneshot_prompt = try std.mem.join(arena, " ", flags.positionals.items);
     }
     if (flags.print_flag and flags.oneshot_prompt == null) std.process.fatal("-p needs a prompt: harness -p \"do something\"", .{});
@@ -427,6 +434,10 @@ test "acp login is login, with or without a target; plain acp stays acp" {
         try std.testing.expectEqualStrings(case.first, list.items[0]);
         try std.testing.expectEqual(case.len, list.items.len);
     }
+}
+
+test {
+    _ = cli_commands; // its argv table tests (ADR 0364)
 }
 
 test "tui is a reserved subcommand, not a one-shot prompt" {

@@ -385,6 +385,7 @@ record only when you need the evidence or the edge cases.
 | [0359](0359-count-logical-calls-and-disable-resends-separately.md) | Model-call permits count logical calls. An opt-in flag disables in-call resends, and terminal DNS failure in same-origin server compaction ends preflight without a second retry ladder. |
 | [0360](0360-scope-bundled-input-to-a-graff-turn.md) | A separate bundled NanoCUA input grant follows the turn-owned connection. Other MCP clients retain the connection scope in ADR 0354. |
 | [0363](0363-worker-reuse-grid-is-not-runtime-promotion.md) | The worker grid ships independently of the policy-learning engine. Its results do not change runtime defaults. |
+| [0364](0364-a-bare-unknown-command-word-is-a-usage-error.md) | Without `-p`, a single command-shaped word that is not a graff command but is a reserved CLI verb (`status`, `version`, `init`, …) or a near miss of a real one exits 1 with `graff: unknown command` and the `graff -p "<word>"` escape, before any network or session file. `--version` prints one line; the history is `graff changelog`. |
 
 ## When to write one
 
