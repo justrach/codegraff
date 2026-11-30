@@ -151,14 +151,13 @@ pub fn parse(init: std.process.Init) !Flags {
                     flags.worktree_flag = cli_flags.value(sp, &it) orelse std.process.fatal("--worktree needs a name (e.g. --worktree agent1)", .{});
                 } else if (std.mem.eql(u8, name, "--experiment")) {
                     const ev = cli_flags.value(sp, &it) orelse std.process.fatal("--experiment needs N (1-16)", .{});
-                    flags.experiment_n = std.fmt.parseInt(u8, ev, 10) catch std.process.fatal("--experiment needs N 1-16, got '{s}'", .{ev});
-                    if (flags.experiment_n == 0 or flags.experiment_n > 16) std.process.fatal("--experiment N must be 1-16", .{});
+                    flags.experiment_n = cli_flags.inRange(u8, ev, 1, 16) orelse std.process.fatal("--experiment needs N in 1-16, got '{s}'", .{ev});
                 } else if (std.mem.eql(u8, name, "--add-dir")) {
                     const dir = cli_flags.value(sp, &it) orelse std.process.fatal("--add-dir needs a directory (repeatable, max 16)", .{});
                     flags.add_dirs.append(arena, try arena.dupe(u8, dir)) catch std.process.fatal("--add-dir: out of memory", .{});
                 } else if (std.mem.eql(u8, name, "--context-limit")) {
                     const pair = cli_flags.value(sp, &it) orelse std.process.fatal("--context-limit needs name=N (skill_catalog_bytes|mcp_schema_bytes|agents_md_bytes)", .{});
-                    context_limits.applyPair(pair) catch std.process.fatal("invalid --context-limit '{s}' (want name=N)", .{pair});
+                    context_limits.applyPair(pair) catch std.process.fatal("invalid --context-limit '{s}' (want skill_catalog_bytes|mcp_schema_bytes|agents_md_bytes=N, N at least 1)", .{pair});
                     flags.context_limits.append(arena, try arena.dupe(u8, pair)) catch {};
                 } else if (std.mem.eql(u8, name, "--goal")) {
                     flags.goal_flag = cli_flags.value(sp, &it) orelse std.process.fatal("--goal needs an objective", .{});
@@ -166,7 +165,7 @@ pub fn parse(init: std.process.Init) !Flags {
                     flags.eval_cmd_flag = cli_flags.value(sp, &it) orelse std.process.fatal("--eval needs a scoring command", .{});
                 } else if (std.mem.eql(u8, name, "--until")) {
                     const uv = cli_flags.value(sp, &it) orelse std.process.fatal("--until needs a score 0-100", .{});
-                    flags.eval_target_flag = std.fmt.parseInt(u8, uv, 10) catch std.process.fatal("--until must be a number 0-100", .{});
+                    flags.eval_target_flag = cli_flags.inRange(u8, uv, 0, 100) orelse std.process.fatal("--until needs a score in 0-100, got '{s}'", .{uv});
                 } else if (std.mem.eql(u8, name, "--niche")) {
                     flags.eval_niche_flag = cli_flags.value(sp, &it) orelse std.process.fatal("--niche needs a name (e.g. --niche reviewer)", .{});
                 } else if (std.mem.eql(u8, name, "--output-schema")) {
@@ -195,7 +194,7 @@ pub fn parse(init: std.process.Init) !Flags {
                     @import("compact_at.zig").g_cli = @import("compact_at.zig").parse(mv) orelse std.process.fatal("--compact-at needs a percent of the context window (10-95), got '{s}'", .{mv});
                 } else if (std.mem.eql(u8, name, "--max-run-tool-calls")) {
                     const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--max-run-tool-calls needs a non-negative integer", .{});
-                    @import("run_budget.zig").cli_max_tool_calls = std.fmt.parseInt(u64, mv, 10) catch std.process.fatal("--max-run-tool-calls needs a non-negative integer", .{});
+                    @import("run_budget.zig").cli_max_tool_calls = std.fmt.parseInt(u64, mv, 10) catch std.process.fatal("--max-run-tool-calls needs a non-negative integer, got '{s}'", .{mv});
                 } else if (std.mem.eql(u8, name, "--max-model-calls")) {
                     const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--max-model-calls needs a non-negative integer — graff --help", .{});
                     main_mod.max_model_calls = std.fmt.parseInt(u64, mv, 10) catch std.process.fatal("--max-model-calls needs a non-negative integer, got '{s}'", .{mv});
@@ -289,7 +288,7 @@ pub fn parse(init: std.process.Init) !Flags {
                     flags.host_flag = try arena.dupe(u8, hv);
                 } else if (std.mem.eql(u8, name, "--port")) {
                     const pv = cli_flags.value(sp, &it) orelse std.process.fatal("--port needs a value — graff --help", .{});
-                    flags.port_flag = std.fmt.parseInt(u16, pv, 10) catch std.process.fatal("--port needs a number 1-65535, got '{s}'", .{pv});
+                    flags.port_flag = cli_flags.inRange(u16, pv, 1, 65535) orelse std.process.fatal("--port needs a number in 1-65535, got '{s}'", .{pv});
                 } else if (std.mem.eql(u8, name, "--token")) {
                     const tv = cli_flags.value(sp, &it) orelse std.process.fatal("--token needs a value — graff --help", .{});
                     flags.token_flag = try arena.dupe(u8, tv);

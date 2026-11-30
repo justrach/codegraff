@@ -130,6 +130,12 @@ pub fn value(s: Split, it: anytype) ?[]const u8 {
     return it.next();
 }
 
+/// `text` as a decimal T within [min, max] (the documented range), else null.
+pub fn inRange(comptime T: type, text: []const u8, min: T, max: T) ?T {
+    const n = std.fmt.parseInt(T, text, 10) catch return null;
+    return if (n >= min and n <= max) n else null;
+}
+
 /// Commands whose own arguments, flags included, pass through unparsed once
 /// the command word is seen (`graff mcp add x -- cmd --flag`,
 /// `graff worktree remove <name> --discard`).
