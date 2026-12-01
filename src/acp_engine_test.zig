@@ -36,7 +36,49 @@ test "ACP steering extension advertises in both versions and idle calls require 
         out.clearRetainingCapacity();
         try handleLine(&d, a, &out.writer, "{\"id\":4,\"method\":\"_session/steering\",\"params\":{\"sessionId\":\"other\",\"prompt\":\"wrong session\"}}");
         try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "Unknown session ID") != null);
+        try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"code\":-32002,\"message\":\"Unknown session ID\",\"data\":{\"sessionId\":\"other\"}") != null);
     }
+}
+
+test "ACP v1 session/close: unknown closes succeed, the live session goes inactive (ADR 0382)" {
+    const Fixture = struct {
+        var saved: u32 = 0;
+        fn turn(_: *anyopaque, _: Allocator, _: []const u8) anyerror![]const u8 {
+            return "done";
+        }
+        fn load(_: *anyopaque, _: Allocator, _: *Io.Writer, _: @import("acp_protocol.zig").Request) anyerror!void {}
+        fn close(_: *anyopaque) void {
+            saved += 1;
+        }
+    };
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var out: Io.Writer.Allocating = .init(a);
+    var d: Dispatch = .{ .turn = Fixture.turn, .ctx = undefined, .load_session = Fixture.load, .close_session = Fixture.close, .session_id = "s" };
+    try handleLine(&d, a, &out.writer, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}");
+    try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"sessionCapabilities\":{\"fork\":{},\"list\":{},\"resume\":{},\"close\":{}}") != null);
+    out.clearRetainingCapacity();
+    try handleLine(&d, a, &out.writer, "{\"id\":2,\"method\":\"session/close\",\"params\":{\"sessionId\":\"other\"}}");
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n", out.writer.buffered());
+    try std.testing.expectEqual(@as(u32, 0), Fixture.saved);
+    try std.testing.expectEqualStrings("s", d.session_id.?);
+    out.clearRetainingCapacity();
+    try handleLine(&d, a, &out.writer, "{\"id\":3,\"method\":\"session/close\",\"params\":{\"sessionId\":\"s\"}}");
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}\n", out.writer.buffered());
+    try std.testing.expectEqual(@as(u32, 1), Fixture.saved);
+    try std.testing.expect(d.session_id == null);
+    out.clearRetainingCapacity();
+    try handleLine(&d, a, &out.writer, "{\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"hi\"}]}}");
+    try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"id\":4,\"error\":{\"code\":-32002") != null);
+    out.clearRetainingCapacity();
+    // A closed process does not mint a fresh session over the closed one's save.
+    try handleLine(&d, a, &out.writer, "{\"id\":5,\"method\":\"session/new\",\"params\":{\"cwd\":\"/tmp\"}}");
+    try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"id\":5,\"error\":{\"code\":-32000") != null);
+    out.clearRetainingCapacity();
+    try handleLine(&d, a, &out.writer, "{\"id\":6,\"method\":\"session/close\",\"params\":{\"sessionId\":\"s\"}}");
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{}}\n", out.writer.buffered());
+    try std.testing.expectEqual(@as(u32, 1), Fixture.saved);
 }
 
 fn echoTurn(_: *anyopaque, arena: Allocator, text: []const u8) anyerror![]const u8 {

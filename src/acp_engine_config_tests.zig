@@ -167,7 +167,9 @@ test "ACP effort config validates sessions and values and notifies slash changes
     }) |request| {
         w = .fixed(&buf);
         try handleLine(&d, a, &w, request);
-        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "\"code\":-32602") != null);
+        // ADR 0382: the unknown session is -32002; a bad option or value -32602.
+        const code = if (std.mem.indexOf(u8, request, "\"wrong\"") != null) "\"code\":-32002" else "\"code\":-32602";
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), code) != null);
         try std.testing.expectEqualStrings("medium", fixture.level);
     }
     w = .fixed(&buf);

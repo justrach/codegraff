@@ -9,7 +9,16 @@ const util = @import("util.zig");
 const session_peer = @import("session_peer.zig");
 const v2 = @import("acp_v2.zig");
 
-const Call = struct { id: []const u8, finished: bool = false };
+/// `viewed`: announced through the live tool view, so an edit carries its diff.
+const Call = struct { id: []const u8, name: []const u8 = "", viewed: bool = false, finished: bool = false };
+
+/// A saved call's input: an object (`tool_use.input`) or the JSON string
+/// Chat and Responses histories keep in `arguments`.
+fn callInput(arena: Allocator, raw: ?Value) ?Value {
+    const value = raw orelse return null;
+    if (value == .string) return std.json.parseFromSliceLeaky(Value, arena, value.string, .{ .allocate = .alloc_always }) catch null;
+    return value;
+}
 
 fn field(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     return util.strFieldObj(obj, key);
@@ -58,9 +67,13 @@ fn message(w: *Io.Writer, sid: []const u8, role: []const u8, raw: []const u8) !v
     });
 }
 
-fn beginCall(arena: Allocator, w: *Io.Writer, sid: []const u8, calls: *std.ArrayList(Call), id: []const u8, name: []const u8) !void {
+fn beginCall(arena: Allocator, w: *Io.Writer, sid: []const u8, calls: *std.ArrayList(Call), id: []const u8, name: []const u8, input: ?Value) !void {
     for (calls.items) |c| if (std.mem.eql(u8, c.id, id)) return;
-    try calls.append(arena, .{ .id = id });
+    // ADR 0382: a replayed call is the row the live turn drew (title, kind,
+    // locations, rawInput, edit diffs), not a bare tool name of kind `other`.
+    const viewed = if (input) |value| value == .object else false;
+    try calls.append(arena, .{ .id = id, .name = name, .viewed = viewed });
+    if (viewed) return @import("acp_tool_view.zig").writeCall(w, sid, id, name, input.?, @import("main.zig").g_cwd_display, v2.on());
     try proto.writeNotification(w, "session/update", .{
         .sessionId = sid,
         .update = .{
@@ -74,13 +87,18 @@ fn beginCall(arena: Allocator, w: *Io.Writer, sid: []const u8, calls: *std.Array
 }
 
 fn finishCall(arena: Allocator, w: *Io.Writer, sid: []const u8, calls: *std.ArrayList(Call), id: []const u8, output: Value, failed: bool) !void {
-    try beginCall(arena, w, sid, calls, id, "Tool result");
+    try beginCall(arena, w, sid, calls, id, "Tool result", null);
+    var call: Call = .{ .id = id };
     for (calls.items) |*c| if (std.mem.eql(u8, c.id, id)) {
         c.finished = true;
+        call = c.*;
         break;
     };
     const text = try visibleText(arena, output);
-    if (text.len > 0) {
+    // As live (acp_stream.zig): a successful native edit keeps its announced
+    // diff; result text in the update would replace it.
+    const kept_diff = !failed and call.viewed and (std.mem.eql(u8, call.name, "edit_file") or std.mem.eql(u8, call.name, "write_file"));
+    if (text.len > 0 and !kept_diff) {
         try @import("acp_view_meta.zig").writeDone(w, sid, id, if (failed) "failed" else "completed", text, null);
     } else {
         try proto.writeNotification(w, "session/update", .{
@@ -111,7 +129,7 @@ fn replayPart(arena: Allocator, w: *Io.Writer, sid: []const u8, calls: *std.Arra
     const typ = field(obj, "type") orelse "";
     if (std.mem.eql(u8, typ, "tool_use") or std.mem.eql(u8, typ, "function_call")) {
         const id = field(obj, "id") orelse field(obj, "call_id") orelse return;
-        try beginCall(arena, w, sid, calls, id, field(obj, "name") orelse "Tool call");
+        try beginCall(arena, w, sid, calls, id, field(obj, "name") orelse "Tool call", callInput(arena, obj.get("input") orelse obj.get("arguments")));
         return;
     }
     if (std.mem.eql(u8, typ, "tool_result") or std.mem.eql(u8, typ, "function_call_output")) {
@@ -158,7 +176,8 @@ pub fn replay(arena: Allocator, w: *Io.Writer, sid: []const u8, messages: []cons
                 const id = field(call.object, "id") orelse continue;
                 const function = call.object.get("function") orelse .null;
                 const name = if (function == .object) field(function.object, "name") orelse "Tool call" else "Tool call";
-                try beginCall(arena, w, sid, &calls, id, name);
+                const input = if (function == .object) callInput(arena, function.object.get("arguments")) else null;
+                try beginCall(arena, w, sid, &calls, id, name, input);
             }
         };
     }
@@ -200,6 +219,49 @@ test "ACP load replay keeps roles, tool results, failures, and orphan state" {
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"toolCallId\":\"bad\",\"status\":\"failed\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"toolCallId\":\"orphan\",\"status\":\"failed\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"toolCallId\":\"orphan\",\"status\":\"completed\"") == null);
+}
+
+test "ACP load replay draws saved calls like live ones: title, kind, diff kept (ADR 0382)" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const saved = try std.json.parseFromSliceLeaky(Value, arena,
+        \\[{"role":"user","content":"Fix it"},
+        \\ {"role":"assistant","content":[{"type":"tool_use","id":"e1","name":"edit_file","input":{"path":"/repo/a.zig","old_string":"a - b","new_string":"a + b"}}]},
+        \\ {"role":"user","content":[{"type":"tool_result","tool_use_id":"e1","content":"replaced 1 occurrence"}]},
+        \\ {"role":"assistant","tool_calls":[{"id":"s1","function":{"name":"shell","arguments":"{\"command\":\"zig build test\"}"}}]},
+        \\ {"role":"tool","tool_call_id":"s1","content":"all passed"},
+        \\ {"type":"function_call","call_id":"r1","name":"read_file","arguments":"{\"path\":\"/repo/b.zig\"}"},
+        \\ {"type":"function_call_output","call_id":"r1","output":"[error] not found"}]
+    , .{});
+    var out: Io.Writer.Allocating = .init(arena);
+    try replay(arena, &out.writer, "saved", saved.array.items);
+    var edit_done: ?std.json.ObjectMap = null;
+    var titles: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var kinds: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var diff_old: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, out.writer.buffered(), '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        const update = (try std.json.parseFromSliceLeaky(Value, arena, line, .{})).object.get("params").?.object.get("update").?.object;
+        const id = util.strFieldObj(update, "toolCallId") orelse continue;
+        if (std.mem.eql(u8, util.strFieldObj(update, "sessionUpdate").?, "tool_call")) {
+            try titles.put(arena, id, util.strFieldObj(update, "title").?);
+            try kinds.put(arena, id, util.strFieldObj(update, "kind").?);
+            if (std.mem.eql(u8, id, "e1")) diff_old = util.strFieldObj(update.get("content").?.array.items[0].object, "oldText");
+        } else if (std.mem.eql(u8, id, "e1")) edit_done = update;
+    }
+    try std.testing.expectEqualStrings("/repo/a.zig", titles.get("e1").?);
+    try std.testing.expectEqualStrings("edit", kinds.get("e1").?);
+    try std.testing.expectEqualStrings("a - b", diff_old.?);
+    try std.testing.expectEqualStrings("completed", util.strFieldObj(edit_done.?, "status").?);
+    try std.testing.expect(edit_done.?.get("content") == null); // the diff stays
+    try std.testing.expectEqualStrings("zig build test", titles.get("s1").?);
+    try std.testing.expectEqualStrings("execute", kinds.get("s1").?);
+    try std.testing.expectEqualStrings("/repo/b.zig", titles.get("r1").?);
+    try std.testing.expectEqualStrings("read", kinds.get("r1").?);
+    try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"toolCallId\":\"r1\",\"status\":\"failed\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"toolCallId\":\"e1\",\"name\":\"edit_file\"") != null);
 }
 
 test "ACP load replay never shows orchestrator notices as the user's, on v1 or v2 (ADR 0371)" {
