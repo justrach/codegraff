@@ -26,6 +26,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     var length: @import("agent_length.zig").State = .{};
     self.empty_completion_retries = 0;
     self.length_cutoffs = 0; // agent_length_cutoff.zig: rewinds this turn
+    self.last_request_ladder_spent = false;
     self.completed = null;
     self.yielded = null;
     self.read_miss.reset();
@@ -77,14 +78,12 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             // Match the between-turn policy: at the ordinary compactAt
             // threshold, a transient/empty summary must not immediately drop
             // real history. Destructive recovery is reserved for >=95%.
+            // #1930: a compaction that spent its retry ladder on an unchanged
+            // history ends the turn here rather than resend it (ADR 0361).
             const recovery_meter = self.effectiveContextTokens();
-            const server = @import("agent_server_compact.zig");
             defer self.closeCodexWs();
             const generation = self.history_rewrites;
-            server.autocompactForRequest(self, recovery_meter, server.enabled(self.provider)) catch |err| {
-                try @import("agent_request_scratch.zig").preserveFailedRequest(self);
-                return err;
-            };
+            try @import("compact_send_gate.zig").compact(self, recovery_meter);
             if (self.history_rewrites != generation)
                 @import("compact_backoff.zig").compacted(&self.compact_backoff, self.history_rewrites, self.inputOverCompactThreshold());
         }

@@ -92,7 +92,7 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
     // HTTP/1.1 (#54, #1785): a half-open socket or a server that accepts the
     // stream and goes silent must not hang the turn. http-zig reports no DATA
     // progress, so the upload gets only its size-scaled total.
-    switch (raceHead(self.io, &head, poll_stdin, http_send.Budget.forRequest(body.len, provider.url, provider.model).blind(), @import("agent_interrupt.zig").childHandle(self)) catch |err| {
+    switch (raceHead(self, &head, poll_stdin, http_send.Budget.forRequest(body.len, provider.url, provider.model).blind(), @import("agent_interrupt.zig").childHandle(self)) catch |err| {
         if (head.phase != .dial) self.h2_reset = head.tap.diag(if (head.phase == .send) .send else .wait);
         return err;
     }) {
@@ -228,16 +228,58 @@ const Head = struct {
 
 const HeadResult = enum { ok, fallback };
 
-fn raceHead(io: Io, head: *Head, poll_stdin: bool, budget: http_send.Budget, child: ?@import("agent_interrupt.zig").ChildHandle) !HeadResult {
-    var watch: http_send.Watch = .init(io, budget);
+const HeadDone = union(enum) { done: anyerror!void, stall: WatchdogFired };
+const Attempts = @import("agent_request_budget.zig").Attempts;
+const ChildHandle = @import("agent_interrupt.zig").ChildHandle;
+
+fn raceHead(agent: *Agent, head: *Head, poll_stdin: bool, budget: http_send.Budget, child: ?ChildHandle) !HeadResult {
+    var watch: http_send.Watch = .init(agent.io, budget);
     watch.child = child;
-    const HeadDone = union(enum) { done: anyerror!void, stall: WatchdogFired };
+    var attempts: Attempts = .{ .sent = 1 }; // the caller admitted the first send
+    var fresh_only = false;
+    while (true) {
+        switch (try raceOneHead(agent.io, head, &watch, poll_stdin, fresh_only, child)) {
+            .stall => |w| return watchdogError(w, error.HungRequest),
+            .done => |r| r catch |err| {
+                if (err == error.Canceled) return err;
+                if (err == error.Http11Required or (head.lease != null and head.lease.?.session.h1_only))
+                    http2_pool.noteH1(agent.io, head.origin.host, head.origin.port);
+                const reused = if (head.lease) |l| l.reused else false;
+                switch (try replacement(agent, &attempts, head.phase, reused, err)) {
+                    .h1 => return .fallback,
+                    .fresh_h2 => {
+                        head.deinit(false);
+                        fresh_only = true;
+                        continue;
+                    },
+                }
+            },
+        }
+        return .ok;
+    }
+}
+
+const Replacement = enum { fresh_h2, h1 };
+
+fn replacement(agent: *Agent, attempts: *Attempts, phase: Phase, reused: bool, err: anyerror) !Replacement {
+    // Switching protocols before any POST (including on a fresh dial after
+    // a reset) uses the already-reserved attempt. A peer refusing the POST
+    // is safe to replay, but the replay is still another provider request.
+    const next: Replacement = if (mayRedialFreshH2(reused, err)) .fresh_h2 else if (mayResendOnH1(phase, err)) .h1 else return err;
+    if (phase != .dial and err != error.H1NoStream) {
+        attempts.failed(err);
+        try attempts.admit(agent);
+    }
+    return next;
+}
+
+fn raceOneHead(io: Io, head: *Head, watch: *http_send.Watch, poll_stdin: bool, fresh_only: bool, child: ?ChildHandle) !HeadDone {
     var hd_buf: [2]HeadDone = undefined;
     var hsel: Io.Select(HeadDone) = .init(io, &hd_buf);
     // #56 Fix-B: no slot for the task means no watchdog either. Nothing has
     // been sent, so fail retryable instead of blocking the turn.
-    hsel.concurrent(.done, headTask, .{ head, &watch }) catch return error.HungRequest;
-    hsel.concurrent(.stall, http_send.Watch.watch, .{ &watch, poll_stdin }) catch {
+    hsel.concurrent(.done, headTask, .{ head, watch, fresh_only }) catch return error.HungRequest;
+    hsel.concurrent(.stall, http_send.Watch.watch, .{ watch, poll_stdin }) catch {
         if (child != null) {
             hsel.cancelDiscard();
             return error.HungRequest;
@@ -248,19 +290,7 @@ fn raceHead(io: Io, head: *Head, poll_stdin: bool, budget: http_send.Budget, chi
         return e;
     };
     hsel.cancelDiscard();
-    switch (first) {
-        .stall => |w| return watchdogError(w, error.HungRequest),
-        .done => |r| {
-            r catch |e| {
-                if (e == error.Canceled) return e;
-                if (e == error.Http11Required or (head.lease != null and head.lease.?.session.h1_only))
-                    http2_pool.noteH1(io, head.origin.host, head.origin.port);
-                if (mayResendOnH1(head.phase, e)) return .fallback;
-                return e;
-            };
-            return .ok;
-        },
-    }
+    return first;
 }
 
 /// Falling back to HTTP/1.1 re-sends the POST, so it is allowed only when
@@ -327,52 +357,72 @@ test "#1932: strict HTTP/2 mode permits negotiation but stops all post-send fall
     }
 }
 
-fn headTask(head: *Head, watch: *http_send.Watch) anyerror!void {
-    var fresh_only = false;
-    while (true) {
-        head.phase = .dial;
-        if (head.timing) |t| t.select(.http2);
-        head.lease = if (fresh_only)
-            try http2_pool.acquireFresh(head.gpa, head.io, head.origin.host, head.origin.port)
-        else
-            try http2_pool.acquire(head.gpa, head.io, head.origin.host, head.origin.port);
-        const lease = head.lease.?;
-        const sess = lease.session;
-        if (head.timing) |t| {
-            t.reused = lease.reused;
-            t.mark(.ready);
-        }
-        if (sess.h1_only) return error.H1NoStream;
-        if (sess.reusable()) head.tap.attach(&sess.conn, lease.reused);
-        head.phase = .send;
-        watch.enter(.upload);
-        head.lines = sess.startLines(head.req) catch |raw_err| {
-            const err = head.tap.refineError(raw_err);
-            if (mayRedialFreshH2(lease.reused, err)) {
-                head.deinit(false);
-                fresh_only = true;
-                continue;
-            }
-            return err;
-        };
-        if (head.tap.inner == null and sess.h2_live) head.tap.attach(&sess.conn, false);
-        head.phase = .wait;
-        if (head.timing) |t| t.mark(.sent);
-        watch.enter(.head);
-        const lines = &head.lines.?;
-        head.status = lines.waitStatus() catch |raw_err| {
-            const err = head.tap.refineError(raw_err);
-            if (mayRedialFreshH2(lease.reused, err)) {
-                head.deinit(false);
-                fresh_only = true;
-                continue;
-            }
-            return err;
-        };
-        if (head.timing) |t| t.mark(.headers);
-        break;
+test "#1932: every post-send H2 replacement draws a model attempt, negotiation shares it" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_model_attempts = 1 };
+    var agent: Agent = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .io = io,
+        .client = &client,
+        .provider = @import("http_client_integration_tests.zig").provider("https://example.invalid"),
+        .messages = std.json.Array.init(arena.allocator()),
+        .sub = true,
+        .label = "test",
+        .out = null,
+        .run_budget = &budget,
+    };
+    var attempts: Attempts = .{};
+    try attempts.admit(&agent); // outer request loop
+    try std.testing.expectEqual(Replacement.h1, try replacement(&agent, &attempts, .send, false, error.H1NoStream));
+    try std.testing.expectError(error.RunBudgetExhausted, replacement(&agent, &attempts, .wait, true, error.RstStream));
+    try std.testing.expectError(error.RunBudgetExhausted, replacement(&agent, &attempts, .wait, false, error.Http11Required));
+    try std.testing.expectEqual(@as(u64, 1), budget.model_attempts.load(.acquire));
+
+    budget.max_model_attempts = 2;
+    try std.testing.expectEqual(Replacement.fresh_h2, try replacement(&agent, &attempts, .send, true, error.StreamRefused));
+    // Fresh dial did not offer H2: H1 may use the second admission. If H2
+    // instead sent and was refused, an H1 follow-up needs a third admission.
+    try std.testing.expectEqual(Replacement.h1, try replacement(&agent, &attempts, .dial, false, error.H1NoStream));
+    try std.testing.expectError(error.RunBudgetExhausted, replacement(&agent, &attempts, .wait, false, error.GoAway));
+    try std.testing.expectEqual(@as(usize, 2), agent.last_api_error_detail.?.attempts);
+    try std.testing.expect(std.mem.indexOf(u8, agent.last_api_error.?, "GoAway") != null);
+    try std.testing.expectEqual(@as(u64, 2), budget.model_attempts.load(.acquire));
+    budget.max_model_attempts = 0; // unlimited still counts the fallback
+    try std.testing.expectEqual(Replacement.h1, try replacement(&agent, &attempts, .wait, false, error.GoAway));
+    try std.testing.expectEqual(@as(u64, 3), budget.model_attempts.load(.acquire));
+}
+
+fn headTask(head: *Head, watch: *http_send.Watch, fresh_only: bool) anyerror!void {
+    head.phase = .dial;
+    if (head.timing) |t| t.select(.http2);
+    head.lease = if (fresh_only)
+        try http2_pool.acquireFresh(head.gpa, head.io, head.origin.host, head.origin.port)
+    else
+        try http2_pool.acquire(head.gpa, head.io, head.origin.host, head.origin.port);
+    const lease = head.lease.?;
+    const sess = lease.session;
+    if (head.timing) |t| {
+        t.reused = lease.reused;
+        t.mark(.ready);
     }
+    if (sess.h1_only) return error.H1NoStream;
+    if (sess.reusable()) head.tap.attach(&sess.conn, lease.reused);
+    head.phase = .send;
+    watch.enter(.upload);
+    head.lines = sess.startLines(head.req) catch |err| return head.tap.refineError(err);
+    if (head.tap.inner == null and sess.h2_live) head.tap.attach(&sess.conn, false);
+    head.phase = .wait;
+    if (head.timing) |t| t.mark(.sent);
+    watch.enter(.head);
     const lines = &head.lines.?;
+    head.status = lines.waitStatus() catch |err| return head.tap.refineError(err);
+    if (head.timing) |t| t.mark(.headers);
     // Error bodies are read here, still under the head watchdog: request()
     // classifies quota/overflow from the snippet and honours Retry-After.
     const throttled = head.status == 429 or head.status >= 500;

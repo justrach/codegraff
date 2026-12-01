@@ -117,7 +117,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
         restoreStdin(o);
     };
     // HTTP/2 first, under the same raw-stdin window so Esc and steering work
-    // there too; null means "not sent, use HTTP/1.1".
+    // there too; null means H1 may use the current or newly admitted attempt.
     if (try @import("agent_stream_h2.zig").postStream(self, body, orig_tio != null)) |full| return full;
     if (self.worker_timing) |t| t.select(.http1);
     var head: http_send.H1 = .{ .timing = self.worker_timing, .capture_errors = true, .openai_404 = std.mem.startsWith(u8, provider.id, "openai"), .client = transport, .uri = try std.Uri.parse(provider.url), .body = body, .options = .{
