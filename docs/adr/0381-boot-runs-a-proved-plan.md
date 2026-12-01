@@ -37,8 +37,11 @@ network) found most of a session's in-process boot time in three places:
   credential-free ACP, `-p`) the blocking list and its goal. Boot marks take a
   `boot_plan.Phase`, so the `GRAFF_BOOT_DEBUG` labels come from the table, and
   a mark out of plan order is reported. A `session` mark now closes the tail
-  between the root agent and the loop, and the credential-free ACP path marks
-  `credentials` before it serves.
+  between the root agent and the loop (behaviour trace, first save, resume
+  restore), the line REPL and `--json` mark `history` after loading the input
+  history (the REPL edits it; `--json` rewrites it at exit, so it cannot be
+  skipped there), and the credential-free ACP path marks `credentials` before
+  it serves.
 - **Lean proves the plan.** `lean-proofs/Graff/BootPlan.lean` holds the same
   table and proves, for every entry point: every read comes after every
   writer of that state, and after any concurrent writer that started earlier
@@ -89,6 +92,7 @@ Hermetic, loopback model, medians, the same machine, alternating builds
 | ACP `session/new` answered | −35% |
 | ACP `session/new`, no `--model`, no saved model | −57% |
 | ACP `initialize` answered, no credential | −58% |
+| `--resume` of a saved session, REPL loop reached, nothing stored | −61% |
 
 Net of process spawn (a compiled C hello, the benchmark's floor), the REPL
 and `session/new` points take about half the time they did. The no-model and
@@ -97,8 +101,17 @@ stubs `security`; a real Keychain query for a missing item measured about
 16 ms alone and about 73 ms for 27 at once on the same machine, so on a real
 Keychain those two points gain more than the table shows.
 
-In-process (probe build, warm HOME, before the change): the account lookup was about a third and the catalog rewrite about a fifth
-of the time from `main` to the loop; both are gone from that path.
+Restoring a session always looks for every stored key
+(`session_branch.restore` → `Agent.ensureStoredKeys`), so a resume with
+nothing stored now spawns one `security` instead of 26. With a key stored it
+spawns 27 (one more than before), as any launch that looks for every key does.
+
+In-process (probe build, warm HOME, before the change): the account lookup was
+about a third and the catalog rewrite about a fifth of the time from `main` to
+the loop; both are gone from that path. After the last mark, on a PTY with a
+fresh HOME, the tail is small: behaviour trace, first save, restore and resumed
+compaction together, then the history load, loop setup and the first prompt
+draw, each well under a millisecond.
 
 ## Not adopted
 
@@ -113,6 +126,16 @@ of the time from `main` to the loop; both are gone from that path.
   the trace.
 - A key index file to skip the service-wide Keychain query. It can go stale
   when a key is stored outside graff, and a stale "nothing stored" drops a key.
+- Loading only the restored model's provider on resume, deferring the other
+  stored keys to the surfaces that need them (as a fresh launch with a saved
+  model already does). `loadSession` already fills a missing key for the
+  session's own provider; the eager call in `restore` predates that. It would
+  let a resume with stored keys skip about two dozen Keychain queries, but it
+  also changes which keys sub-first worker routing and parked plan handovers
+  see right after a resume, and ACP `session/load` pays the scan for its model
+  list anyway. Proposed, not done here.
+- Moving the first session save off the critical path. It is cheap when
+  measured, and its ordering is ADR 0279's durability contract.
 - Reusing the merged MCP config for the live-join watcher's baseline instead
   of loading it a second time. Small, and the watcher's snapshot semantics are
   ADR 0197's.
