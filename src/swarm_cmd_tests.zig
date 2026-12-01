@@ -205,7 +205,8 @@ test "/swarm is one catalog entry, in /help, advertised over ACP with its usage 
     var advertised: usize = 0;
     for (@import("acp_protocol.zig").slashCommands()) |cmd| if (std.mem.eql(u8, cmd.name, "swarm")) {
         advertised += 1;
-        try testing.expectEqualStrings(item.usage, cmd.input.hint);
+        // ACP's hint follows the typed command, so it carries only the arguments (ADR 0382).
+        try testing.expectEqualStrings("[-n N] <goal>", cmd.input.hint);
     };
     try testing.expectEqual(@as(usize, 1), advertised);
 }

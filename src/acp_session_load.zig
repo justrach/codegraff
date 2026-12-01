@@ -17,6 +17,8 @@ const acp_workspace = @import("acp_workspace.zig");
 const workspace_switch = @import("workspace_switch.zig");
 
 const invalid_params: i32 = -32602;
+/// Why a load names no save here; ACP answers it with -32002 (ADR 0382).
+pub const unknown_text = "Unknown session ID in the selected workspace";
 
 pub fn configure(d: *engine.Dispatch, live: *LiveTurn) void {
     d.load_session = load;
@@ -32,7 +34,15 @@ pub fn configure(d: *engine.Dispatch, live: *LiveTurn) void {
     d.set_service_tier = @import("acp_service_tier.zig").set;
     d.durable_session_id = if (session.validSessionName(live.root.session_name)) live.root.session_name else null;
     d.durable_name = durableName;
+    d.close_session = closeSave;
     live.dispatch = d;
+}
+
+/// v1 `session/close`: the closed session's last state is on disk before it
+/// stops being active, so `session/load` or `session/resume` can reopen it.
+fn closeSave(ctx: *anyopaque) void {
+    const live: *LiveTurn = @ptrCast(@alignCast(ctx));
+    session.saveSession(live.root, live.root.arena, live.root.session_name) catch {};
 }
 
 /// The save turns are written to (`acp_live_turn` saves under `session_name`).
@@ -85,7 +95,11 @@ pub fn load(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Request
     acp_workspace.adopt(env, arena, params) catch |err| return reject(w, req, acp_workspace.errorText(err));
     const provider = switch (savedHere(live, env, arena, sid)) {
         .provider => |id| id,
-        .rejected => |message| return reject(w, req, message),
+        .rejected => |message| {
+            // ACP: a load naming no save is "Resource not found" with the ID (ADR 0382).
+            if (std.mem.eql(u8, message, unknown_text)) return proto.writeUnknownSession(w, req.id, sid);
+            return reject(w, req, message);
+        },
     };
     if (v2.on()) if (d.mcp_servers) |attach| attach(d.ctx, arena, req.params) catch {};
     // Flush the outgoing conversation before replacing provider-native state.
@@ -124,7 +138,9 @@ pub fn load(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Request
         try @import("acp_v2_setup.zig").writeResumeResult(w, req, options, commands, meta);
         return w.flush();
     }
-    try replayHistory(arena, live.root, w, live.session_id);
+    // v1 `session/resume` restores the same state without replaying it (ADR 0382).
+    if (!std.mem.eql(u8, req.method, "session/resume")) try replayHistory(arena, live.root, w, live.session_id);
+    d.closed = false;
     const options = engine.configOptions(d, arena) catch |err| return proto.writeError(w, req.id, engine.err_internal, @errorName(err));
     try proto.writeResult(w, req.id, .{ .configOptions = options, ._meta = acp_workspace.meta(env, arena) });
     try proto.writeAvailableCommands(w, live.session_id, try @import("acp_t3.zig").commands(arena, proto.slashCommands()));
@@ -145,12 +161,12 @@ pub fn savedHere(live: *LiveTurn, env: acp_workspace.Env, arena: Allocator, sid:
     // The one exception is this checkout's own `.graff/worktrees/*` (ADR 0202).
     const path = session.sessionPath(scratch, sid) catch return .{ .rejected = "Invalid session ID" };
     const stat = Io.Dir.cwd().statFile(live.root.io, path, .{}) catch blk: {
-        if (!acp_workspace.enterSavedTree(env, arena, sid)) return .{ .rejected = "Unknown session ID in the selected workspace" };
+        if (!acp_workspace.enterSavedTree(env, arena, sid)) return .{ .rejected = unknown_text };
         break :blk Io.Dir.cwd().statFile(live.root.io, path, .{}) catch
-            return .{ .rejected = "Unknown session ID in the selected workspace" };
+            return .{ .rejected = unknown_text };
     };
     const canonical_active = workspace_switch.currentAbs(live.root.io, scratch);
-    if (stat.kind != .file) return .{ .rejected = "Unknown session ID in the selected workspace" };
+    if (stat.kind != .file) return .{ .rejected = unknown_text };
     @import("session_store.zig").recover(live.root.io, live.root.gpa, .cwd(), path) catch |err|
         return .{ .rejected = loadErrorText(arena, err, "") };
     const bytes = Io.Dir.cwd().readFileAlloc(live.root.io, path, scratch, .limited(session_index.max_session_bytes)) catch |err|
@@ -175,7 +191,7 @@ pub fn savedHere(live: *LiveTurn, env: acp_workspace.Env, arena: Allocator, sid:
 /// rarely an unreadable file. Name the real cause — a missing credential most
 /// of all, which the host would otherwise present as lost context.
 fn loadErrorText(arena: Allocator, err: anyerror, provider_id: []const u8) []const u8 {
-    if (err == error.FileNotFound) return "Unknown session ID in the selected workspace";
+    if (err == error.FileNotFound) return unknown_text;
     if (err == error.SessionTooLarge) return "Saved session is larger than the session read limit and could not be loaded";
     if (err == error.SessionFormatTooNew) return session_version.too_new_text;
     if (err == error.MissingKey and provider_id.len > 0)

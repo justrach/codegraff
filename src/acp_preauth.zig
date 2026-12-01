@@ -107,7 +107,7 @@ test "pre-auth answers multiple initialize requests from the shared engine" {
     try std.testing.expectEqual(@as(usize, 2), count);
 }
 
-test "pre-auth ignores invalid input and continues serving requests" {
+test "pre-auth answers invalid input with JSON-RPC errors and continues serving requests" {
     const saved_version = engine.implementation_version;
     defer engine.implementation_version = saved_version;
     engine.implementation_version = "preauth-test";
@@ -121,8 +121,11 @@ test "pre-auth ignores invalid input and continues serving requests" {
         \\{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":1}}
         \\
     , &buf);
-    try std.testing.expect(std.mem.startsWith(u8, output, "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output, "\n"));
+    // ADR 0382: bad JSON is -32700 and a batch -32600; the notification stays unanswered.
+    try std.testing.expect(std.mem.startsWith(u8, output, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}\n" ++
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid request\"}}\n" ++
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":"));
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, output, "\n"));
 }
 
 test "pre-auth accepts 65535 bytes and discards 65536 and 70000 byte records" {

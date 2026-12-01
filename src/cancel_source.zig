@@ -105,6 +105,22 @@ pub fn marker(s: Source) []const u8 {
     return if (byUser(s)) "[response interrupted by user]" else "[response ended early: cancelled by the harness, not the user]";
 }
 
+/// The saved assistant turn for an interrupted reply: the text it had
+/// streamed, then the marker. The REPL and ACP save the same row (ADR 0382).
+pub fn interruptedText(alloc: std.mem.Allocator, partial_raw: []const u8, s: Source) ![]const u8 {
+    const partial = std.mem.trim(u8, partial_raw, " \t\r\n");
+    if (partial.len == 0) return marker(s);
+    return std.fmt.allocPrint(alloc, "{s}\n\n{s}", .{ partial, marker(s) });
+}
+
+test "interruptedText keeps the streamed reply ahead of the marker" {
+    const kept = try interruptedText(std.testing.allocator, "  Half of the answer\n", .acp_cancel);
+    defer std.testing.allocator.free(kept);
+    try std.testing.expect(std.mem.startsWith(u8, kept, "Half of the answer\n\n["));
+    try std.testing.expect(std.mem.endsWith(u8, kept, marker(.acp_cancel)));
+    try std.testing.expectEqualStrings(marker(.none), try interruptedText(std.testing.allocator, " \n", .none));
+}
+
 /// The yellow chrome line the line REPL prints.
 pub fn chrome(s: Source) []const u8 {
     return switch (s) {
