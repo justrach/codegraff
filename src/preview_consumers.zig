@@ -53,7 +53,85 @@ pub const Snapshot = struct {
         }
         return false;
     }
+
+    /// Whether some explicit 0 also has a usable zero time, so probing the
+    /// job's listeners can tell anything (ADR 0379).
+    pub fn hasZeroRecord(s: Snapshot, started_ms: i64, now_ms: i64) bool {
+        const meta = s.record() orelse return false;
+        var i = meta.zeros.iterator();
+        while (i.next()) |entry| {
+            const port = std.fmt.parseInt(u16, entry.key_ptr.*, 10) catch continue;
+            if (port != 0 and s.kindOf(port) == .none and zeroAt(entry.value_ptr.*, started_ms, now_ms) != null) return true;
+        }
+        return false;
+    }
+
+    /// When every listener port last reached an explicit 0, from the
+    /// writer's own `harness.zeros` record (ADR 0379): the latest of those
+    /// times, or null (keep the job) when any port lacks a 0 or a usable
+    /// time, or a recorded writer still shows, holds or overflowed it.
+    pub fn zeroSince(s: Snapshot, listeners: []const u8, started_ms: i64, now_ms: i64) ?i64 {
+        if (!s.allListenersEmpty(listeners)) return null;
+        const meta = s.record() orelse return null;
+        var latest: i64 = 0;
+        var it = std.mem.splitSequence(u8, listeners, ", ");
+        while (it.next()) |addr| {
+            const colon = std.mem.lastIndexOfScalar(u8, addr, ':') orelse return null;
+            const port = std.fmt.parseInt(u16, addr[colon + 1 ..], 10) catch return null;
+            var buf: [8]u8 = undefined;
+            const key = std.fmt.bufPrint(&buf, "{d}", .{port}) catch return null;
+            const since = zeroAt(meta.zeros.get(key) orelse return null, started_ms, now_ms) orelse return null;
+            for (meta.writers) |w| if (!leaves(w, key, port)) return null;
+            latest = @max(latest, since);
+        }
+        return latest;
+    }
+
+    const Meta = struct { zeros: std.json.ObjectMap, writers: []const std.json.Value };
+
+    /// The app writer's records (`meta_key`, version 1). Anything else, a
+    /// legacy flat file included, has no zero times.
+    fn record(s: Snapshot) ?Meta {
+        const m = s.counts.get(meta_key) orelse return null;
+        if (m != .object) return null;
+        const v = m.object.get("v") orelse return null;
+        if (v != .integer or v.integer != 1) return null;
+        const zeros = m.object.get("zeros") orelse return null;
+        const writers = m.object.get("writers") orelse return null;
+        if (zeros != .object or writers != .array) return null;
+        return .{ .zeros = zeros.object, .writers = writers.array.items };
+    }
 };
+
+pub const meta_key = "harness";
+/// The writer drops a zero after a day so it never applies to a later
+/// server on the same port (contract `zero_ttl_ms`); neither do we.
+pub const zero_ttl_ms: i64 = 24 * std.time.ms_per_hour;
+
+/// A zero time is usable when it is an integer within this job's life and
+/// the writer's ttl. Anything else (string, float, future, older than the
+/// job, expired) is unknown.
+fn zeroAt(value: std.json.Value, started_ms: i64, now_ms: i64) ?i64 {
+    const since = switch (value) {
+        .integer => |i| i,
+        else => return null,
+    };
+    if (since <= 0 or since < started_ms or since > now_ms or now_ms - since > zero_ttl_ms) return null;
+    return since;
+}
+
+/// A recorded writer leaves `port` alone unless it shows it, holds it, or
+/// overflowed (stopped storing counts). Malformed records count as using it.
+fn leaves(w: std.json.Value, key: []const u8, port: u16) bool {
+    if (w != .object) return false;
+    if (w.object.get("overflow")) |o| if (o != .bool or o.bool) return false;
+    const ports = w.object.get("ports") orelse return false;
+    const held = w.object.get("held") orelse return false;
+    if (ports != .object or held != .array) return false;
+    if (ports.object.get(key) != null) return false;
+    for (held.array.items) |h| if (h != .integer or h.integer == port) return false;
+    return true;
+}
 
 pub fn read(io: Io, arena: Allocator, home: []const u8) ?Snapshot {
     if (home.len == 0) return null;
@@ -95,6 +173,31 @@ pub const Grace = struct {
         g.last_empty_ms = timestamp;
         g.listeners = current.listeners;
         return grace_period != 0 and @as(u64, @intCast(timestamp - g.first_empty_ms)) >= grace_period;
+    }
+};
+
+pub const Zero = struct { since: i64, listeners: u64 };
+
+/// Grace for a writer that records when a port reached 0 and then leaves
+/// the file alone until a tab changes (ADR 0379). It runs from that recorded
+/// time on the engine's wall clock; a listener change restarts it, and any
+/// poll without evidence clears it.
+pub const Settled = struct {
+    listeners: u64 = 0,
+    changed_ms: i64 = 0,
+    seen: bool = false,
+
+    pub fn observe(z: *Settled, zero: ?Zero, now_ms: i64, grace_period: u64) bool {
+        const current = zero orelse {
+            z.* = .{};
+            return false;
+        };
+        if (z.seen and z.listeners != current.listeners) z.changed_ms = now_ms;
+        z.seen = true;
+        z.listeners = current.listeners;
+        const anchor = @max(current.since, z.changed_ms);
+        if (grace_period == 0 or current.since <= 0 or anchor > now_ms) return false;
+        return @as(u64, @intCast(now_ms - anchor)) >= grace_period;
     }
 };
 

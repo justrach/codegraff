@@ -80,7 +80,9 @@ The publisher writes the existing per-port count object to
 once every ten seconds. A fresh snapshot must postdate the job start.
 Changing listeners or losing visibility resets the grace period. Output
 does not extend the grace. `GRAFF_PREVIEW_GRACE_SECS` defaults to 30 and
-accepts zero to disable this path.
+accepts zero to disable this path. A publisher that writes only on change
+and records when each port reached zero is clocked on that record instead
+(ADR 0379).
 
 Before sending TERM the supervisor rechecks the publication and verifies
 the process group's recorded start identity. Pinning exempts a job.
