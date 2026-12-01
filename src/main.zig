@@ -277,7 +277,7 @@ pub fn main(init: std.process.Init) !void {
     var flags = try args.parse(init);
     learning_privacy.init(flags.learning_privacy_flag, init.environ_map.get("GRAFF_LEARNING_PRIVACY"));
     var invocation_budget: run_budget_mod.RunBudget = .{ .max_model_calls = max_model_calls, .max_model_attempts = run_budget_mod.cli_max_model_attempts, .max_tool_calls = run_budget_mod.cli_max_tool_calls };
-    boot.mark(init.io, "args");
+    boot.mark(init.io, .args);
     // GRAFF_CODEX_URL: set before subcommands and resolveKeys; env slices are process-lifetime.
     if (init.environ_map.get("GRAFF_CODEX_URL")) |cu| {
         if (cu.len > 0) provider_mod.g_codex_url_override = cu;
@@ -287,7 +287,7 @@ pub fn main(init: std.process.Init) !void {
     if (try startup.runSubcommand(io, gpa, arena, init, flags)) return;
     // Credentials/model (env > on-disk logins > `harness key set` store; then --model or the last-saved model): startup.zig resolveKeys().
     const resolved_keys = (try startup.resolveKeysOrRunAcpPreAuth(io, gpa, arena, init, flags)) orelse return;
-    boot.mark(io, "credentials/model");
+    boot.mark(io, .credentials);
     var keys = resolved_keys.keys;
     const default_provider = resolved_keys.default_provider;
     const subagent_provider = startup.resolveSubagentProvider(keys, default_provider, flags.subagent_provider_flag orelse init.environ_map.get("GRAFF_SUBAGENT_PROVIDER"), flags.subagent_model_flag orelse init.environ_map.get("GRAFF_SUBAGENT_MODEL"), flags.allow_cross_provider_subagents_flag, flags.no_subagent_tier_flag);
@@ -298,7 +298,7 @@ pub fn main(init: std.process.Init) !void {
     client_runtime.init(gpa, io);
     defer client_runtime.deinit(startup_timing.shutdown_trace.at(io, "ca-warm-await"));
     const client = &client_runtime.client;
-    boot.mark(io, "CA warm scheduled");
+    boot.mark(io, .client);
     var stdout_buf: [4096]u8 = undefined;
     var stdout_writer = Io.File.stdout().writer(io, &stdout_buf);
     const out = &stdout_writer.interface;
@@ -320,7 +320,7 @@ pub fn main(init: std.process.Init) !void {
     @import("boot_prewarm.zig").startCompanion(io, gpa, init.environ_map, flags); // -p: overlap the companion handshake with the rest of boot (ADR 0337)
     defer @import("boot_prewarm.zig").discard(io); // no-op once adopted; any return before the registry's teardown stops it
     session_start.loadScoreSigningKey(io, arena, init.environ_map);
-    boot.mark(io, "banner");
+    boot.mark(io, .workspace);
     // Session trace (best-effort: a failed open just disables tracing).
     var trace_buf: [8 * 1024]u8 = undefined;
     var trace_open = session_start.openTraceFile(io, run_trace_path, &trace_buf);
@@ -368,7 +368,7 @@ pub fn main(init: std.process.Init) !void {
     // still works.
     const mcp_home = homeEnv(init.environ_map) orelse "";
     var registry_storage = try session_start.initRegistryConsent(io, gpa, arena, out, in, flags, mcp_config_path, mcp_home, use_color, json_mode, init.environ_map);
-    boot.mark(io, "MCP registry");
+    boot.mark(io, .registry);
     defer registry_storage.deinitAtExit(); // #325: an abandoned teardown thread still holds `io`
     const registry: ?*mcp.Registry = &registry_storage;
     // Per-skill/companion opt-outs, animation/theme settings, and the --selftest-spinner headless render live in session_start.zig. The theme/
@@ -383,15 +383,15 @@ pub fn main(init: std.process.Init) !void {
         out.flush() catch {};
     };
     if (theme_setup.should_exit) return;
-    boot.mark(io, "settings/theme");
+    boot.mark(io, .settings);
     try session_start.connectCompanion(io, arena, &registry_storage, flags, out, json_mode, init.environ_map);
     const mcp_tools: []const mcp.Tool = registry_storage.tools;
     // If the metered companion connected, probe its license once so the note below can lean into paid tools (vs the conservative free-codedb note).
     if (!session_start.leanMode(flags.effectiveLean(), init.environ_map) and mcpServerConnected(mcp_tools, "codedbpro")) g_codedbpro_licensed = probeLicensed(gpa, io, arena);
-    boot.mark(io, "companion");
+    boot.mark(io, .companion);
     var approvals: Approvals = undefined;
     try session_run.initApprovalsHooksFleet(io, gpa, arena, init.environ_map, &approvals, flags, out, json_mode);
-    boot.mark(io, "approvals/hooks/fleet");
+    boot.mark(io, .approvals);
     defer {
         for (approvals.prefixes.items) |p| gpa.free(p);
         approvals.prefixes.deinit(gpa);
@@ -400,7 +400,7 @@ pub fn main(init: std.process.Init) !void {
     }
     @import("ask_user.zig").g_no_human = @import("ask_user.zig").detectNoHuman(io, flags.oneshot_prompt != null, json_mode, @import("mcp_boot.zig").isAcp(flags.positionals.items)); // before the prompt composes (ADR 0232)
     const sys_normal = try startup.buildSystemPrompt(io, arena, out, flags.system_prompt_flag, flags.append_system_flag, json_mode or flags.oneshot_prompt != null or init.environ_map.get("GRAFF_REPL_DEBUG") == null, prompts.unattendedNoteWanted(.{ .oneshot = flags.oneshot_prompt != null, .stdin_tty = Io.File.stdin().isTty(io) catch true, .yolo = flags.effectiveYolo(), .acp = @import("mcp_boot.zig").isAcp(flags.positionals.items) }), mcp_tools, g_codedbpro_licensed, init.environ_map.get("GRAFF_LEARNED_PROMPT"), init.environ_map);
-    boot.mark(io, "system prompt");
+    boot.mark(io, .prompt);
     session_run.learningNotice(io, arena, init.environ_map, out, json_mode or flags.oneshot_prompt != null);
     var snaps: Snapshots = .{ .gpa = gpa, .io = io };
     defer snaps.deinit();
@@ -423,7 +423,7 @@ pub fn main(init: std.process.Init) !void {
     root.scratch_arena = &scratch_state; // #124: route the root's transient parse garbage here; reset per request()
     root.fallback_active = stale_saved_model != null;
     root.fallback_blocked = root.fallback_active and preferred_provider != null and !std.mem.eql(u8, preferred_provider.?, root.provider.id) and !fallback_config.contains(root.fallback_allow, root.provider.id);
-    boot.mark(io, "root agent");
+    boot.mark(io, .root);
 
     // Behavioral tracing starts only after the root Agent exists, so utility
     // and self-test paths do not create zero-turn behavioral runs. The local
@@ -485,7 +485,7 @@ pub fn main(init: std.process.Init) !void {
     // Input-line history (persisted to ~/.simple-harness-history) + editor buffer.
     var history: std.ArrayList([]const u8) = .empty;
     var linebuf: std.ArrayList(u8) = .empty;
-    if (homeEnv(init.environ_map)) |home| loadHistory(io, gpa, home, &history);
+    session_run.loadInputHistory(io, gpa, init.environ_map, &history); // ADR 0381: marks `history`
     defer {
         if (homeEnv(init.environ_map)) |home| saveHistory(io, arena, home, history.items);
         for (history.items) |h| gpa.free(h);

@@ -10,7 +10,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 pub const server_name = "nanocua";
-const executable = "nanocua.app/Contents/MacOS/nanocua";
+pub const executable = "nanocua.app/Contents/MacOS/nanocua";
 
 /// Whether `home` is `real` or a folder inside it, as an account's HOME under
 /// Harness is. A $HOME anywhere else is a sandbox, and stays one.
@@ -37,10 +37,14 @@ pub fn installRoot(arena: Allocator, home: []const u8) ?[]const u8 {
     return std.fmt.allocPrint(arena, "{s}/Applications", .{home}) catch null;
 }
 
-fn inRoot(io: Io, arena: Allocator, root: []const u8) ?[]const u8 {
+pub fn inRoot(io: Io, arena: Allocator, root: []const u8) ?[]const u8 {
     const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ root, executable }) catch return null;
     _ = Io.Dir.cwd().statFile(io, path, .{}) catch return null;
     return path;
+}
+
+test {
+    _ = @import("nanocua_ancestors.zig");
 }
 
 /// The shipped app's program. Unit tests and a sandbox's HOME look only under
@@ -48,13 +52,19 @@ fn inRoot(io: Io, arena: Allocator, root: []const u8) ?[]const u8 {
 pub fn find(io: Io, arena: Allocator, home: []const u8) ?[]const u8 {
     if (installRoot(arena, home)) |root| if (inRoot(io, arena, root)) |p| return p;
     if (builtin.is_test) return null;
+    // An unpacked release tarball has it beside graff.
+    const exe_dir = if (std.process.executablePathAlloc(io, arena)) |exe| std.fs.path.dirname(exe) else |_| null;
+    // ADR 0381: the account lookup in `userHome` is a directory-service round
+    // trip on macOS, more than any other single step of a session's boot when
+    // the app is not under HOME. Every place it can lead to is known without
+    // it, so ask it only when one of them holds the app.
+    if (!@import("nanocua_ancestors.zig").holds(io, arena, home) and inRoot(io, arena, "/Applications") == null and
+        (if (exe_dir) |dir| inRoot(io, arena, dir) == null else true)) return null;
     const user = userHome(home);
     if (!within(home, user)) return null;
     if (installRoot(arena, user)) |root| if (inRoot(io, arena, root)) |p| return p;
     if (inRoot(io, arena, "/Applications")) |p| return p;
-    // An unpacked release tarball, which has it beside graff.
-    const exe = std.process.executablePathAlloc(io, arena) catch return null;
-    return inRoot(io, arena, std.fs.path.dirname(exe) orelse return null);
+    return inRoot(io, arena, exe_dir orelse return null);
 }
 
 fn entry(arena: Allocator, command: []const u8) !std.json.Value {
