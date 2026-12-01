@@ -40,7 +40,7 @@ pub var max_tool_calls: ?u64 = null; // --max-tool-calls: hard per-turn root too
 pub var max_model_calls: u64 = run_budget_mod.default_max_model_calls; // invocation-wide, shared by root/children/title/judges; 0 = unlimited (default)
 pub var dedupe_tool_calls = false; // --dedupe-tool-calls: reject duplicate root calls in a turn
 pub var plan_mode = false; // /plan: read-only — mutating tools are denied, the model proposes
-pub var unattended = false; // -p one-shot: no human to prompt; unapproved tool calls are denied
+pub var unattended = false; // -p one-shot and `graff acp`: no terminal (no line prompt, paint or yield); approvals go to root.permission when bound (ADR 0375)
 const pricing = @import("pricing.zig"); // model pricing/catalog + session cost tally
 const models_cache = @import("models_cache.zig"); // graff models [refresh]: models.dev metadata cache + runtime overlay
 const command_catalog = @import("command_catalog.zig");
@@ -399,7 +399,7 @@ pub fn main(init: std.process.Init) !void {
         approvals.plan_read_roots.deinit(gpa);
     }
     @import("ask_user.zig").g_no_human = @import("ask_user.zig").detectNoHuman(io, flags.oneshot_prompt != null, json_mode, @import("mcp_boot.zig").isAcp(flags.positionals.items)); // before the prompt composes (ADR 0232)
-    const sys_normal = try startup.buildSystemPrompt(io, arena, out, flags.system_prompt_flag, flags.append_system_flag, json_mode or flags.oneshot_prompt != null or init.environ_map.get("GRAFF_REPL_DEBUG") == null, (flags.oneshot_prompt != null or !(Io.File.stdin().isTty(io) catch true)) and !flags.effectiveYolo(), mcp_tools, g_codedbpro_licensed, init.environ_map.get("GRAFF_LEARNED_PROMPT"), init.environ_map);
+    const sys_normal = try startup.buildSystemPrompt(io, arena, out, flags.system_prompt_flag, flags.append_system_flag, json_mode or flags.oneshot_prompt != null or init.environ_map.get("GRAFF_REPL_DEBUG") == null, prompts.unattendedNoteWanted(.{ .oneshot = flags.oneshot_prompt != null, .stdin_tty = Io.File.stdin().isTty(io) catch true, .yolo = flags.effectiveYolo(), .acp = @import("mcp_boot.zig").isAcp(flags.positionals.items) }), mcp_tools, g_codedbpro_licensed, init.environ_map.get("GRAFF_LEARNED_PROMPT"), init.environ_map);
     boot.mark(io, "system prompt");
     session_run.learningNotice(io, arena, init.environ_map, out, json_mode or flags.oneshot_prompt != null);
     var snaps: Snapshots = .{ .gpa = gpa, .io = io };
