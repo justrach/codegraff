@@ -33,7 +33,9 @@ fn assign() u32 {
 pub inline fn pointer() usize {
     if (builtin.single_threaded) return 1;
     switch (builtin.os.tag) {
-        .linux => return std.os.linux.tls.getThreadPointer(),
+        // With libc linked, libc owns thread-local storage and std's own
+        // accessor is unavailable; the marker's address serves instead.
+        .linux => if (!builtin.link_libc) return std.os.linux.tls.getThreadPointer(),
         .macos, .ios, .tvos, .watchos, .visionos => if (builtin.cpu.arch == .aarch64) {
             // The low bits may hold the CPU number.
             return asm ("mrs %[ret], tpidrro_el0"
