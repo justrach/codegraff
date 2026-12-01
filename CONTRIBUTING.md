@@ -25,6 +25,14 @@ once per GitHub account (for the current revision of `CLA.md`) on the
 `cla-signatures` branch, and marks the `CLA` check as passing for your current
 and future pull requests.
 
+Post the sentence as plain text from the pull request author's account: a
+quoted (`>`) or code-formatted copy, a cut-off or reworded sentence, or a short
+"I agree" does not sign, and the bot replies once with what to fix. Letter case,
+spacing, and the final full stop don't matter. The check re-runs when you
+comment, so there is no need to push again. If other accounts authored commits
+in your pull request, the bot lists the ones that haven't signed so a
+maintainer can confirm them before merging.
+
 If you are contributing on behalf of an employer or organization, ensure you
 have authority to bind it or email
 [rach@standardharness.com](mailto:rach@standardharness.com).

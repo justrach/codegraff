@@ -6,17 +6,24 @@ name: CLA
 #
 # Security: `pull_request_target` and `issue_comment` run with write access, so
 # this workflow only ever checks out and executes the default branch's CLA.md
-# and scripts/check-cla.py, never code from the pull request.
+# and CLA scripts, never code from the pull request. No pull-request-controlled
+# value (title, body, branch, login, comment) is expanded into a `run:` script;
+# the scripts read the event payload file instead.
 on:
   pull_request_target:
     types: [opened, reopened, synchronize]
   issue_comment:
     types: [created, edited]
 
+# contents: write   - the signature ledger on the `cla-signatures` branch
+# pull-requests: write - the instructions comment on the pull request (the
+#                     issue-comments endpoint checks this permission when the
+#                     issue is a pull request; `issues: write` alone gets 403)
+# statuses: write   - the `CLA` commit status
 permissions:
   contents: write
   issues: write
-  pull-requests: read
+  pull-requests: write
   statuses: write
 
 concurrency:
@@ -34,6 +41,7 @@ jobs:
           sparse-checkout: |
             CLA.md
             scripts/check-cla.py
+            scripts/cla_rules.py
             scripts/check_cla_test.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
