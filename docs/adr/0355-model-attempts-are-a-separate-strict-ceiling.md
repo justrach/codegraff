@@ -33,8 +33,15 @@ use up one of their calls.
   `RunBudgetExhausted`, the existing budget-exhausted outcome (one-shot exit
   3, ACP `max_turn_requests`, child `model-call-budget`). The error text names
   the flag and carries the last provider error, which is the give-up copy an
-  exhausted retry ladder would have printed. A retry that cannot be sent is
-  refused before its backoff and its "retrying" notice.
+  exhausted retry ladder would have printed. A transport retry, stream
+  reconnect or 404 retry that cannot be sent is refused before its backoff
+  and its "retrying" notice; the remaining in-body retries are refused at the
+  gate after their backoff, still before anything is sent.
+- The opt-in WebSocket prewarm (`generate:false`) is a provider request too.
+  Under a finite attempt ceiling it is skipped, so it never spends an attempt
+  the turn needs; unlimited counts it.
+- The attempt is drawn after the hard-policy check, so a request the policy
+  refuses draws nothing.
 
 ## Consequences
 

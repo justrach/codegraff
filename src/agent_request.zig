@@ -208,14 +208,14 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                 ordinary_attempts += 1;
                 var conv_buf: [96]u8 = undefined;
                 const conv = http_headers.requestCacheKey(self.io, self.label, self, self.provider, &conv_buf);
-                try attempts.admit(self); // #1932: the one gate every send passes, whatever retry led here
-                usage_attempts.begin();
-                self.h2_reset.clear();
-                main_mod.g_retry_after_ms = 0; // #1795: clear per attempt so a prior Retry-After cannot leak
                 if (@import("hard_policy_context.zig").checkAgent(self, self.arena, "provider.use", self.provider.id)) |denied| {
                     self.last_api_error = denied;
                     return error.HardPolicyDenied;
                 }
+                try attempts.admit(self); // #1932: the one gate every send passes, whatever retry led here
+                usage_attempts.begin();
+                self.h2_reset.clear();
+                main_mod.g_retry_after_ms = 0; // #1795: clear per attempt so a prior Retry-After cannot leak
                 const attempt_body = if (live)
                     self.postLive(body)
                 else
@@ -260,6 +260,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                         const what: []const u8 = if (stalled) "stream stalled" else "stream dropped";
                         const retries = if (stalled) &stall_retries else &drop_retries;
                         if (allow_resend and retries.* < reconnect.maxRetries(stalled)) {
+                            try attempts.beforeRetry(self); // #1932: no send left, so no reconnect backoff either
                             retries.* += 1;
                             // #56: give a fresh WS one reconnect; if it stalls again,
                             // fall back to the reliable SSE transport for the rest of
@@ -302,6 +303,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     // message drives cross-provider failover, not a generic flake give-up.
                     if (err == error.OpenAiFlaky404) {
                         if (allow_resend and openai404_retries < max_openai404_retries) {
+                            try attempts.beforeRetry(self); // #1932
                             openai404_retries += 1;
                             try self.say("[openai 404 (often spurious) — retrying ({d}/{d})]\n", .{ openai404_retries, max_openai404_retries });
                             if (self.tracer) |tr| tr.note("retry", "openai 404");
