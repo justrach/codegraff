@@ -7,6 +7,10 @@ GitHub numeric user ID and the SHA-256 digest of `CLA.md` on the orphan
 `cla-signatures` branch (`signatures.json`), and reports status via the `CLA`
 commit status on the pull request's head commit.
 
+The commit status and the job summary are the source of truth; the sticky bot
+comment and near-miss hints are best effort, so a comment that can't be posted
+never hides the result or the signing instructions.
+
 Usage: check-cla.py [--cla PATH] [--event PATH] [--event-name NAME] [--dry-run]
 """
 
@@ -14,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,145 +27,57 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-SIGNATURE_PHRASE = (
-    "I have read the Contributor License Agreement (CLA.md) "
-    "and I hereby irrevocably agree to its terms."
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from cla_rules import (  # noqa: E402  (scripts/ is on sys.path above)
+    COMMENT_MARKER,
+    HINT_MARKER,
+    LEDGER_BRANCH,
+    LEDGER_FILE,
+    STATUS_CONTEXT,
+    SUMMARY_COMMENT_FAILED,
+    cla_sha256,
+    cla_url,
+    classify_comment,
+    empty_ledger,
+    find_author_signature_comment,
+    find_bot_comment,
+    has_signed,
+    hint_comment,
+    hint_resolved_comment,
+    is_exempt,
+    other_commit_authors,
+    prompt_comment,
+    record_signature,
+    signed_comment,
+    status_description,
+    summary_markdown,
 )
-LEDGER_BRANCH = "cla-signatures"
-LEDGER_FILE = "signatures.json"
-STATUS_CONTEXT = "CLA"
-COMMENT_MARKER = "<!-- cla-check -->"
-EXEMPT_LOGINS = frozenset({"justrach", "yxlyx"})
 
 
-def cla_sha256(cla_path: Path) -> str:
-    """Return the SHA-256 hex digest of CLA.md with normalized LF endings."""
-    raw = cla_path.read_bytes().replace(b"\r\n", b"\n")
-    return hashlib.sha256(raw).hexdigest()
+class GitHubAPIError(RuntimeError):
+    """A failed GitHub REST call; `code` is the HTTP status."""
 
-
-def is_exempt(user: dict | None) -> bool:
-    """Return True for repository Licensors and automated bot accounts."""
-    if not isinstance(user, dict):
-        return False
-    login = str(user.get("login") or "").strip().lower()
-    if login in EXEMPT_LOGINS or login.endswith("[bot]"):
-        return True
-    return str(user.get("type") or "") == "Bot"
-
-
-def normalize_line(line: str) -> str:
-    """Normalize whitespace, optional outer quotes/backticks, and trailing punctuation."""
-    text = line.strip()
-    while len(text) >= 2 and text[0] == text[-1] and text[0] in ("`", '"', "'"):
-        text = text[1:-1].strip()
-    text = re.sub(r"\s+", " ", text).rstrip(".!").strip()
-    return text.lower()
-
-
-_TARGET_NORMALIZED = normalize_line(SIGNATURE_PHRASE)
-
-
-def comment_matches_signature(body: str) -> bool:
-    """Return True if a human comment contains the exact CLA signing sentence.
-
-    Ignores our own bot comments (`<!-- cla-check -->`), Markdown blockquotes
-    (`>`), and fenced code blocks (```), so quoting instructions cannot sign.
-    """
-    if not body or COMMENT_MARKER in body:
-        return False
-    in_fence = False
-    for raw_line in body.splitlines():
-        stripped = raw_line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            continue
-        if in_fence or not stripped or stripped.startswith(">"):
-            continue
-        if normalize_line(stripped) == _TARGET_NORMALIZED:
-            return True
-    return False
-
-
-def empty_ledger() -> dict:
-    return {"version": 1, "signatures": []}
-
-
-def has_signed(ledger: dict, user_id: int, cla_hash: str) -> bool:
-    for entry in ledger.get("signatures") or []:
-        if (
-            isinstance(entry, dict)
-            and entry.get("user_id") == user_id
-            and entry.get("cla_sha256") == cla_hash
-        ):
-            return True
-    return False
-
-
-def record_signature(
-    ledger: dict,
-    *,
-    login: str,
-    user_id: int,
-    cla_hash: str,
-    pr_number: int,
-    comment_id: int,
-    comment_url: str,
-    signed_at: str,
-) -> tuple[dict, bool]:
-    """Idempotently append a contributor signature entry to the ledger."""
-    if has_signed(ledger, user_id, cla_hash):
-        return ledger, False
-    updated = {
-        "version": int(ledger.get("version") or 1),
-        "signatures": list(ledger.get("signatures") or []),
-    }
-    updated["signatures"].append(
-        {
-            "login": login,
-            "user_id": user_id,
-            "cla_sha256": cla_hash,
-            "pr_number": pr_number,
-            "comment_id": comment_id,
-            "comment_url": comment_url,
-            "signed_at": signed_at,
-        }
-    )
-    return updated, True
-
-
-def prompt_comment(login: str, repo: str, cla_hash: str) -> str:
-    cla_url = f"https://github.com/{repo}/blob/main/CLA.md"
-    return (
-        f"{COMMENT_MARKER}\n"
-        f"Thanks for your pull request, @{login}!\n\n"
-        f"Before this contribution can be accepted, please read the "
-        f"[Contributor Assignment and License Agreement (`CLA.md`)]({cla_url}) "
-        f"(revision `{cla_hash[:12]}`). Under `CLA.md`, contributions are "
-        f"irrevocably assigned to the repository's Licensors and become part "
-        f"of the project governed by `LICENSE`.\n\n"
-        f"To agree, reply to this pull request with the following exact comment:\n\n"
-        f"```text\n{SIGNATURE_PHRASE}\n```\n\n"
-        f"You only need to sign once per GitHub account for this version of `CLA.md`."
-    )
-
-
-def signed_comment(login: str, cla_hash: str) -> str:
-    return (
-        f"{COMMENT_MARKER}\n"
-        f"Thank you, @{login} — your agreement to `CLA.md` "
-        f"(revision `{cla_hash[:12]}`) has been recorded on the "
-        f"`{LEDGER_BRANCH}` branch and applies to this and future pull requests."
-    )
+    def __init__(self, message: str, code: int):
+        super().__init__(message)
+        self.code = code
 
 
 class GitHubClient:
     """Minimal stdlib GitHub REST client for CLA status, comments, and ledger."""
 
-    def __init__(self, repo: str, token: str, api_base: str = "https://api.github.com"):
+    def __init__(
+        self,
+        repo: str,
+        token: str,
+        api_base: str = "https://api.github.com",
+        *,
+        default_branch: str = "main",
+    ):
         self.repo = repo
         self.token = token
         self.api_base = api_base.rstrip("/")
+        self.default_branch = default_branch
 
     def request(
         self,
@@ -190,42 +105,80 @@ class GitHubClient:
             if allow_404 and exc.code == 404:
                 return 404, None, {}
             body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"GitHub API {method} {path} failed ({exc.code}): {body}") from exc
+            # On a 403 GitHub names the permission the endpoint wanted; log it.
+            accepted = exc.headers.get("X-Accepted-GitHub-Permissions") if exc.headers else None
+            hint = f" [accepted permissions: {accepted}]" if accepted else ""
+            raise GitHubAPIError(
+                f"GitHub API {method} {path} failed ({exc.code}): {body}{hint}", exc.code
+            ) from exc
 
     def get_pull(self, pr_number: int) -> dict:
         _, data, _ = self.request("GET", f"/repos/{self.repo}/pulls/{pr_number}")
         assert isinstance(data, dict)
         return data
 
-    def list_comments(self, pr_number: int) -> list[dict]:
-        comments: list[dict] = []
-        next_url: str | None = f"/repos/{self.repo}/issues/{pr_number}/comments?per_page=100"
-        while next_url:
+    def _paginate(self, path: str, limit: int = 1000) -> list[dict]:
+        items: list[dict] = []
+        next_url: str | None = path
+        while next_url and len(items) < limit:
             _, data, headers = self.request("GET", next_url)
             if isinstance(data, list):
-                comments.extend(data)
-            link = headers.get("link", "")
-            m = re.search(r'<([^>]+)>;\s*rel="next"', link)
+                items.extend(data)
+            m = re.search(r'<([^>]+)>;\s*rel="next"', headers.get("link", ""))
             next_url = m.group(1) if m else None
-        return comments
+        return items
 
-    def upsert_bot_comment(self, pr_number: int, body: str, comments: list[dict] | None = None) -> None:
+    def list_comments(self, pr_number: int) -> list[dict]:
+        return self._paginate(f"/repos/{self.repo}/issues/{pr_number}/comments?per_page=100")
+
+    def list_pull_commits(self, pr_number: int) -> list[dict]:
+        # GitHub returns at most 250 commits here; plenty for a CLA check.
+        return self._paginate(f"/repos/{self.repo}/pulls/{pr_number}/commits?per_page=100", 250)
+
+    def upsert_bot_comment(
+        self,
+        pr_number: int,
+        body: str,
+        comments: list[dict] | None = None,
+        *,
+        marker: str = COMMENT_MARKER,
+    ) -> None:
+        """Edit our marker comment in place, or post it once."""
         existing = comments if comments is not None else self.list_comments(pr_number)
-        for comment in existing:
-            if COMMENT_MARKER in str(comment.get("body") or ""):
-                if comment.get("body") == body:
-                    return
+        mine = find_bot_comment(existing, marker)
+        if mine is not None:
+            if mine.get("body") != body:
                 self.request(
-                    "PATCH",
-                    f"/repos/{self.repo}/issues/comments/{comment['id']}",
-                    {"body": body},
+                    "PATCH", f"/repos/{self.repo}/issues/comments/{mine['id']}", {"body": body}
                 )
-                return
-        self.request(
-            "POST",
-            f"/repos/{self.repo}/issues/{pr_number}/comments",
-            {"body": body},
+                mine["body"] = body
+            return
+        _, created, _ = self.request(
+            "POST", f"/repos/{self.repo}/issues/{pr_number}/comments", {"body": body}
         )
+        if comments is not None and isinstance(created, dict):
+            comments.append(created)
+
+    def try_upsert_bot_comment(
+        self,
+        pr_number: int,
+        body: str,
+        comments: list[dict] | None = None,
+        *,
+        marker: str = COMMENT_MARKER,
+    ) -> bool:
+        """Best-effort upsert: log and return False instead of failing the check."""
+        try:
+            self.upsert_bot_comment(pr_number, body, comments, marker=marker)
+            return True
+        except (GitHubAPIError, OSError) as exc:
+            print(
+                f"cla-check: warning: could not post or update the CLA comment on #{pr_number}; "
+                f"the commit status and job summary still carry the result and how to sign. "
+                f"Cause: {exc}",
+                file=sys.stderr,
+            )
+            return False
 
     def set_status(self, sha: str, state: str, description: str) -> None:
         self.request(
@@ -235,7 +188,7 @@ class GitHubClient:
                 "state": state,
                 "context": STATUS_CONTEXT,
                 "description": description[:140],
-                "target_url": f"https://github.com/{self.repo}/blob/main/CLA.md",
+                "target_url": cla_url(self.repo, self.default_branch, how_to_agree=True),
             },
         )
 
@@ -338,12 +291,163 @@ class GitHubClient:
         raise RuntimeError("Failed to update CLA signature ledger after retries")
 
 
-def _find_author_signature_comment(comments: list[dict], author_id: int) -> dict | None:
-    for comment in comments:
-        user = comment.get("user") or {}
-        if user.get("id") == author_id and comment_matches_signature(str(comment.get("body") or "")):
-            return comment
-    return None
+def write_summary(path: str | None, text: str) -> None:
+    """Append Markdown to the job summary ($GITHUB_STEP_SUMMARY), if available."""
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text.rstrip("\n") + "\n\n")
+    except OSError as exc:
+        print(f"cla-check: warning: could not write the job summary: {exc}", file=sys.stderr)
+
+
+def _save_from_comment(
+    client: GitHubClient, *, author: dict, cla_hash: str, pr_number: int, comment: dict
+) -> None:
+    client.save_signature(
+        login=str(author["login"]),
+        user_id=int(author["id"]),
+        cla_hash=cla_hash,
+        pr_number=pr_number,
+        comment_id=int(comment["id"]),
+        comment_url=str(comment.get("html_url") or ""),
+        signed_at=str(comment.get("updated_at") or comment.get("created_at") or ""),
+    )
+
+
+def _pending_commit_authors(
+    client: GitHubClient, pr_number: int, author_id: int, ledger: dict, cla_hash: str
+) -> tuple[list[dict], int]:
+    """Other accounts with commits in the PR that haven't signed (best effort)."""
+    try:
+        commits = client.list_pull_commits(pr_number)
+    except (GitHubAPIError, OSError) as exc:
+        print(f"cla-check: warning: could not list commits of #{pr_number}: {exc}", file=sys.stderr)
+        return [], 0
+    others, unlinked = other_commit_authors(commits, author_id)
+    return [u for u in others if not has_signed(ledger, u["id"], cla_hash)], unlinked
+
+
+def evaluate_pr(
+    pr: dict,
+    cla_hash: str,
+    client: GitHubClient,
+    *,
+    dry_run: bool = False,
+    summary_path: str | None = None,
+    announce: bool = False,
+) -> str:
+    """Set the CLA status for a pull request and keep its sticky comment current.
+
+    `announce` posts the "signed" confirmation even if no prompt comment exists
+    (used right after a signature comment).
+    """
+    pr_number = int(pr["number"])
+    author = pr.get("user") or {}
+    head_sha = str(pr["head"]["sha"])
+    login = str(author.get("login") or "")
+    if is_exempt(author):
+        write_summary(summary_path, f"CLA: @{login} is a repository licensor or bot; no signature needed.")
+        if not dry_run:
+            client.set_status(head_sha, "success", status_description("exempt", login, cla_hash))
+        return f"exempt:{login}"
+
+    user_id = int(author["id"])
+    ledger, _ = client.load_ledger()
+    signed = has_signed(ledger, user_id, cla_hash)
+    comments = client.list_comments(pr_number)
+    if not signed:
+        sig_comment = find_author_signature_comment(comments, user_id)
+        if sig_comment is not None:
+            if not dry_run:
+                _save_from_comment(
+                    client, author=author, cla_hash=cla_hash, pr_number=pr_number, comment=sig_comment
+                )
+            signed = True
+    pending, unlinked = _pending_commit_authors(client, pr_number, user_id, ledger, cla_hash)
+
+    if signed:
+        body = signed_comment(login, cla_hash, pending=pending, unlinked=unlinked)
+        write_summary(summary_path, summary_markdown(body))
+        if not dry_run:
+            client.set_status(head_sha, "success", status_description("signed", login, cla_hash))
+            # Returning contributors get no comment unless there is one to update
+            # or other commit authors to report.
+            if announce or pending or find_bot_comment(comments, COMMENT_MARKER) is not None:
+                if not client.try_upsert_bot_comment(pr_number, body, comments):
+                    write_summary(summary_path, SUMMARY_COMMENT_FAILED)
+            if find_bot_comment(comments, HINT_MARKER) is not None:
+                client.try_upsert_bot_comment(
+                    pr_number, hint_resolved_comment(login), comments, marker=HINT_MARKER
+                )
+        return f"verified:{login}"
+
+    body = prompt_comment(
+        login, client.repo, cla_hash, branch=client.default_branch, pending=pending, unlinked=unlinked
+    )
+    # Summary first, then status: neither depends on being allowed to comment.
+    write_summary(summary_path, summary_markdown(body))
+    if not dry_run:
+        client.set_status(head_sha, "failure", status_description("unsigned", login, cla_hash))
+        if not client.try_upsert_bot_comment(pr_number, body, comments):
+            write_summary(summary_path, SUMMARY_COMMENT_FAILED)
+    return f"unsigned:{login}"
+
+
+def handle_comment(
+    event: dict,
+    cla_hash: str,
+    client: GitHubClient,
+    *,
+    dry_run: bool = False,
+    summary_path: str | None = None,
+) -> str:
+    """Record a signature from the PR author, or reply once to a near-miss."""
+    issue = event.get("issue") or {}
+    if not issue.get("pull_request"):
+        return "ignored:non-pr-issue"
+    comment = event.get("comment") or {}
+    commenter = comment.get("user") or {}
+    if is_exempt(commenter):
+        return "ignored:exempt-commenter"
+    kind, detail = classify_comment(str(comment.get("body") or ""))
+    if kind == "none":
+        return "ignored:non-signature-comment"
+
+    pr_number = int(issue["number"])
+    pr = client.get_pull(pr_number)
+    author = pr.get("user") or {}
+    login = str(author.get("login") or "")
+    if is_exempt(author):
+        return "ignored:exempt-author"
+
+    if commenter.get("id") != author.get("id"):
+        if kind == "signature":
+            hint = hint_comment(
+                "wrong-account", "", commenter=str(commenter.get("login") or ""), author=login
+            )
+            write_summary(summary_path, summary_markdown(hint))
+            if not dry_run:
+                client.try_upsert_bot_comment(pr_number, hint, marker=HINT_MARKER)
+        return "ignored:not-pr-author"
+
+    if kind == "signature":
+        if dry_run:
+            return f"dry-run:sign:{login}:{pr['head']['sha']}"
+        _save_from_comment(client, author=author, cla_hash=cla_hash, pr_number=pr_number, comment=comment)
+        evaluate_pr(pr, cla_hash, client, summary_path=summary_path, announce=True)
+        return f"signed:{login}"
+
+    ledger, _ = client.load_ledger()
+    if has_signed(ledger, int(author["id"]), cla_hash):
+        return "ignored:already-signed"
+    hint = hint_comment(kind, detail, commenter=login, author=login)
+    write_summary(summary_path, summary_markdown(hint))
+    if not dry_run:
+        client.try_upsert_bot_comment(pr_number, hint, marker=HINT_MARKER)
+    evaluate_pr(pr, cla_hash, client, dry_run=dry_run, summary_path=summary_path)
+    return f"hint:{kind}:{login}"
 
 
 def handle_event(
@@ -353,93 +457,14 @@ def handle_event(
     client: GitHubClient,
     *,
     dry_run: bool = False,
+    summary_path: str | None = None,
 ) -> str:
     """Process a GitHub webhook event payload. Returns a short outcome string."""
     if event_name == "issue_comment":
-        issue = event.get("issue") or {}
-        if not issue.get("pull_request"):
-            return "ignored:non-pr-issue"
-        comment = event.get("comment") or {}
-        commenter = comment.get("user") or {}
-        if is_exempt(commenter):
-            return "ignored:exempt-commenter"
-        if not comment_matches_signature(str(comment.get("body") or "")):
-            return "ignored:non-signature-comment"
-        pr_number = int(issue["number"])
-        pr = client.get_pull(pr_number)
-        author = pr.get("user") or {}
-        if commenter.get("id") != author.get("id"):
-            return "ignored:not-pr-author"
-        head_sha = str(pr["head"]["sha"])
-        login = str(author["login"])
-        user_id = int(author["id"])
-        if dry_run:
-            return f"dry-run:sign:{login}:{head_sha}"
-        client.save_signature(
-            login=login,
-            user_id=user_id,
-            cla_hash=cla_hash,
-            pr_number=pr_number,
-            comment_id=int(comment["id"]),
-            comment_url=str(comment.get("html_url") or ""),
-            signed_at=str(comment.get("updated_at") or comment.get("created_at") or ""),
-        )
-        client.upsert_bot_comment(pr_number, signed_comment(login, cla_hash))
-        client.set_status(head_sha, "success", f"CLA signed by @{login} ({cla_hash[:12]})")
-        return f"signed:{login}"
-
+        return handle_comment(event, cla_hash, client, dry_run=dry_run, summary_path=summary_path)
     if event_name in ("pull_request", "pull_request_target"):
         pr = event.get("pull_request") or {}
-        pr_number = int(pr["number"])
-        author = pr.get("user") or {}
-        head_sha = str(pr["head"]["sha"])
-        login = str(author.get("login") or "")
-        if is_exempt(author):
-            if not dry_run:
-                client.set_status(head_sha, "success", "Repository licensor or bot (CLA exempt)")
-            return f"exempt:{login}"
-        user_id = int(author["id"])
-        ledger, _ = client.load_ledger()
-        signed = has_signed(ledger, user_id, cla_hash)
-        comments: list[dict] | None = None
-        if not signed:
-            comments = client.list_comments(pr_number)
-            sig_comment = _find_author_signature_comment(comments, user_id)
-            if sig_comment is not None:
-                if not dry_run:
-                    client.save_signature(
-                        login=login,
-                        user_id=user_id,
-                        cla_hash=cla_hash,
-                        pr_number=pr_number,
-                        comment_id=int(sig_comment["id"]),
-                        comment_url=str(sig_comment.get("html_url") or ""),
-                        signed_at=str(
-                            sig_comment.get("updated_at") or sig_comment.get("created_at") or ""
-                        ),
-                    )
-                signed = True
-        if signed:
-            if not dry_run:
-                if comments is None:
-                    comments = client.list_comments(pr_number)
-                if any(COMMENT_MARKER in str(c.get("body") or "") for c in comments):
-                    client.upsert_bot_comment(pr_number, signed_comment(login, cla_hash), comments)
-                client.set_status(head_sha, "success", f"CLA signed by @{login} ({cla_hash[:12]})")
-            return f"verified:{login}"
-        if not dry_run:
-            client.upsert_bot_comment(
-                pr_number,
-                prompt_comment(login, client.repo, cla_hash),
-                comments,
-            )
-            client.set_status(
-                head_sha,
-                "failure",
-                "CLA signature required — comment on this PR to agree to CLA.md",
-            )
-        return f"unsigned:{login}"
-
+        return evaluate_pr(pr, cla_hash, client, dry_run=dry_run, summary_path=summary_path)
     return f"ignored:event:{event_name}"
 
 
@@ -466,8 +491,16 @@ def main(argv: list[str] | None = None) -> int:
 
     event = json.loads(Path(args.event).read_text(encoding="utf-8"))
     cla_hash = cla_sha256(cla_path)
-    client = GitHubClient(args.repo, token)
-    outcome = handle_event(args.event_name, event, cla_hash, client, dry_run=args.dry_run)
+    default_branch = str((event.get("repository") or {}).get("default_branch") or "main")
+    client = GitHubClient(args.repo, token, default_branch=default_branch)
+    outcome = handle_event(
+        args.event_name,
+        event,
+        cla_hash,
+        client,
+        dry_run=args.dry_run,
+        summary_path=os.environ.get("GITHUB_STEP_SUMMARY") or None,
+    )
     print(f"cla-check: {outcome}")
     return 0
 
