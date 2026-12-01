@@ -109,9 +109,24 @@ pub const main_system_prompt = prompt_backing[0 .. prompt_backing.len - strict_n
 /// between "subagent detour, task done" and "root edit denied, task
 /// abandoned" on identical input — plus a retry tax of failed calls first.
 /// Telling it UP FRONT makes the delegation deterministic. Appended by
-/// startup.buildSystemPrompt only when the session is unattended AND not
-/// --yolo (yolo pre-approves everything, so the note would be a lie there).
+/// startup.buildSystemPrompt only when `unattendedNoteWanted` holds.
 pub const unattended_note = "\n\nThis session is non-interactive: there is no user to approve tool calls, so YOUR approval-gated tools — bash, edit_file, write_file, unapproved MCP calls — are AUTO-DENIED at the root. Never retry a denial; it will not change. Subagents are NOT approval-gated: delegate implementation and command execution to a subagent (it can edit files and run tests itself), then report its result plainly. The user can also re-run with --yolo, or pre-approve tools in .harness/settings.json, to let the root act directly.";
+
+/// How the root's approval-gated calls can be answered at startup.
+pub const ApprovalSurface = struct {
+    oneshot: bool, // `-p`
+    stdin_tty: bool,
+    yolo: bool, // pre-approves everything: the note would be a lie
+    acp: bool, // `graff acp`: the root asks the client (session/request_permission)
+};
+
+/// ADR 0375: the root is told its approval-gated tools are auto-denied only
+/// when nobody can be asked. A piped stdin alone does not mean that: an ACP
+/// root's gate routes through acp_permission.Bridge, so the client is asked.
+pub fn unattendedNoteWanted(s: ApprovalSurface) bool {
+    if (s.yolo or s.acp) return false;
+    return s.oneshot or !s.stdin_tty;
+}
 
 /// #421: what this session can actually do, exactly as the tool catalog
 /// reports it. Defaults are "everything", so a caller that only cares about
