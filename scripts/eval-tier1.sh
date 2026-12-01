@@ -27,7 +27,7 @@ cd "$repo_root"
 # processes discover their repo from their cwd like they expect.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX
 
-CHECKS=(fmt lines spec reach build shell tests terminal invariants sdk)
+CHECKS=(fmt lines spec reach build boot shell tests terminal invariants sdk)
 
 usage() {
   cat <<'EOF'
@@ -39,6 +39,7 @@ checks, in order:
   spec        spec/conformance.py (kernel properties + fixture staleness)
   reach       every file that declares tests is reachable from the test root
   build       zig build
+  boot        boot marks match the boot plan; spawn and mark counts never rise (ADR 0381)
   shell       durable shell IDs and stale-handle isolation after a crash
   tests       zig build test, and the suite count never shrinks
   terminal    PTY cleanup, line-REPL prompt reflow, and live thinking controls
@@ -167,6 +168,18 @@ fi
 skip_dependent() {
   printf '\n  \033[33mskipped\033[0m %s (zig build failed above)\n' "$1"
 }
+
+# --- boot --------------------------------------------------------------
+if wanted boot; then
+  if ((!build_ok)); then
+    skip_dependent boot
+  else
+    announce boot "boot marks follow the plan; counts at or below boot_baseline"
+    if python3 scripts/eval/process_guard.py --timeout 180 python3 scripts/check-boot-plan.py --graff zig-out/bin/graff; then :; else
+      record_fail boot
+    fi
+  fi
+fi
 
 # --- shell -------------------------------------------------------------
 if wanted shell; then

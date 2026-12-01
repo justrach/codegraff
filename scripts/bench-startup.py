@@ -11,6 +11,9 @@ Times four ready points from process spawn, with no network and no credentials:
                        session exists; `_nokey` variant: no credential, pre-auth)
   d_acp_session_usable `graff acp` with `initialize` and `session/new` written
                        at spawn: the `session/new` response, "ACP session usable"
+                       (`_nomodel`: no --model and no saved model)
+  b_repl_prompt        the line REPL's first `›` prompt on a real PTY, colour on
+  b_json_ready         `--json` reaches its loop (stdin=/dev/null), like b_repl_ready
 plus a floor (/usr/bin/true and a compiled C hello) timed the same way.
 
 The mock sits on the lmstudio provider's fixed port 127.0.0.1:1234. Each
@@ -39,6 +42,7 @@ from bench_startup_lib import (  # noqa: E402
     LIVE, BenchError, Fixture, check_budgets, compare, cpu_name, parse_spawns, print_summary,
     reap_group, run_stream, run_wall, start_mock, stats, tail,
 )
+from bench_startup_pty import run_pty  # noqa: E402
 
 SCHEMA = 1
 INIT = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}\n'
@@ -84,14 +88,20 @@ POINTS = {
     "a_help": (["--help"], "wall", True, {}, None, None),
     # The only REPL "loop reached" stamp is the shutdown trace; acceptable debug env.
     "b_repl_ready": (["--model", "lmstudio"], "stream", True, {"GRAFF_SHUTDOWN_DEBUG": "1"}, repl_ready, None),
+    # A real terminal: the first drawn `›` prompt, then Ctrl-D. Colour is on, as for a user.
+    "b_repl_prompt": (["--model", "lmstudio"], "pty", True, {}, None, None),
+    "b_json_ready": (["--json", "--model", "lmstudio"], "stream", True, {"GRAFF_SHUTDOWN_DEBUG": "1"}, repl_ready, None),
     "c_first_request": (["-p", "hi", "--model", "lmstudio"], "post", True, {}, None, None),
     "d_acp_initialize": (["acp", "--model", "lmstudio"], "stream", True, {}, acp_ready, INIT),
     "d_acp_initialize_nokey": (["acp"], "stream", False, {}, acp_ready, INIT),
     "d_acp_session_usable": (["acp", "--model", "lmstudio"], "stream", True, {}, acp_response(2), init_then_session),
+    # No --model and no saved model: startup looks for every stored key (ADR 0381).
+    "d_acp_session_nomodel": (["acp"], "stream", True, {}, acp_response(2), init_then_session),
 }
-READY_METRIC = {"b_repl_ready": "ready_ms", "c_first_request": "request_ms",
+READY_METRIC = {"b_repl_ready": "ready_ms", "b_repl_prompt": "ready_ms", "b_json_ready": "ready_ms",
+                "c_first_request": "request_ms",
                 "d_acp_initialize": "response_ms", "d_acp_initialize_nokey": "response_ms",
-                "d_acp_session_usable": "response_ms"}
+                "d_acp_session_usable": "response_ms", "d_acp_session_nomodel": "response_ms"}
 
 
 class ForeignRequest(BenchError):
@@ -125,8 +135,12 @@ def sample_once(fx, mock, binary, name, template, timeout, extra=None, path=None
     with mock._lock:
         before = len(mock.posts)
     try:
-        if kind == "stream":
-            got = run_stream(argv, env, str(work), timeout, ready, stdin_for(stdin_data, work))
+        if kind in ("stream", "pty"):
+            if kind == "pty":
+                env.pop("NO_COLOR", None)
+                got = run_pty(argv, env, str(work), timeout)
+            else:
+                got = run_stream(argv, env, str(work), timeout, ready, stdin_for(stdin_data, work))
             row = {READY_METRIC[name]: got["ready_ms"], "wall_ms": got["wall_ms"], "cpu_ms": got["cpu_ms"]}
             lines = got["lines"]
             if name.startswith("d_"):
@@ -188,7 +202,10 @@ def measure(args, binary):
                 tail_argv, kind, key, env_extra, ready, stdin_data = POINTS[n]
                 home, work = templates[n]
                 env = fx.env(home, key=key, extra=env_extra)
-                if kind == "stream":
+                if kind == "pty":
+                    env.pop("NO_COLOR", None)
+                    run_pty([binary] + tail_argv, env, str(work), args.timeout)
+                elif kind == "stream":
                     run_stream([binary] + tail_argv, env, str(work), args.timeout, ready, stdin_for(stdin_data, work))
                 else:
                     run_wall([binary] + tail_argv, env, str(work), args.timeout, str(fx.root / "warm.err"))

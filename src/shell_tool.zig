@@ -54,7 +54,7 @@ pub fn withPython(arena: std.mem.Allocator, catalog: []const u8) ![]const u8 {
                 " on Windows")
         else
             try std.fmt.allocPrint(arena, " on Windows (cmd.exe syntax; python3 is {s}, so scripts must run on {s})", .{ v, v });
-        return std.mem.replaceOwned(u8, arena, catalog, desc_head ++ os_clause, try std.mem.concat(arena, u8, &.{ head, clause }));
+        return replaceAll(arena, catalog, desc_head ++ os_clause, try std.mem.concat(arena, u8, &.{ head, clause }));
     }
     if (v.len == 0) return catalog;
     const clause = switch (@import("builtin").os.tag) {
@@ -62,7 +62,39 @@ pub fn withPython(arena: std.mem.Allocator, catalog: []const u8) ![]const u8 {
         .linux => try std.fmt.allocPrint(arena, " on Linux (python3 is {s}, so scripts must run on {s})", .{ v, v }),
         else => try std.fmt.allocPrint(arena, " (python3 is {s}, so scripts must run on {s})", .{ v, v }),
     };
-    return std.mem.replaceOwned(u8, arena, catalog, desc_head ++ os_clause, try std.mem.concat(arena, u8, &.{ desc_head, clause }));
+    return replaceAll(arena, catalog, desc_head ++ os_clause, try std.mem.concat(arena, u8, &.{ desc_head, clause }));
+}
+
+/// `std.mem.replaceOwned`, byte for byte, but found with `std.mem.findPos`.
+/// The std version compares the needle at every byte of the catalog, twice;
+/// on a ~14 KB catalog that was a millisecond of every session's boot (ADR 0381).
+fn replaceAll(arena: std.mem.Allocator, input: []const u8, needle: []const u8, replacement: []const u8) ![]u8 {
+    std.debug.assert(needle.len > 0);
+    var count: usize = 0;
+    var pos: usize = 0;
+    while (std.mem.findPos(u8, input, pos, needle)) |at| : (pos = at + needle.len) count += 1;
+    const out = try arena.alloc(u8, input.len - count * needle.len + count * replacement.len);
+    var w: usize = 0;
+    pos = 0;
+    while (std.mem.findPos(u8, input, pos, needle)) |at| : (pos = at + needle.len) {
+        @memcpy(out[w..][0 .. at - pos], input[pos..at]);
+        w += at - pos;
+        @memcpy(out[w..][0..replacement.len], replacement);
+        w += replacement.len;
+    }
+    @memcpy(out[w..], input[pos..]);
+    return out;
+}
+
+test "ADR 0381: replaceAll matches std.mem.replaceOwned" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const cases = [_][3][]const u8{
+        .{ "", "x", "y" },          .{ "aaaa", "aa", "b" },     .{ "aaa", "aa", "bbbb" },
+        .{ "abcabcab", "abc", "" }, .{ "no match", "zz", "q" }, .{ tool_desc ++ tool_desc, desc_head ++ os_clause, "X" },
+    };
+    for (cases) |c| try std.testing.expectEqualStrings(try std.mem.replaceOwned(u8, a, c[0], c[1], c[2]), try replaceAll(a, c[0], c[1], c[2]));
 }
 
 pub const Action = enum { run, output, kill };

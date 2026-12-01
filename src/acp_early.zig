@@ -220,8 +220,9 @@ pub const Boot = struct {
 
     /// With `GRAFF_BOOT_DEBUG`, names where the early answer happened: the
     /// mark it followed, or the check `arm` runs when stdin is opened.
-    pub fn mark(self: *Boot, io: Io, label: []const u8) void {
-        self.inner.mark(io, label);
+    pub fn mark(self: *Boot, io: Io, phase: @import("boot_plan.zig").Phase) void {
+        self.inner.mark(io, phase);
+        const label = phase.label();
         const e = if (g) |*e| e else return;
         const now = e.boundary();
         if (!self.inner.debug or self.told or e.state != .answered) return;

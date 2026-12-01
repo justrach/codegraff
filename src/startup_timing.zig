@@ -5,6 +5,7 @@
 const std = @import("std");
 const Io = std.Io;
 const trace = @import("trace.zig");
+const boot_plan = @import("boot_plan.zig");
 
 /// #364's teardown-side mirror of this module: `GRAFF_SHUTDOWN_DEBUG` phase
 /// stamps for the quit path. Re-exported here — rather than imported directly
@@ -17,6 +18,15 @@ pub const shutdown_trace = @import("shutdown_trace.zig");
 /// handshake log names process startup as one).
 pub var g_started: ?Io.Timestamp = null;
 
+/// The tracker main() is marking with, set by its first mark. Phases that end
+/// outside main() (the pre-auth ACP path, the session tail) mark through it.
+var g_active: ?*Tracker = null;
+
+/// `Tracker.mark` on main()'s tracker; a no-op before its first mark.
+pub fn markActive(io: Io, phase: boot_plan.Phase) void {
+    if (g_active) |t| t.mark(io, phase);
+}
+
 pub const Tracker = struct {
     const max_phases = 16;
     const Phase = struct { label: []const u8, cumulative_ms: i64, phase_ms: i64 };
@@ -26,6 +36,7 @@ pub const Tracker = struct {
     phases: [max_phases]Phase = undefined,
     phases_len: usize = 0,
     last_ms: i64 = 0,
+    last_phase: ?boot_plan.Phase = null,
     tracer: ?*trace.Tracer = null,
 
     pub fn init(io: Io, debug: bool) Tracker {
@@ -34,7 +45,16 @@ pub const Tracker = struct {
         return .{ .started = now, .debug = debug };
     }
 
-    pub fn mark(self: *Tracker, io: Io, label: []const u8) void {
+    pub fn mark(self: *Tracker, io: Io, phase_id: boot_plan.Phase) void {
+        if (!@import("builtin").is_test) g_active = self; // a test's tracker lives on its stack
+        const label = phase_id.label();
+        // ADR 0381: marks follow the boot plan's order. The tier-1 boot check
+        // fails on this line; a test fails outright.
+        if (self.last_phase) |last| if (@backingInt(phase_id) <= @backingInt(last)) {
+            if (@import("builtin").is_test) std.debug.panic("boot mark {s} after {s}", .{ label, last.label() });
+            if (self.debug) std.debug.print("[boot] out of plan order: {s} after {s}\n", .{ label, last.label() });
+        };
+        self.last_phase = phase_id;
         const cumulative_ms: i64 = @intCast(@max(0, self.started.untilNow(io, .awake).toMilliseconds()));
         const phase: Phase = .{
             .label = label,
@@ -77,15 +97,16 @@ pub const Tracker = struct {
 
 test {
     _ = shutdown_trace;
+    _ = boot_plan;
 }
 
 test "startup phases retain order and non-negative deltas before attach" {
     var tracker = Tracker.init(std.testing.io, false);
-    tracker.mark(std.testing.io, "args");
-    tracker.mark(std.testing.io, "credentials");
+    tracker.mark(std.testing.io, .args);
+    tracker.mark(std.testing.io, .credentials);
     try std.testing.expectEqual(@as(usize, 2), tracker.phases_len);
     try std.testing.expectEqualStrings("args", tracker.phases[0].label);
-    try std.testing.expectEqualStrings("credentials", tracker.phases[1].label);
+    try std.testing.expectEqualStrings("credentials/model", tracker.phases[1].label);
     try std.testing.expect(tracker.phases[0].phase_ms >= 0);
     try std.testing.expect(tracker.phases[1].cumulative_ms >= tracker.phases[0].cumulative_ms);
 }

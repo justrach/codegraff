@@ -131,6 +131,9 @@ and the sample is retried (`env.foreign_retries` counts them).
 | `c_first_request` | `-p hi --model lmstudio`: the mock receives the first POST |
 | `d_acp_initialize` | `graff acp`: the `initialize` response line on stdout, "handshake answered". graff can answer it during boot, before a session can be created, so it is not "ready". `_nokey` is the pre-auth path |
 | `d_acp_session_usable` | `graff acp` with `initialize` and `session/new` written at spawn: the `session/new` response, "ACP session usable". This is the time a client waits before it can prompt |
+| `d_acp_session_nomodel` | as `d_acp_session_usable` with no `--model` and no saved model: startup looks for every stored key |
+| `b_repl_prompt` | the line REPL's first `›` prompt on a real PTY (colour on), then Ctrl-D; nothing is typed |
+| `b_json_ready` | `--json` reaches its loop with stdin=/dev/null, marked like `b_repl_ready` |
 | `floor` | `/usr/bin/true` and a compiled C hello, timed the same way |
 
 ```sh
@@ -162,3 +165,14 @@ baseline and candidate binaries back to back, several times, in alternating
 order. These numbers exclude user plugins, the companion handshake (unless
 `--companion`), the update check, auto-isolation, cold model catalogs and real
 Keychain latency. Each of those adds to startup on a real HOME.
+
+## Boot plan and the tier-1 count ratchet
+
+The phases a boot runs, what blocks each entry point, and what runs beside it
+are one table, `src/boot_plan.zig`, proved safe to reorder by
+`lean-proofs/Graff/BootPlan.lean` ([ADR 0381](adr/0381-boot-runs-a-proved-plan.md)).
+The `boot` check in `scripts/eval-tier1.sh` runs `scripts/check-boot-plan.py`:
+per entry point, the `GRAFF_BOOT_DEBUG` marks must be the plan's critical list,
+and the mark and `security`/`git` spawn counts must not exceed `boot_baseline`
+in `scripts/eval/tier1-manifest.json`. It counts; it never times. Use this
+benchmark for wall time, and lower the baseline when a change removes work.
