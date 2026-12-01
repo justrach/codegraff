@@ -274,6 +274,7 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
         try out.flush();
         return true;
     }
+    if (try @import("swarm_cmd.zig").command(line, out)) return true; // bare or malformed /swarm
     if (std.mem.eql(u8, line, "/bash") or std.mem.startsWith(u8, line, "/bash ")) {
         const cmd = std.mem.trim(u8, line["/bash".len..], " \t\r\n");
         if (cmd.len == 0) {

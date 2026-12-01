@@ -189,7 +189,8 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
         return singlePhase(root, keys, arena, out);
     };
     const raw_user_text = messages.latestUserText(root.messages.items);
-    if (isAutonomousOrNoticeTurn(root.messages.items, raw_user_text)) {
+    // A swarm turn stays on the root seat: the root fans out and integrates (ADR 0380).
+    if (isAutonomousOrNoticeTurn(root.messages.items, raw_user_text) or @import("swarm_cmd.zig").isTurnText(raw_user_text)) {
         return singlePhase(root, keys, arena, out);
     }
     const user_text = std.mem.trim(u8, orchestrator.stripHarnessNotes(raw_user_text), " \t\r\n");

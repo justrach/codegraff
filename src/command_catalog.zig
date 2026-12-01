@@ -71,6 +71,7 @@ pub const commands = [_]Item{
     .{ .name = "/goals", .desc = "show the current goal without changing it (alias for /goal status)" },
     .{ .name = "/schedule", .usage = "/schedule <30s|5m|2h> <prompt>", .desc = "fire a prompt later after a 30s/5m/2h delay (not a standing goal)" },
     .{ .name = "/adapter", .usage = "/adapter send <text>|inbox", .desc = "channel-worker outbox / inbox (JSONL protocol; Discord/Slack fronts later)" },
+    .{ .name = "/swarm", .usage = "/swarm [-n N] <goal>", .desc = "split a goal across up to N parallel subagents (default 6, max 8), then check and integrate their reports; bare shows usage" },
     .{ .name = "/review", .usage = "/review <target or instructions>", .desc = "run one isolated read-only review pass; no edits, delegation, or workflows" },
     .{ .name = "/never", .usage = "/never [<text>|rm <id-or-text>]", .desc = "standing constraints that ride every brief; bare opens a searchable picker (TTY) or lists them, rm <id-or-text> retires one (alias /constraint)" },
     .{ .name = "/tell", .usage = "/tell <session|all> <text>", .desc = "message a running graff: <session> is a DM (only it hears, any folder); all broadcasts to every graff on this device; /sessions lists who's around" },

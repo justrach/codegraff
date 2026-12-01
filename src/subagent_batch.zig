@@ -60,6 +60,13 @@ fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]
     return inputs;
 }
 
+fn liveAgents(io: std.Io) u32 {
+    const jobs = &@import("subagent.zig").g_agent_jobs;
+    jobs.mutex.lockUncancelable(io);
+    defer jobs.mutex.unlock(io);
+    return jobs.active;
+}
+
 fn refusal(a: A, text: []const u8) !tools.ToolOutput {
     return .{ .text = try a.dupe(u8, text), .is_error = true };
 }
@@ -87,6 +94,7 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
         error.PlanMode => return refusal(ctx.gpa, "subagent batch: plan mode allows only read-only briefs with shared_cwd; no agents started"),
         error.OutOfMemory => return err,
     };
+    if (@import("swarm_cmd.zig").batchRefusal(liveAgents(ctx.io), inputs.len)) |why| return refusal(ctx.gpa, why);
     const recipe = recipe_mod.Recipe.parse(arena.allocator(), obj, inputs, @import("main.zig").plan_mode) catch |err| switch (err) {
         error.InvalidRecipe => return refusal(ctx.gpa, "subagent then_first: use {field,description,prompt,wait_ms?} with final-only source tasks, without fork_from; no workers started"),
         error.PlanMode => return refusal(ctx.gpa, "subagent then_first: unavailable in plan mode; no workers started"),

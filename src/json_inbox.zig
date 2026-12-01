@@ -187,7 +187,7 @@ fn isCancel(gpa: Allocator, line: []const u8) bool {
 }
 
 fn isTurn(gpa: Allocator, line: []const u8) bool {
-    return isRequestType(gpa, line, "user", true) or isRequestType(gpa, line, "review", true);
+    return isRequestType(gpa, line, "user", true) or isRequestType(gpa, line, "review", true) or isRequestType(gpa, line, "swarm", true);
 }
 
 fn isRequestType(gpa: Allocator, line: []const u8, expected: []const u8, require_text: bool) bool {

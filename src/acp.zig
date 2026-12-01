@@ -60,7 +60,7 @@ pub fn isAcpSubcommand(positional: []const u8) bool {
 /// find no TTY and fall back to printing their list.
 fn liveSlash(ctx: *anyopaque, arena: Allocator, text: []const u8) anyerror!?[]const u8 {
     if (@import("review.zig").promptFromLine(text) != null or @import("repl_glue.zig").goalPromptFromLine(std.mem.trim(u8, text, " \t\r\n")) != null) return null;
-    if (@import("issue_cmd.zig").promptFromLine(text) != null) return null;
+    if (@import("slash_turns.zig").startsTurn(text)) return null; // /issue, /swarm
     const live: *LiveTurn = @ptrCast(@alignCast(ctx));
     var aw: Io.Writer.Allocating = .init(arena);
     // /never is the playbook's own, and handleCommand does not know it.
