@@ -330,7 +330,7 @@ def main():
             try:
                 with tempfile.TemporaryDirectory(prefix="graff-startup-version-") as scratch:
                     version = subprocess.run(
-                        [binary, "--version"], capture_output=True, text=True, timeout=10, cwd=scratch,
+                        [binary, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, cwd=scratch,
                         env={"PATH": "/usr/bin:/bin", "HOME": scratch, "GRAFF_NO_TELEMETRY": "1",
                              "GRAFF_NO_UPDATE_CHECK": "1", "GRAFF_AUTO_ISOLATE": "off"},
                     ).stdout.strip().splitlines()[:1]

@@ -71,7 +71,10 @@ test "ADR 0381: an app under an ancestor of HOME is seen without the account loo
     try tmp.dir.createDirPath(io, "acct/inner");
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const base = buf[0..try tmp.dir.realPath(io, &buf)];
-    const home = try std.fs.path.join(arena, &.{ base, "acct", "inner" });
+    // `within` and the ancestors split on '/', the separator a macOS or Linux
+    // HOME uses (Windows never asks for the account's home). Windows accepts
+    // '/' in a path too, so the same shape runs there.
+    const home = try std.fmt.allocPrint(arena, "{s}/acct/inner", .{base});
     // An app installed above the temp dir on this machine may answer; none below it.
     if (nearest(io, arena, home)) |found| try std.testing.expect(!std.mem.startsWith(u8, found, base));
     try tmp.dir.createDirPath(io, "Applications/nanocua.app/Contents/MacOS");

@@ -49,7 +49,7 @@ CASES = {
 
 def load_plan():
     marks, critical = {}, {}
-    for line in FIXTURE.read_text().splitlines():
+    for line in FIXTURE.read_text(encoding="utf-8").splitlines():
         if line.startswith("phase "):
             name = line.split()[1]
             if " mark=" in line:
@@ -72,7 +72,7 @@ def stdin_for(acp_session, work):
 
 
 def write_exe(path, text):
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(0o755)
 
 
@@ -95,7 +95,7 @@ def run_case(graff, root, name, argv, keyed, acp_session):
                           cwd=work, env=env, timeout=60)
     stderr = proc.stderr.decode(errors="replace")
     marks = [m.group(1) for m in map(BOOT_LINE.match, stderr.splitlines()) if m]
-    spawned = log.read_text().splitlines() if log.exists() else []
+    spawned = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.exists() else []
     return {
         "rc": proc.returncode,
         "marks": marks,
@@ -116,7 +116,7 @@ def main():
         print(f"check-boot-plan: no graff binary at {args.graff}", file=sys.stderr)
         return 2
     labels, critical = load_plan()
-    baseline = json.loads(MANIFEST.read_text()).get("boot_baseline", {})
+    baseline = json.loads(MANIFEST.read_text(encoding="utf-8")).get("boot_baseline", {})
     failures, notes, measured = [], [], {}
     root = Path(tempfile.mkdtemp(prefix="graff-boot-plan-")).resolve()
     try:

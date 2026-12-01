@@ -145,7 +145,7 @@ def env_for(home, port):
 
 def piped_turn(binary, root, home, port, args, stdin):
     done = subprocess.run([str(binary), *args, '--yolo', '--old', '--no-lean', '--model', 'vercel'],
-                          cwd=root, env=env_for(home, port), input=stdin, text=True,
+                          cwd=root, env=env_for(home, port), input=stdin, text=True, encoding='utf-8',
                           capture_output=True, timeout=120)
     assert done.returncode == 0, (done.stdout[-4000:], done.stderr[-2000:])
     return done.stdout
