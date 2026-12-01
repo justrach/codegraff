@@ -136,7 +136,8 @@ def main():
                     failures.append(f"{name}: no boot_baseline.{name}.{metric} in the tier-1 manifest (measured {value})")
                 elif value > floor:
                     failures.append(f"{name}: {metric} {value} > baseline {floor} (the baseline may only go down)")
-                elif value < floor:
+                elif value < floor and (metric != "security" or sys.platform == "darwin"):
+                    # The baseline is the macOS count; elsewhere graff has no Keychain to ask.
                     notes.append(f"{name}: {metric} {value} < baseline {floor}; lower boot_baseline to ratchet it")
     finally:
         shutil.rmtree(root, ignore_errors=True)
