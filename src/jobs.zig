@@ -66,6 +66,7 @@ pub const Job = struct { // session-global; pump drains pipes or capture files; 
     browser_probe_after_ms: i64 = 0,
     preview_probe_after_ms: i64 = 0,
     preview_grace: @import("preview_consumers.zig").Grace = .{},
+    preview_zero: @import("preview_consumers.zig").Settled = .{}, // ADR 0379
     start_id: u64 = 0,
     activity_revision: i64 = 0,
     group_pid: i32 = 0,
