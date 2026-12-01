@@ -112,8 +112,11 @@ pub fn directive(self: anytype) ?u64 {
     // with steering_not_supported (probed on Codex). It is inert below its
     // threshold, so a root turn that can steer leaves it off until the
     // context comes within a quarter of the threshold; from there compaction
-    // wins and a follow-up supersedes the reply instead (agent_ws_steer).
-    if (@import("agent_ws_steer.zig").rootTurnOnSteeringRoute(self) and self.last_context_tokens +| threshold / 4 < threshold) return null;
+    // wins and a follow-up supersedes the reply instead (agent_ws_steer). The
+    // context is the request being sent: the previous response's count missed
+    // a tool batch appended since, so the directive went out a request late.
+    const context = @max(self.last_context_tokens, self.presend_context_tokens);
+    if (@import("agent_ws_steer.zig").rootTurnOnSteeringRoute(self) and context +| threshold / 4 < threshold) return null;
     return threshold;
 }
 
@@ -184,7 +187,7 @@ fn installItems(self: *Agent, items: []const std.json.Value) !void {
     self.context_local_tokens = 0;
     self.last_usage_includes_output = false;
     self.goal_note_fp = 0;
-    self.history_rewrites +%= 1;
+    @import("history_gen.zig").note(self, .compaction);
     session_prunes +|= 1; // manual compaction is not an A/B treatment exposure
     @import("hot_context.zig").afterCompact(self); // #1333: the opaque item replaced history; fold latest keys
     self.reclaimMessages();
@@ -225,6 +228,17 @@ pub fn installInStreamCompaction(self: *Agent, response: std.json.ObjectMap) !us
     return payload_len;
 }
 
+/// Standalone compaction bypasses Agent.request(), so it must own a permit
+/// before its POST. Callers run route and input eligibility checks first.
+fn postCompaction(self: *Agent, provider: Provider, body: []const u8, conv: ?[]const u8) ![]u8 {
+    var permit: ?@import("run_budget.zig").Permit = if (self.run_budget) |budget|
+        try budget.acquire(self.io, self.depth, .compaction)
+    else
+        null;
+    defer if (permit) |*p| p.release();
+    return http.postWatched(self.gpa, self.io, self.client, provider, body, conv);
+}
+
 fn compactStandalone(self: *Agent) !usize {
     const body = try compactBody(self);
     defer self.gpa.free(body);
@@ -232,7 +246,10 @@ fn compactStandalone(self: *Agent) !usize {
     compact_provider.url = try compactEndpoint(self.historyAlloc(), self.provider.url);
     var conv_buf: [96]u8 = undefined;
     const conv = @import("http_headers.zig").requestCacheKey(self.io, self.label, self, self.provider, &conv_buf);
-    const response_body = try http.postWatched(self.gpa, self.io, self.client, compact_provider, body, conv);
+    const response_body = postCompaction(self, compact_provider, body, conv) catch |err| {
+        if (http.dnsFailure(err)) try @import("provider_error_copy.zig").reportTransportGiveUp(self, err, 1, "", "");
+        return err;
+    };
     defer self.gpa.free(response_body);
     const response = std.json.parseFromSliceLeaky(std.json.Value, self.historyAlloc(), response_body, .{ .allocate = .alloc_always }) catch {
         if (self.tracer) |tr| tr.note("server_compact_error", response_body[0..@min(response_body.len, 400)]);
@@ -404,6 +421,8 @@ pub fn pruneIf(self: *Agent, server_arm: bool) bool {
         } else return false; // orphaned output — not safe to prune
     }
     const dropped = k;
+    // Decide before reclaimMessages below frees the arena `items` lives in.
+    const report_cut = @import("compaction_notice.zig").cutNeedsReport(items[k]);
     var fresh = std.json.Array.init(self.historyAlloc());
     fresh.appendSlice(items[k..]) catch return false;
     @import("compaction_checkpoint.zig").preserve(self, items[0..k], fresh.items[0..1]) catch return false;
@@ -415,9 +434,10 @@ pub fn pruneIf(self: *Agent, server_arm: bool) bool {
     self.last_context_tokens = 0;
     self.context_local_tokens = 0;
     self.goal_note_fp = 0;
-    self.history_rewrites +%= 1; // breaks the codex chain → next request re-anchors
+    @import("history_gen.zig").note(self, .compaction); // breaks the codex chain → next request re-anchors
     notePrune(dropped);
-    @import("acp_compaction.zig").completedNow(!self.sub and self.call_kind != .title);
+    if (report_cut) @import("acp_compaction.zig").completedNow(!self.sub and self.call_kind != .title);
+    if (self.tracer) |tr| tr.note("compact", "cut local history to the server's compaction item");
     if (!main_mod.json_mode) {
         if (@import("repl.zig").g_debug)
             self.say("[server compacted context: {d} earlier item(s) now carried by the model's compaction state]\n", .{dropped}) catch {}
@@ -439,18 +459,21 @@ pub fn autocompactResumed(self: *Agent) void {
 }
 
 pub fn autocompactIf(self: *Agent, recovery_meter: u64, server_arm: bool) void {
+    autocompactForRequest(self, recovery_meter, server_arm) catch {};
+}
+
+pub fn autocompactForRequest(self: *Agent, recovery_meter: u64, server_arm: bool) error{ApiError}!void {
+    const compactBeforeRequest = @import("agent_compact_recover.zig").compactBeforeRequest;
     // An explicit-compact provider (not xAI — client summary won) gets
     // first-party compaction: one POST folds history into an opaque blob.
     // Any failure falls through to the client policy so a broken endpoint
     // can never wedge the session.
     if (self.provider.serverCompactUrl() != null) {
         if (explicitCompact(self)) return;
-        self.compactOrRecover(self.provider.nearContextLimit(recovery_meter));
-        return;
+        return compactBeforeRequest(self, self.provider.nearContextLimit(recovery_meter));
     }
     if (!server_arm or self.provider.kind != .responses) {
-        self.compactOrRecover(self.provider.nearContextLimit(recovery_meter));
-        return;
+        return compactBeforeRequest(self, self.provider.nearContextLimit(recovery_meter));
     }
     if (pruneIf(self, true)) return;
     // No blob yet: the server compacts in-stream at the same threshold, so
@@ -459,7 +482,7 @@ pub fn autocompactIf(self: *Agent, recovery_meter: u64, server_arm: bool) void {
     // wall, where shipping the request itself would risk an over-cap hard
     // failure (#163).
     if (self.provider.nearContextLimit(recovery_meter))
-        self.compactOrRecover(true);
+        try compactBeforeRequest(self, true);
 }
 
 fn buildCompactBody(self: *Agent) ![]u8 {
@@ -504,7 +527,7 @@ pub fn explicitCompact(self: *Agent) bool {
     if (!main_mod.json_mode and @import("repl.zig").g_debug) self.say("[compacting server-side: {d} item(s)…]\n", .{self.messages.items.len}) catch {};
     var conv_buf: [96]u8 = undefined;
     const conv = @import("http_headers.zig").requestCacheKey(self.io, self.label, self, self.provider, &conv_buf);
-    const resp = http.postWatched(self.gpa, self.io, self.client, cp, body, conv) catch |err| {
+    const resp = postCompaction(self, cp, body, conv) catch |err| {
         if (self.tracer) |tr| tr.note("compact", @errorName(err));
         return false;
     };
@@ -539,7 +562,7 @@ pub fn installCompactionItem(self: *Agent, resp: []const u8) bool {
     self.last_context_tokens = 0;
     self.context_local_tokens = 0;
     self.goal_note_fp = 0;
-    self.history_rewrites +%= 1;
+    @import("history_gen.zig").note(self, .compaction);
     if (self.pending_goal_note == null)
         self.pending_goal_note = goal_flow.compactionSnapshot(self.arena, self) catch null;
     notePrune(dropped);

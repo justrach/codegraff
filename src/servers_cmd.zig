@@ -12,7 +12,46 @@ const tool_pulse = @import("tool_pulse.zig");
 const util = @import("util.zig");
 const discovery = @import("server_discovery.zig");
 
+const actions = [_][]const u8{ "list", "ls", "stop", "stop-suspect", "prune" };
+
+/// Writes the usage error for `graff servers <args>` and returns true, or
+/// returns false when the arguments are well formed. Checked before any
+/// record is read (ADR 0374).
+pub fn usageError(args: []const []const u8, w: *Io.Writer) !bool {
+    const action = if (args.len > 0) args[0] else "list";
+    for (actions) |a| {
+        if (!std.mem.eql(u8, a, action)) continue;
+        if (std.mem.eql(u8, action, "stop") and args.len != 2) {
+            try w.writeAll("usage: graff servers stop <pid>\n");
+            return true;
+        }
+        if (std.mem.eql(u8, action, "stop-suspect") and args.len != 3) {
+            try w.writeAll("usage: graff servers stop-suspect <pid> <identity-token-from-list>\n");
+            return true;
+        }
+        return false;
+    }
+    try w.print("graff servers: unknown command '{s}' — use: graff servers [list | stop <pid> | stop-suspect <pid> <identity-token> | prune]\n", .{action});
+    return true;
+}
+
+/// A failed stop: whatever the report already wrote, then the reason on
+/// stderr, exit 1.
+fn fail(out: *Io.Writer, comptime fmt: []const u8, args: anytype) noreturn {
+    out.flush() catch {};
+    std.debug.print(fmt, args);
+    std.process.exit(1);
+}
+
 pub fn command(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u8) !void {
+    {
+        var ebuf: [512]u8 = undefined;
+        var ew = Io.Writer.fixed(&ebuf);
+        if (try usageError(args, &ew)) {
+            std.debug.print("{s}", .{ew.buffered()});
+            std.process.exit(1);
+        }
+    }
     var buf: [4096]u8 = undefined;
     var w = Io.File.stdout().writer(io, &buf);
     const out = &w.interface;
@@ -71,22 +110,20 @@ pub fn command(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u
     }
 
     if (std.mem.eql(u8, action, "stop-suspect")) {
-        if (args.len != 3) return out.writeAll("usage: graff servers stop-suspect <pid> <identity-token-from-list>\n");
-        const pid = std.fmt.parseInt(i32, args[1], 10) catch return out.writeAll("invalid pid; no process stopped\n");
-        const found = discovery.scan(gpa, io, arena) catch return out.writeAll("discovery unavailable; no process stopped\n");
+        const pid = std.fmt.parseInt(i32, args[1], 10) catch fail(out, "graff servers: '{s}' is not a pid; no process stopped\n", .{args[1]});
+        const found = discovery.scan(gpa, io, arena) catch fail(out, "discovery unavailable; no process stopped\n", .{});
         for (found.candidates) |candidate| {
             if (candidate.pid != pid) continue;
             const orphan = @import("server_orphan.zig");
-            const snapshot = orphan.capture(io, pid) orelse return out.writeAll("identity unavailable; no process stopped\n");
+            const snapshot = orphan.capture(io, pid) orelse fail(out, "identity unavailable; no process stopped\n", .{});
             const result = orphan.stop(io, snapshot, args[2]);
             return out.print("legacy listener stop: {s}; no ownership record created\n", .{@tagName(result)});
         }
-        return out.writeAll("pid is no longer a discovered same-user orphan listener; no process stopped\n");
+        fail(out, "pid is no longer a discovered same-user orphan listener; no process stopped\n", .{});
     }
 
     if (std.mem.eql(u8, action, "stop")) {
-        if (args.len < 2) return out.writeAll("usage: graff servers stop <pid>\n");
-        const pid = std.fmt.parseInt(i32, args[1], 10) catch return out.print("graff servers stop: '{s}' is not a pid\n", .{args[1]});
+        const pid = std.fmt.parseInt(i32, args[1], 10) catch fail(out, "graff servers stop: '{s}' is not a pid\n", .{args[1]});
         for (recs) |rec| {
             if (rec.pid != pid) continue;
             switch (job_registry.stopTree(io, rec)) {
@@ -98,12 +135,12 @@ pub fn command(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u
                     job_registry.forget(io, home, pid);
                     try out.print("pid {d} is already gone (record dropped)\n", .{pid});
                 },
-                .unverifiable => try out.print("✗ pid {d} could not be verified as the job graff started — not touched\n", .{pid}),
-                .unsupported => try out.writeAll("✗ graff servers stop is not available on this platform\n"),
+                .unverifiable => fail(out, "✗ pid {d} could not be verified as the job graff started — not touched\n", .{pid}),
+                .unsupported => fail(out, "✗ graff servers stop is not available on this platform\n", .{}),
             }
             return;
         }
-        return out.print("no record of pid {d} — use servers list to inspect suspected listeners and obtain an explicit stop-suspect identity token\n", .{pid});
+        fail(out, "no record of pid {d} — use servers list to inspect suspected listeners and obtain an explicit stop-suspect identity token\n", .{pid});
     }
 
     if (std.mem.eql(u8, action, "prune")) {
@@ -116,5 +153,23 @@ pub fn command(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u
         return out.print("✓ dropped {d} record(s) of servers that are gone\n", .{dropped});
     }
 
-    try out.print("unknown servers command '{s}' — use: graff servers [list | stop <pid> | stop-suspect <pid> <identity-token> | prune]\n", .{action});
+    unreachable; // usageError refused every other action
+}
+
+test "servers: unknown actions and missing operands are usage errors; real actions pass" {
+    for ([_][]const []const u8{ &.{"bogus"}, &.{"stop"}, &.{ "stop", "1", "2" }, &.{ "stop-suspect", "1" }, &.{"STOP"} }) |argv| {
+        var buf: [512]u8 = undefined;
+        var w = Io.Writer.fixed(&buf);
+        try std.testing.expect(try usageError(argv, &w));
+        try std.testing.expect(w.buffered().len > 0);
+    }
+    for ([_][]const []const u8{ &.{}, &.{"list"}, &.{"ls"}, &.{ "stop", "42" }, &.{ "stop-suspect", "42", "tok" }, &.{"prune"} }) |argv| {
+        var buf: [512]u8 = undefined;
+        var w = Io.Writer.fixed(&buf);
+        try std.testing.expect(!try usageError(argv, &w));
+    }
+    var buf: [512]u8 = undefined;
+    var w = Io.Writer.fixed(&buf);
+    _ = try usageError(&.{"bogus"}, &w);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "'bogus'") != null);
 }

@@ -62,6 +62,62 @@ pub fn diffs(arena: Allocator, name: []const u8, input: Value, cwd: []const u8) 
     return .{ .array = out };
 }
 
+/// Beta.4 requires structured file changes. Edit spans are not complete
+/// file revisions, so retain the preview as extension metadata, not a patch.
+const V2Diff = struct {
+    type: []const u8 = "diff",
+    changes: [1]struct { operation: []const u8 = "modify", path: []const u8 },
+    _meta: struct { @"graff/editPreview": Value },
+};
+
+pub fn v2Diffs(arena: Allocator, name: []const u8, input: Value, cwd: []const u8) !?[]const V2Diff {
+    const path = try absolute(arena, filePath(input) orelse return null, cwd);
+    if (!std.fs.path.isAbsolute(path) or !std.mem.eql(u8, name, "edit_file")) return null;
+    const spans = try diffs(arena, name, input, cwd);
+    if (spans.array.items.len == 0) return null;
+    const result = try arena.alloc(V2Diff, 1);
+    result[0] = .{ .changes = .{.{ .path = path }}, ._meta = .{ .@"graff/editPreview" = spans } };
+    return result;
+}
+
+pub fn writeCall(w: *std.Io.Writer, sid: []const u8, id: []const u8, name: []const u8, input: Value, cwd: []const u8, preview: bool) !void {
+    var state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const stream = @import("acp_stream.zig");
+    const kind = stream.kindFor(name);
+    const title = stream.titleFor(name, input);
+    const locations_ = try locations(arena, kind, input, cwd);
+    const proto = @import("acp_protocol.zig");
+    if (preview) {
+        var s: std.json.Stringify = .{ .writer = w, .options = .{ .emit_null_optional_fields = false } };
+        try s.write(.{ .jsonrpc = "2.0", .method = "session/update", .params = .{ .sessionId = sid, .update = .{
+            .sessionUpdate = "tool_call_update",
+            .toolCallId = id,
+            .name = name,
+            .title = title,
+            .kind = kind,
+            .status = "pending",
+            .locations = if (locations_.array.items.len != 0 and std.fs.path.isAbsolute(locations_.array.items[0].object.get("path").?.string)) @as(?Value, locations_) else null,
+            .content = try v2Diffs(arena, name, input, cwd),
+            .rawInput = if (input != .null) @as(?Value, input) else null,
+            ._meta = .{ .@"graff/toolName" = name },
+        } } });
+        return w.writeByte('\n');
+    }
+    try proto.writeNotification(w, "session/update", .{ .sessionId = sid, .update = .{
+        .sessionUpdate = "tool_call",
+        .toolCallId = id,
+        .title = title,
+        .kind = kind,
+        .status = "in_progress",
+        .locations = locations_,
+        .content = try diffs(arena, name, input, cwd),
+        .rawInput = input,
+        ._meta = .{ .@"graff/toolName" = name },
+    } });
+}
+
 /// An absolute working directory on the host platform.
 const test_cwd = if (@import("builtin").os.tag == .windows) "C:\\repo" else "/repo";
 

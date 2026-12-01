@@ -343,7 +343,7 @@ test "interactive children yield once without cancellation or a model request" {
     defer interactive.configure(false);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var root = .{ .sub = false, .arena = arena.allocator(), .io = std.testing.io };
+    var root = .{ .sub = false, .session_name = "owner", .arena = arena.allocator(), .io = std.testing.io };
     var ctx: @import("tools.zig").ToolCtx = .{ .gpa = std.testing.allocator, .io = std.testing.io, .client = undefined, .provider = undefined, .registry = null, .from_sub = false, .approvals = null, .tracer = null };
     interactive.request(ctx); // headless callers retain wait-until-exit behavior
     try std.testing.expect((try interactive.beforeRequest(&root)) == null);

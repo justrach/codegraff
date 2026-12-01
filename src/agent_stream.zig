@@ -27,7 +27,6 @@ const http = @import("http.zig");
 const http_client = @import("http_client.zig");
 const http_headers = @import("http_headers.zig");
 const providerUserAgent = http.providerUserAgent;
-const capture5xxBodyStream = http.capture5xxBodyStream;
 const WatchdogFired = http.WatchdogFired;
 const http_send = @import("http_send.zig");
 const stream_progress = @import("stream_read_progress.zig");
@@ -52,7 +51,7 @@ pub fn postStream(self: *Agent, body: []const u8) ![]u8 {
 /// pass another client. A failed SEND still poisons that connection so the
 /// next retry dials fresh instead of replaying a dead keep-alive.
 pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []const u8) ![]u8 {
-    http_client.waitForReady(client.io);
+    try http_client.waitForReadyOwned(client.io, @import("agent_interrupt.zig").childHandle(self));
     var lease = http_client.acquire(client);
     defer lease.release();
     if (!lease.available) return error.Canceled;
@@ -120,7 +119,8 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
     // HTTP/2 first, under the same raw-stdin window so Esc and steering work
     // there too; null means "not sent, use HTTP/1.1".
     if (try @import("agent_stream_h2.zig").postStream(self, body, orig_tio != null)) |full| return full;
-    var head: http_send.H1 = .{ .client = transport, .uri = try std.Uri.parse(provider.url), .body = body, .options = .{
+    if (self.worker_timing) |t| t.select(.http1);
+    var head: http_send.H1 = .{ .timing = self.worker_timing, .capture_errors = true, .openai_404 = std.mem.startsWith(u8, provider.id, "openai"), .client = transport, .uri = try std.Uri.parse(provider.url), .body = body, .options = .{
         .redirect_behavior = .unhandled,
         .headers = .{
             .content_type = .{ .override = "application/json" },
@@ -128,7 +128,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
         },
         .extra_headers = extra,
     } };
-    defer if (head.req) |*r| r.deinit();
+    defer head.deinit();
     // A failed SEND leaves reader.state == .ready, which Request.deinit
     // reads as "connection still clean" and returns it to the keep-alive
     // pool — every retry (and every later turn) then pulls the same dead
@@ -141,12 +141,13 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
     // Connect, upload and head wait race a staged watchdog, so a server that
     // accepts and never answers can't hang the turn (#54) and a large body
     // still draining isn't killed by the head deadline (#1785).
-    http_send.raceH1(self.io, &head, orig_tio != null, http_send.Budget.forRequest(body.len, provider.url, provider.model)) catch |err| {
+    http_send.raceH1Owned(self.io, &head, orig_tio != null, http_send.Budget.forRequest(body.len, provider.url, provider.model), @import("agent_interrupt.zig").childHandle(self)) catch |err| {
         if (head.req == null and http_client.constructionTlsFailure(err, provider.url)) return http_client.constructionTlsError(transport);
         return err;
     };
     const req = &head.req.?;
     const response = &head.response;
+    if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
 
     // 429/5xx before any body: a retryable throttle — request() backs
     // off and retries (surfaced in the trace as a "retry" note).
@@ -158,22 +159,19 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
     }
     if (status_code == 429 or status_code >= 500) {
         http.captureRetryAfter(response); // #retry-after: honor the provider's requested backoff
-        // Drain a snippet for quota classifiers. Do not echo it on the REPL
-        // retry line — vendor envelopes include user ids and routing docs.
-        capture5xxBodyStream(self.gpa, response);
+        // The head task captured the quota snippet under the watchdog.
         if (req.connection) |conn| conn.closing = true;
         return if (status_code == 429) error.RateLimited else error.ServerError;
     }
     // #opencode-parity: OpenAI proper spuriously 404s available models — retry a
     // 404 from an openai-* provider like a 5xx instead of hard-failing the turn.
     if (status_code == 404 and std.mem.startsWith(u8, self.provider.id, "openai")) {
-        capture5xxBodyStream(self.gpa, response);
         if (req.connection) |conn| conn.closing = true;
         return error.OpenAiFlaky404;
     }
     // Esc pressed while connecting / waiting for headers? Stop before
     // reading any of the body.
-    if (orig_tio != null and escPressed(true)) {
+    if ((orig_tio != null and escPressed(true)) or @import("agent_interrupt.zig").foregroundInterrupted(self)) {
         if (req.connection) |conn| conn.closing = true;
         return error.Interrupted;
     }
@@ -213,6 +211,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
             // A terminal finish_reason may precede usage; never extend that completed response's trailer wait.
             const stall_budget = if (saw_done) http_stall.interFrameBudgetMs(http.stream_stall_ms, got_body, prose_open, self.stall.widen) else policy.interFrameBudgetMs(got_body, prose_open, self.stall.widen);
             var progress = stream_progress.Progress.init(self.io, .{ .idle_ms = stall_budget });
+            progress.child = @import("agent_interrupt.zig").childHandle(self);
             rsel.concurrent(.line, streamLineTask, .{ reader, &line.writer, &progress }) catch {
                 // #56 Fix-B: pool exhausted — no idle-stall watchdog for this read.
                 // A bare blocking streamDelimiterEnding here is the last forever-hang:
@@ -228,6 +227,14 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
                 return error.StreamStalled;
             };
             rsel.concurrent(.stall, stream_progress.Progress.watch, .{ &progress, orig_tio != null }) catch {
+                if (progress.child != null) {
+                    rsel.cancelDiscard();
+                    if (saw_done) break :stream;
+                    self.stall.tripped_ms = stall_budget;
+                    sink.emit(self.io, .{ .transport_aborted = .{ .reason = .stalled, .turn_ending = false } });
+                    if (req.connection) |conn| conn.closing = true;
+                    return error.StreamStalled;
+                }
                 const r = rsel.await() catch |e| {
                     rsel.cancelDiscard();
                     return e;
@@ -307,12 +314,11 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
             break :stream;
         }
         line.clearRetainingCapacity();
-        if ((orig_tio != null and escPressed(true)) or (self.sub and Agent.esc_cancel.load(.acquire))) {
+        if ((orig_tio != null and escPressed(true)) or (self.sub and @import("agent_interrupt.zig").foregroundInterrupted(self))) {
             sink.emit(self.io, .{ .stream_aborted = .interrupted });
             // Mark the connection closing so req.deinit() tears it down
             // instead of draining the rest of the stream (which would
-            // block until the model finished generating anyway). Subs get
-            // here via Agent.esc_cancel: the root saw Esc during a tool join.
+            // block until the model finished generating anyway).
             if (req.connection) |conn| conn.closing = true;
             return error.Interrupted;
         }
@@ -399,13 +405,18 @@ pub const stallGiveUpMessage = @import("agent_stream_stall.zig").stallGiveUpMess
 pub fn printDelta(self: *Agent, raw_line: []const u8) void {
     @import("agent_async_tools.zig").onLine(self, raw_line);
     const no_ui = self.out == null and self.sink == null;
-    if (no_ui and !rlm_spec.available and !(main_mod.unattended and !main_mod.json_mode)) return;
+    const skip_paint = no_ui and !rlm_spec.available and !(main_mod.unattended and !main_mod.json_mode);
+    if (skip_paint and self.worker_timing == null) return;
     const payload = ssePayload(raw_line) orelse return;
     const parsed = std.json.parseFromSlice(Value, self.gpa, payload, .{}) catch return;
     defer parsed.deinit();
     if (parsed.value != .object) return;
     const obj = parsed.value.object;
+    if (self.worker_timing) |t| t.frame(obj);
+    if (skip_paint) return;
     if (modelOutputStarted(self.provider.kind, obj)) self.traceFirstToken();
+    // Maintenance replies must not paint or enter the partial-answer buffer.
+    if (self.compaction_request) return;
     self.argLiveDelta(obj);
     const text: []const u8 = switch (self.provider.kind) {
         // step.delta with a "text" delta is the only prose on this wire; a
@@ -458,8 +469,6 @@ pub fn printDelta(self: *Agent, raw_line: []const u8) void {
     // Reasoning/thinking deltas: deepseek streams reasoning_content, anthropic
     // a thinking_delta, codex a summary delta. Presentation is the sink's call:
     // the wire's `reasoning` event, or the live "Thinking" block / spinner.
-    // A compaction request's reply is bookkeeping on every frontend (#1582).
-    if (self.compaction_request) return;
     const sink = engine_sink.forAgent(self);
     const reasoning = reasoningDelta(self.provider.kind, obj);
     if (reasoning.len != 0 or text.len != 0) self.traceFirstToken();

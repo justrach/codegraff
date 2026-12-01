@@ -114,7 +114,7 @@ pub fn toolResultMessage(arena: Allocator, kind: Provider.Kind, call_id: []const
 /// oversized tool result (a big webfetch/bash/codedb/file read) is rejected
 /// ("output: array too long, max 16384") and, since it's already in history,
 /// wedges every later turn — the size sibling of #95's type bug.
-const responses_output_cap = 16384;
+pub const responses_output_cap = 16384;
 
 /// Return a valid-UTF-8 copy of `s`, replacing each invalid byte with '?'.
 /// std.json renders an invalid-UTF-8 string as a JSON array of byte-integers,

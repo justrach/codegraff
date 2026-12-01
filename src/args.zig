@@ -27,6 +27,8 @@ const learning_privacy = @import("learning_privacy.zig");
 const no_local_tools = @import("no_local_tools.zig"); // #330: `--no-local-tools` arms the process-global gate (same set-only pattern as the main_mod globals)
 const context_limits = @import("context_limits.zig");
 const session_select = @import("session_select.zig");
+const cli_commands = @import("cli_commands.zig"); // command words + the unknown-command rule (ADR 0364)
+const cli_flags = @import("cli_flags.zig"); // every accepted flag, `--name=value` (ADR 0374)
 
 /// Every CLI-flag local main() used to declare, plus the resolved
 /// positionals/subcommand-detection/one-shot-prompt outputs computed right
@@ -60,6 +62,7 @@ pub const Flags = struct {
     update_check: bool = false, // graff update --check
     update_beta: bool = false, // graff update --beta
     model_flag: ?[]const u8 = null,
+    service_tier_flag: ?@import("service_tier.zig").Tier = null,
     subagent_provider_flag: ?[]const u8 = null,
     subagent_model_flag: ?[]const u8 = null,
     allow_cross_provider_subagents_flag: bool = false,
@@ -121,180 +124,191 @@ pub fn parse(init: std.process.Init) !Flags {
     const arena = init.arena.allocator();
     var flags: Flags = .{};
     {
+        var owned: std.ArrayList(cli_flags.Flag) = .empty; // command-owned flags seen (ADR 0374)
         var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa);
         defer it.deinit();
         _ = it.next(); // argv[0]
         while (it.next()) |arg| {
-            if (flags.positionals.items.len > 0 and
-                (std.mem.eql(u8, flags.positionals.items[0], "mcp") or std.mem.eql(u8, flags.positionals.items[0], "computer") or std.mem.eql(u8, flags.positionals.items[0], "learn") or std.mem.eql(u8, flags.positionals.items[0], "peer") or std.mem.eql(u8, flags.positionals.items[0], "bot") or std.mem.eql(u8, flags.positionals.items[0], "keys") or std.mem.eql(u8, flags.positionals.items[0], "harness-tree")))
-            {
+            if (flags.positionals.items.len > 0 and cli_flags.passesThrough(flags.positionals.items[0])) {
                 try flags.positionals.append(arena, try arena.dupe(u8, arg));
             } else if (std.mem.startsWith(u8, arg, "-")) {
-                if (std.mem.eql(u8, arg, "--yolo")) {
+                // ADR 0374: every flag is in cli_flags.table; `--name=value`
+                // works for each value-taking one, and a switch refuses `=value`.
+                const sp = cli_flags.split(arg);
+                const spec = cli_flags.find(sp.name) orelse std.process.fatal("unknown flag '{s}' — graff --help lists them", .{arg});
+                if (cli_flags.refusesInline(spec, sp)) std.process.fatal("{s} does not take a value (got '{s}')", .{ spec.name, arg });
+                const name = spec.name;
+                if (spec.owners.len > 0) try owned.append(arena, spec);
+                if (std.mem.eql(u8, name, "--yolo")) {
                     flags.yolo_flag = true;
-                } else if (std.mem.eql(u8, arg, "--safe")) {
+                } else if (std.mem.eql(u8, name, "--safe")) {
                     flags.safe_flag = true;
-                } else if (std.mem.eql(u8, arg, "--no-lean")) {
+                } else if (std.mem.eql(u8, name, "--no-lean")) {
                     flags.no_lean_flag = true;
-                } else if (std.mem.eql(u8, arg, "--lean")) {
+                } else if (std.mem.eql(u8, name, "--lean")) {
                     flags.lean_flag = true;
-                } else if (std.mem.eql(u8, arg, "--worktree") or std.mem.eql(u8, arg, "-w")) {
-                    flags.worktree_flag = it.next() orelse std.process.fatal("--worktree needs a name (e.g. --worktree agent1)", .{});
-                } else if (std.mem.eql(u8, arg, "--experiment")) {
-                    const ev = it.next() orelse std.process.fatal("--experiment needs N (1-16)", .{});
-                    flags.experiment_n = std.fmt.parseInt(u8, ev, 10) catch std.process.fatal("--experiment needs N 1-16, got '{s}'", .{ev});
-                    if (flags.experiment_n == 0 or flags.experiment_n > 16) std.process.fatal("--experiment N must be 1-16", .{});
-                } else if (std.mem.eql(u8, arg, "--add-dir")) {
-                    const dir = it.next() orelse std.process.fatal("--add-dir needs a directory (repeatable, max 16)", .{});
+                } else if (std.mem.eql(u8, name, "--worktree")) {
+                    flags.worktree_flag = cli_flags.value(sp, &it) orelse std.process.fatal("--worktree needs a name (e.g. --worktree agent1)", .{});
+                } else if (std.mem.eql(u8, name, "--experiment")) {
+                    const ev = cli_flags.value(sp, &it) orelse std.process.fatal("--experiment needs N (1-16)", .{});
+                    flags.experiment_n = cli_flags.inRange(u8, ev, 1, 16) orelse std.process.fatal("--experiment needs N in 1-16, got '{s}'", .{ev});
+                } else if (std.mem.eql(u8, name, "--add-dir")) {
+                    const dir = cli_flags.value(sp, &it) orelse std.process.fatal("--add-dir needs a directory (repeatable, max 16)", .{});
                     flags.add_dirs.append(arena, try arena.dupe(u8, dir)) catch std.process.fatal("--add-dir: out of memory", .{});
-                } else if (std.mem.eql(u8, arg, "--context-limit")) {
-                    const pair = it.next() orelse std.process.fatal("--context-limit needs name=N (skill_catalog_bytes|mcp_schema_bytes|agents_md_bytes)", .{});
-                    context_limits.applyPair(pair) catch std.process.fatal("invalid --context-limit '{s}' (want name=N)", .{pair});
+                } else if (std.mem.eql(u8, name, "--context-limit")) {
+                    const pair = cli_flags.value(sp, &it) orelse std.process.fatal("--context-limit needs name=N (skill_catalog_bytes|mcp_schema_bytes|agents_md_bytes)", .{});
+                    context_limits.applyPair(pair) catch std.process.fatal("invalid --context-limit '{s}' (want skill_catalog_bytes|mcp_schema_bytes|agents_md_bytes=N, N at least 1)", .{pair});
                     flags.context_limits.append(arena, try arena.dupe(u8, pair)) catch {};
-                } else if (std.mem.eql(u8, arg, "--goal")) {
-                    flags.goal_flag = it.next() orelse std.process.fatal("--goal needs an objective", .{});
-                } else if (std.mem.eql(u8, arg, "--eval")) {
-                    flags.eval_cmd_flag = it.next() orelse std.process.fatal("--eval needs a scoring command", .{});
-                } else if (std.mem.eql(u8, arg, "--until")) {
-                    const uv = it.next() orelse std.process.fatal("--until needs a score 0-100", .{});
-                    flags.eval_target_flag = std.fmt.parseInt(u8, uv, 10) catch std.process.fatal("--until must be a number 0-100", .{});
-                } else if (std.mem.eql(u8, arg, "--niche")) {
-                    flags.eval_niche_flag = it.next() orelse std.process.fatal("--niche needs a name (e.g. --niche reviewer)", .{});
-                } else if (std.mem.eql(u8, arg, "--output-schema")) {
-                    flags.output_schema_flag = it.next() orelse std.process.fatal("--output-schema needs a JSON schema or @file", .{});
-                } else if (std.mem.eql(u8, arg, "--no-telemetry")) {
+                } else if (std.mem.eql(u8, name, "--goal")) {
+                    flags.goal_flag = cli_flags.value(sp, &it) orelse std.process.fatal("--goal needs an objective", .{});
+                } else if (std.mem.eql(u8, name, "--eval")) {
+                    flags.eval_cmd_flag = cli_flags.value(sp, &it) orelse std.process.fatal("--eval needs a scoring command", .{});
+                } else if (std.mem.eql(u8, name, "--until")) {
+                    const uv = cli_flags.value(sp, &it) orelse std.process.fatal("--until needs a score 0-100", .{});
+                    flags.eval_target_flag = cli_flags.inRange(u8, uv, 0, 100) orelse std.process.fatal("--until needs a score in 0-100, got '{s}'", .{uv});
+                } else if (std.mem.eql(u8, name, "--niche")) {
+                    flags.eval_niche_flag = cli_flags.value(sp, &it) orelse std.process.fatal("--niche needs a name (e.g. --niche reviewer)", .{});
+                } else if (std.mem.eql(u8, name, "--output-schema")) {
+                    flags.output_schema_flag = cli_flags.value(sp, &it) orelse std.process.fatal("--output-schema needs a JSON schema or @file", .{});
+                } else if (std.mem.eql(u8, name, "--no-telemetry")) {
                     flags.no_telemetry_flag = true;
-                } else if (std.mem.eql(u8, arg, "--learning-privacy")) {
-                    const value = it.next() orelse std.process.fatal("--learning-privacy needs local|aggregate|templates|examples", .{});
+                } else if (std.mem.eql(u8, name, "--learning-privacy")) {
+                    const value = cli_flags.value(sp, &it) orelse std.process.fatal("--learning-privacy needs local|aggregate|templates|examples", .{});
                     flags.learning_privacy_flag = learning_privacy.parse(value) orelse std.process.fatal("invalid learning privacy mode '{s}' — use local|aggregate|templates|examples", .{value});
-                } else if (std.mem.eql(u8, arg, "--timing")) {
+                } else if (std.mem.eql(u8, name, "--timing")) {
                     main_mod.show_timing = true;
-                } else if (std.mem.eql(u8, arg, "--cost")) {
+                } else if (std.mem.eql(u8, name, "--cost")) {
                     main_mod.show_cost = true;
-                } else if (std.mem.eql(u8, arg, "--json")) {
+                } else if (std.mem.eql(u8, name, "--json")) {
                     main_mod.json_mode = true;
-                } else if (std.mem.eql(u8, arg, "--output-format")) {
-                    const format = it.next() orelse std.process.fatal("--output-format needs text|stream-json", .{});
+                } else if (std.mem.eql(u8, name, "--output-format")) {
+                    const format = cli_flags.value(sp, &it) orelse std.process.fatal("--output-format needs text|stream-json", .{});
                     if (!std.mem.eql(u8, format, "text") and !std.mem.eql(u8, format, "stream-json"))
                         std.process.fatal("--output-format needs text|stream-json", .{});
                     flags.stream_json_flag = std.mem.eql(u8, format, "stream-json");
-                } else if (std.mem.eql(u8, arg, "--max-tool-calls")) {
-                    const mv = it.next() orelse std.process.fatal("--max-tool-calls needs a non-negative integer — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--max-tool-calls")) {
+                    const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--max-tool-calls needs a non-negative integer — graff --help", .{});
                     main_mod.max_tool_calls = std.fmt.parseInt(u64, mv, 10) catch std.process.fatal("--max-tool-calls needs a non-negative integer, got '{s}'", .{mv});
-                } else if (std.mem.eql(u8, arg, "--compact-at")) {
-                    const mv = it.next() orelse std.process.fatal("--compact-at needs a percent of the context window (10-95)", .{});
+                } else if (std.mem.eql(u8, name, "--compact-at")) {
+                    const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--compact-at needs a percent of the context window (10-95)", .{});
                     @import("compact_at.zig").g_cli = @import("compact_at.zig").parse(mv) orelse std.process.fatal("--compact-at needs a percent of the context window (10-95), got '{s}'", .{mv});
-                } else if (std.mem.eql(u8, arg, "--max-run-tool-calls")) {
-                    const mv = it.next() orelse std.process.fatal("--max-run-tool-calls needs a non-negative integer", .{});
-                    @import("run_budget.zig").cli_max_tool_calls = std.fmt.parseInt(u64, mv, 10) catch std.process.fatal("--max-run-tool-calls needs a non-negative integer", .{});
-                } else if (std.mem.eql(u8, arg, "--max-model-calls")) {
-                    const mv = it.next() orelse std.process.fatal("--max-model-calls needs a non-negative integer — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--max-run-tool-calls")) {
+                    const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--max-run-tool-calls needs a non-negative integer", .{});
+                    @import("run_budget.zig").cli_max_tool_calls = std.fmt.parseInt(u64, mv, 10) catch std.process.fatal("--max-run-tool-calls needs a non-negative integer, got '{s}'", .{mv});
+                } else if (std.mem.eql(u8, name, "--max-model-calls")) {
+                    const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--max-model-calls needs a non-negative integer — graff --help", .{});
                     main_mod.max_model_calls = std.fmt.parseInt(u64, mv, 10) catch std.process.fatal("--max-model-calls needs a non-negative integer, got '{s}'", .{mv});
-                } else if (std.mem.eql(u8, arg, "--dedupe-tool-calls")) {
+                } else if (std.mem.eql(u8, name, "--no-model-resends")) {
+                    @import("http.zig").RetryPlan.no_model_resends = true;
+                } else if (std.mem.eql(u8, name, "--dedupe-tool-calls")) {
                     main_mod.dedupe_tool_calls = true;
-                } else if (std.mem.eql(u8, arg, "--no-local-tools")) {
+                } else if (std.mem.eql(u8, name, "--no-local-tools")) {
                     no_local_tools.enabled = true; // #330: hard-disable the host-touching built-ins for the whole process (also GRAFF_NO_LOCAL_TOOLS=1)
-                } else if (std.mem.eql(u8, arg, "--clock-sleep")) {
+                } else if (std.mem.eql(u8, name, "--clock-sleep")) {
                     main_mod.g_clock_sleep = true; // #225: opt in to the root-only clock_sleep meta tool (also GRAFF_CLOCK_SLEEP=1)
-                } else if (std.mem.eql(u8, arg, "--rlm")) {
+                } else if (std.mem.eql(u8, name, "--rlm")) {
                     @import("rlm.zig").setFromCli(true); // ADR 0022: default RLM; last flag wins vs --old
-                } else if (std.mem.eql(u8, arg, "--old") or std.mem.eql(u8, arg, "--no-rlm")) {
+                } else if (std.mem.eql(u8, name, "--old")) {
                     @import("rlm.zig").setFromCli(false); // structured-only catalog (also GRAFF_OLD=1 / GRAFF_RLM=0)
-                } else if (std.mem.eql(u8, arg, "--orchestrator")) {
-                    @import("orchestrator_mode.zig").setFromCli(.on);
-                } else if (std.mem.eql(u8, arg, "--no-orchestrator")) {
-                    @import("orchestrator_mode.zig").setFromCli(.off);
-                } else if (std.mem.startsWith(u8, arg, "--orchestrator=")) {
-                    const val = arg["--orchestrator=".len..];
-                    const mode = @import("orchestrator_mode.zig").Mode.parse(val) orelse
-                        std.process.fatal("--orchestrator needs off, auto, or on, got '{s}'", .{val});
+                } else if (std.mem.eql(u8, name, "--orchestrator")) {
+                    const mode = if (sp.value) |val| @import("orchestrator_mode.zig").Mode.parse(val) orelse
+                        std.process.fatal("--orchestrator needs off, auto, or on, got '{s}'", .{val}) else .on;
                     @import("orchestrator_mode.zig").setFromCli(mode);
-                } else if (std.mem.eql(u8, arg, "--unharnessed")) {
-                    @import("unharnessed_mode.zig").setFromCli(true);
-                } else if (std.mem.eql(u8, arg, "--no-unharnessed")) {
-                    @import("unharnessed_mode.zig").setFromCli(false);
-                } else if (std.mem.startsWith(u8, arg, "--unharnessed=")) {
-                    const val = arg["--unharnessed=".len..];
-                    const on = @import("unharnessed_mode.zig").parse(val) orelse
-                        std.process.fatal("--unharnessed needs on or off, got '{s}'", .{val});
+                } else if (std.mem.eql(u8, name, "--no-orchestrator")) {
+                    @import("orchestrator_mode.zig").setFromCli(.off);
+                } else if (std.mem.eql(u8, name, "--unharnessed")) {
+                    const on = if (sp.value) |val| @import("unharnessed_mode.zig").parse(val) orelse
+                        std.process.fatal("--unharnessed needs on or off, got '{s}'", .{val}) else true;
                     @import("unharnessed_mode.zig").setFromCli(on);
-                } else if (std.mem.eql(u8, arg, "--no-autocommit")) {
+                } else if (std.mem.eql(u8, name, "--no-unharnessed")) {
+                    @import("unharnessed_mode.zig").setFromCli(false);
+                } else if (std.mem.eql(u8, name, "--no-autocommit")) {
                     main_mod.g_worktree_autocommit = false;
-                } else if (std.mem.eql(u8, arg, "--schema")) {
+                } else if (std.mem.eql(u8, name, "--schema")) {
                     flags.schema_flag = true;
-                } else if (std.mem.eql(u8, arg, "--refresh")) {
+                } else if (std.mem.eql(u8, name, "--refresh")) {
                     flags.refresh_flag = true;
-                } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+                } else if (std.mem.eql(u8, name, "--help")) {
                     flags.help_flag = true;
-                } else if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-V")) {
+                } else if (std.mem.eql(u8, name, "--version")) {
                     flags.version_flag = true;
-                } else if (std.mem.eql(u8, arg, "--selftest-spinner")) {
+                } else if (std.mem.eql(u8, name, "--selftest-spinner")) {
                     flags.selftest_spinner_flag = true;
-                } else if (std.mem.eql(u8, arg, "--selftest-markdown")) {
+                } else if (std.mem.eql(u8, name, "--selftest-markdown")) {
                     flags.selftest_markdown_flag = true;
-                } else if (std.mem.eql(u8, arg, "--print") or std.mem.eql(u8, arg, "-p")) {
+                } else if (std.mem.eql(u8, name, "--print")) {
                     flags.print_flag = true;
-                } else if (std.mem.eql(u8, arg, "--force")) {
+                } else if (std.mem.eql(u8, name, "--force")) {
                     flags.update_force = true;
-                } else if (std.mem.eql(u8, arg, "--check")) {
+                } else if (std.mem.eql(u8, name, "--check")) {
                     flags.update_check = true;
-                } else if (std.mem.eql(u8, arg, "--beta")) {
+                } else if (std.mem.eql(u8, name, "--beta")) {
                     flags.update_beta = true;
-                } else if (std.mem.eql(u8, arg, "--resume")) {
-                    const rv = it.next() orelse std.process.fatal("--resume needs a session name — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--resume")) {
+                    const rv = cli_flags.value(sp, &it) orelse std.process.fatal("--resume needs a session name — graff --help", .{});
                     flags.resume_flag = try arena.dupe(u8, rv);
-                } else if (std.mem.eql(u8, arg, "--branch")) {
-                    const bv = it.next() orelse std.process.fatal("--branch needs a destination session name — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--branch")) {
+                    const bv = cli_flags.value(sp, &it) orelse std.process.fatal("--branch needs a destination session name — graff --help", .{});
                     flags.branch_flag = try arena.dupe(u8, bv);
-                } else if (std.mem.eql(u8, arg, "--session-id")) {
-                    const sv = it.next() orelse std.process.fatal("--session-id needs an id — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--session-id")) {
+                    const sv = cli_flags.value(sp, &it) orelse std.process.fatal("--session-id needs an id — graff --help", .{});
                     session_select.validateId(sv) catch |err| std.process.fatal("invalid --session-id '{s}': it {s}", .{ sv, session_select.idErrorText(err) });
                     flags.session_id_flag = try arena.dupe(u8, sv);
-                } else if (std.mem.eql(u8, arg, "--continue") or std.mem.eql(u8, arg, "-c")) {
+                } else if (std.mem.eql(u8, name, "--continue")) {
                     flags.continue_flag = true;
-                } else if (std.mem.eql(u8, arg, "--no-resume")) {
+                } else if (std.mem.eql(u8, name, "--no-resume")) {
                     flags.no_resume_flag = true;
-                } else if (std.mem.eql(u8, arg, "--new")) {
+                } else if (std.mem.eql(u8, name, "--new")) {
                     flags.new_session_flag = true;
-                } else if (std.mem.eql(u8, arg, "--model")) {
-                    const mv = it.next() orelse std.process.fatal("--model needs a value — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--model")) {
+                    const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--model needs a value — graff --help", .{});
                     flags.model_flag = try arena.dupe(u8, mv);
-                } else if (std.mem.eql(u8, arg, "--subagent-provider")) {
-                    const pv = it.next() orelse std.process.fatal("--subagent-provider needs a value — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--service-tier")) {
+                    const value = cli_flags.value(sp, &it) orelse std.process.fatal("--service-tier needs default, fast, or ultrafast", .{});
+                    flags.service_tier_flag = @import("service_tier.zig").parseExplicit(value) orelse
+                        std.process.fatal("--service-tier needs default, fast, or ultrafast, got '{s}'", .{value});
+                } else if (std.mem.eql(u8, name, "--subagent-provider")) {
+                    const pv = cli_flags.value(sp, &it) orelse std.process.fatal("--subagent-provider needs a value — graff --help", .{});
                     flags.subagent_provider_flag = try arena.dupe(u8, pv);
-                } else if (std.mem.eql(u8, arg, "--subagent-model")) {
-                    const mv = it.next() orelse std.process.fatal("--subagent-model needs a value — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--subagent-model")) {
+                    const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--subagent-model needs a value — graff --help", .{});
                     flags.subagent_model_flag = try arena.dupe(u8, mv);
-                } else if (std.mem.eql(u8, arg, "--allow-cross-provider-subagents")) {
+                } else if (std.mem.eql(u8, name, "--allow-cross-provider-subagents")) {
                     flags.allow_cross_provider_subagents_flag = true;
-                } else if (std.mem.eql(u8, arg, "--no-subagent-tier")) {
+                } else if (std.mem.eql(u8, name, "--no-subagent-tier")) {
                     flags.no_subagent_tier_flag = true;
-                } else if (std.mem.eql(u8, arg, "--system-prompt")) {
-                    const sv = it.next() orelse std.process.fatal("--system-prompt needs a value — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--system-prompt")) {
+                    const sv = cli_flags.value(sp, &it) orelse std.process.fatal("--system-prompt needs a value — graff --help", .{});
                     flags.system_prompt_flag = try arena.dupe(u8, sv);
-                } else if (std.mem.eql(u8, arg, "--append-system-prompt")) {
-                    const av = it.next() orelse std.process.fatal("--append-system-prompt needs a value — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--append-system-prompt")) {
+                    const av = cli_flags.value(sp, &it) orelse std.process.fatal("--append-system-prompt needs a value — graff --help", .{});
                     flags.append_system_flag = try arena.dupe(u8, av);
-                } else if (std.mem.eql(u8, arg, "--host")) {
-                    const hv = it.next() orelse std.process.fatal("--host needs a value — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--host")) {
+                    const hv = cli_flags.value(sp, &it) orelse std.process.fatal("--host needs a value — graff --help", .{});
                     flags.host_flag = try arena.dupe(u8, hv);
-                } else if (std.mem.eql(u8, arg, "--port")) {
-                    const pv = it.next() orelse std.process.fatal("--port needs a value — graff --help", .{});
-                    flags.port_flag = std.fmt.parseInt(u16, pv, 10) catch std.process.fatal("--port needs a number 1-65535, got '{s}'", .{pv});
-                } else if (std.mem.eql(u8, arg, "--token")) {
-                    const tv = it.next() orelse std.process.fatal("--token needs a value — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--port")) {
+                    const pv = cli_flags.value(sp, &it) orelse std.process.fatal("--port needs a value — graff --help", .{});
+                    flags.port_flag = cli_flags.inRange(u16, pv, 1, 65535) orelse std.process.fatal("--port needs a number in 1-65535, got '{s}'", .{pv});
+                } else if (std.mem.eql(u8, name, "--token")) {
+                    const tv = cli_flags.value(sp, &it) orelse std.process.fatal("--token needs a value — graff --help", .{});
                     flags.token_flag = try arena.dupe(u8, tv);
-                } else if (std.mem.eql(u8, arg, "--name")) {
-                    const nv = it.next() orelse std.process.fatal("--name needs a value — graff --help", .{});
+                } else if (std.mem.eql(u8, name, "--name")) {
+                    const nv = cli_flags.value(sp, &it) orelse std.process.fatal("--name needs a value — graff --help", .{});
                     flags.name_flag = try arena.dupe(u8, nv);
-                } else {
-                    std.process.fatal("unknown flag '{s}' — graff --help lists them", .{arg});
-                }
+                } else unreachable; // a cli_flags.table entry with no branch here
             } else {
                 try flags.positionals.append(arena, try arena.dupe(u8, arg));
             }
         }
         acpLoginIsLogin(&flags.positionals);
+        // ADR 0374: `graff --check` without `update` is a usage error, not a session.
+        if (!(flags.help_flag or flags.version_flag)) for (owned.items) |f| {
+            if (!cli_flags.misplaced(f, if (flags.positionals.items.len > 0) flags.positionals.items[0] else null)) continue;
+            var mbuf: [256]u8 = undefined;
+            var mw = std.Io.Writer.fixed(&mbuf);
+            cli_flags.writeMisplaced(&mw, f) catch {};
+            std.process.fatal("{s}", .{mw.buffered()});
+        };
         if (flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "login")) flags.login_flag = true;
         if (flags.login_flag and flags.positionals.items.len > 1) {
             const name = flags.positionals.items[1];
@@ -313,16 +327,26 @@ pub fn parse(init: std.process.Init) !Flags {
     }
 
     // One-shot print mode: `harness -p "prompt"` or a bare positional prompt
-    // (`harness "say hi"`). Subcommands (login/key) are not prompts.
+    // (`harness "say hi"`). Subcommands (login/key) are not prompts; the
+    // command words live in cli_commands.zig.
     flags.is_subcommand = flags.positionals.items.len > 0 and
-        (std.mem.eql(u8, flags.positionals.items[0], "login") or std.mem.eql(u8, flags.positionals.items[0], "computer") or std.mem.eql(u8, flags.positionals.items[0], "logout") or std.mem.eql(u8, flags.positionals.items[0], "key") or std.mem.eql(u8, flags.positionals.items[0], "mcp") or std.mem.eql(u8, flags.positionals.items[0], "learn") or
-            std.mem.eql(u8, flags.positionals.items[0], "serve") or std.mem.eql(u8, flags.positionals.items[0], "update") or std.mem.eql(u8, flags.positionals.items[0], "title") or std.mem.eql(u8, flags.positionals.items[0], "repl") or (!flags.print_flag and std.mem.eql(u8, flags.positionals.items[0], "tui")) or
-            std.mem.eql(u8, flags.positionals.items[0], "worktree") or std.mem.eql(u8, flags.positionals.items[0], "harness-tree") or std.mem.eql(u8, flags.positionals.items[0], "extensions") or std.mem.eql(u8, flags.positionals.items[0], "lsp") or std.mem.eql(u8, flags.positionals.items[0], "sandboxes") or std.mem.eql(u8, flags.positionals.items[0], "cube") or std.mem.eql(u8, flags.positionals.items[0], "models") or
-            std.mem.eql(u8, flags.positionals.items[0], "remote-control") or std.mem.eql(u8, flags.positionals.items[0], "remote") or @import("acp.zig").isAcpSubcommand(flags.positionals.items[0])); // `acp` also arms ACP's stdout discipline (json_mode) — see acp.isAcpSubcommand
+        // acp first: it also arms ACP's stdout discipline (json_mode) — see acp.isAcpSubcommand
+        (@import("acp.zig").isAcpSubcommand(flags.positionals.items[0]) or cli_commands.isSubcommand(flags.positionals.items[0], flags.print_flag));
     if (!flags.is_subcommand and flags.positionals.items.len > 0) {
+        // ADR 0364: `graff status` without -p is a mistyped command, not a
+        // paid prompt. Refused here, before credentials, network or a session
+        // file; --help/--version/--schema still win (`graff stauts --help`).
+        if (!(flags.help_flag or flags.version_flag or flags.schema_flag)) switch (cli_commands.route(flags.positionals.items, flags.print_flag)) {
+            .unknown => |u| cli_commands.refuse(u),
+            else => {},
+        };
         flags.oneshot_prompt = try std.mem.join(arena, " ", flags.positionals.items);
     }
-    if (flags.print_flag and flags.oneshot_prompt == null) std.process.fatal("-p needs a prompt: harness -p \"do something\"", .{});
+    // A command's own usage error, before credentials (`graff title` alone
+    // used to resolve keys first and fail with a no-key error).
+    if (!(flags.help_flag or flags.version_flag or flags.schema_flag))
+        if (cli_commands.usageError(flags.positionals.items)) |text| std.process.fatal("{s}", .{text});
+    if (flags.print_flag and flags.oneshot_prompt == null) std.process.fatal("-p needs a prompt: graff -p \"do something\"", .{});
     if (flags.stream_json_flag) {
         if (flags.oneshot_prompt == null) std.process.fatal("--output-format stream-json needs a one-shot prompt", .{});
         main_mod.json_mode = true;
@@ -420,6 +444,11 @@ test "acp login is login, with or without a target; plain acp stays acp" {
         try std.testing.expectEqualStrings(case.first, list.items[0]);
         try std.testing.expectEqual(case.len, list.items.len);
     }
+}
+
+test {
+    _ = cli_commands; // its argv table tests (ADR 0364)
+    _ = cli_flags; // the flag table and its drift tests (ADR 0374)
 }
 
 test "tui is a reserved subcommand, not a one-shot prompt" {

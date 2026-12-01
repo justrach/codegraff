@@ -5,7 +5,7 @@
 //! cannot portably sync directory handles). The snapshot inode is never swapped.
 //! finish() does not dir-sync after the in-place snapshot pwrite: file.sync
 //! covers that inode. The journal still syncs before rename, the directory
-//! after journal publish, and the directory after journal unlink (ADR 0352).
+//! after journal publish, and the directory after journal unlink (ADR 0378).
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;

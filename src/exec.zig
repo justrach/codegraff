@@ -84,6 +84,12 @@ fn learningArgv(argv: *[10][]const u8, exe_path: []const u8, contribute: bool) u
 
 pub fn execTool(ctx: ToolCtx, call: ToolCall) ToolOutput {
     if (ctx.run_budget) |budget| if (budget.toolRefusal(ctx.gpa, ctx.tracer)) |denied| return denied;
+    return execReservedTool(ctx, call);
+}
+
+/// A batch pre-reserves each member's tool budget. Dispatch still evaluates
+/// its effective input against the same hard policy, hooks and tool gates.
+pub fn execReservedTool(ctx: ToolCtx, call: ToolCall) ToolOutput {
     const t0: Io.Timestamp = .now(ctx.io, .awake);
     // #255: reserved before any gate/dispatch runs so tool_started/
     // tool_finished bracket the whole call, including a gate denial below.
@@ -190,7 +196,7 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
         };
         defer prepared.deinit(gpa);
         if (@import("mcp_run_task_guard.zig").preflight(gpa, io, ctx, reg, call.name, call.input)) |refusal| return refusal;
-        const r = reg.callAt(gpa, call.name, prepared.value, ctx.call_seq) catch |err| {
+        const r = reg.callAt(gpa, call.name, prepared.value, ctx.call_seq, ctx.nanocua_turn) catch |err| {
             codedbpro_report.onFailure(ctx, call.name, @errorName(err));
             return failure(gpa, err);
         };
@@ -399,7 +405,13 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
         return @import("rlm.zig").exec(rlm_ctx, input);
     }
     if (local_tools.isLocal(call.name)) return local_tools.exec(gpa, io, call.name, input);
+    if (std.mem.eql(u8, call.name, "report_finding")) return @import("worker_events.zig").send(ctx, input);
     if (std.mem.eql(u8, call.name, "agent_output")) {
+        if (input == .object) if (input.object.get("mode")) |mode| {
+            if (mode == .string and std.mem.eql(u8, mode.string, "next")) return @import("worker_events.zig").next(ctx, input);
+            if (mode != .null and (mode != .string or (mode.string.len != 0 and !std.mem.eql(u8, mode.string, "all"))))
+                return .{ .text = try gpa.dupe(u8, "agent_output: mode must be all or next"), .is_error = true };
+        };
         const wait_ms: u64 = @intCast(@max(intField(input, "wait_ms") orelse 0, 0));
         if (input == .object) if (input.object.get("ids")) |ids| if (ids == .array) return @import("subagent_interactive.zig").outputMany(ctx, ids.array.items, wait_ms);
         const id = intField(input, "id") orelse return missingArg(gpa, "id");

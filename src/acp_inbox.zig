@@ -224,6 +224,16 @@ pub const Inbox = struct {
         }
         const req = proto.requestFromValue(parsed_val);
         if (req) |r| {
+            // A child cancel is independent of the root turn, including after it idles.
+            // Resolve it before taking the inbox lock so it cannot cancel a sibling.
+            if (@import("acp_v2.zig").on() and r.id == null and std.mem.eql(u8, r.method, "session/cancel")) {
+                if (r.params) |p| if (p == .object) if (@import("util.zig").strFieldObj(p.object, "sessionId")) |sid| {
+                    if (@import("acp_v2_activity.zig").cancelChild(self.io, sid)) {
+                        _ = @import("subagent_acp_job.zig").cancelQueued(self.io, sid);
+                        return;
+                    }
+                };
+            }
             if ((std.mem.eql(u8, r.method, "session/prompt") or std.mem.eql(u8, r.method, "_session/steering")) and self.trySteer(arena.allocator(), r)) return;
             if (std.mem.eql(u8, r.method, "graff/agents") and self.tryLiveAgents(arena.allocator(), r)) return;
         }
@@ -243,7 +253,7 @@ pub const Inbox = struct {
                 if (self.session_id) |current| {
                     if (sid == null or std.mem.eql(u8, sid.?, current)) {
                         self.cancelled = true;
-                        self.cancel_kind = cancel_source.fromAcp(r.params);
+                        self.cancel_kind = if (closing) .acp_client else cancel_source.fromAcp(r.params);
                         if (self.active) cancel_source.cancel(self.cancel_kind);
                         acp_ask.cancelIfWaiting();
                         if (self.permission) |bridge| bridge.cancel();
@@ -333,6 +343,26 @@ test "ACP cancel interrupts active turn and does not cancel its successor" {
     try inbox.accept("{\"method\":\"session/cancel\"}");
     inbox.begin();
     try std.testing.expect(!Agent.esc_cancel.load(.acquire));
+}
+
+test "#1611 ACP lifecycle close and explicit Stop retain different cancellation sources" {
+    var reader: Io.Reader = .fixed("");
+    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
+    defer inbox.deinit();
+    defer cancel_source.clear();
+    try inbox.accept("{\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\"}}");
+    inbox.begin();
+    try inbox.accept("{\"id\":9,\"method\":\"session/close\",\"params\":{\"sessionId\":\"s\"}}");
+    try std.testing.expect(Agent.esc_cancel.load(.acquire));
+    try std.testing.expectEqual(cancel_source.Source.acp_client, cancel_source.take(null));
+    inbox.end();
+
+    cancel_source.clear();
+    try inbox.accept("{\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\"}}");
+    inbox.begin();
+    try inbox.accept("{\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s\",\"_meta\":{\"graff/cancelSource\":\"user\"}}}");
+    try std.testing.expect(Agent.esc_cancel.load(.acquire));
+    try std.testing.expectEqual(cancel_source.Source.acp_cancel, cancel_source.take(null));
 }
 
 test "session/answer fills the ask mailbox without queueing a line" {

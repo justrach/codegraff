@@ -1,10 +1,31 @@
 //! Build-time CLI changelog. Keep all release notes intact.
 
-/// Shown under `graff --version` — a terse "what's new" for recent releases.
+/// Printed by `graff changelog` — a terse "what's new" for recent releases.
+/// (`graff --version` is one line since ADR 0364.)
 /// Keep it short and current; bump alongside the version each release.
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.86
+    \\  • Failing subcommands exit 1 on stderr; every flag takes --flag=value; flags are checked against their command and range (#1952).
+    \\  • Compact on time in orchestrator mode and report compactions that need no model call (#1948).
+    \\  • Fix a release-build panic in the compaction mixture; hosted compaction input skips harness notices (#1951).
+    \\  • Subagents respect a declined call, report as unverified claims, and keep read-only personas read-only (#1949).
+    \\  • Give newer planner models their working guidance (#1950).
+    \\
+    \\0.302.74.85
+    \\  • Follow live workers, linked handoffs and background progress in ACP v2 Preview. ACP v1 remains the default.
+    \\  • Keep terminal tools moving while background workers run on a small CPU pool.
+    \\  • Refuse bare unknown commands; print one line for --version.
+    \\
+    \\0.302.74.84
+    \\  • Compare worker reuse with the offline roster grid or replay saved attempts.
+    \\
+    \\0.302.74.82
+    \\  • Select a service tier at launch or for delegated work.
+    \\  • Preserve context counts across reloads and report delegated worker failures.
+    \\  • Tie computer input to its approved turn and manage the installed MCP service.
+    \\
     \\0.302.74.81
     \\  • Reject corrupt PNG attachments without aborting the turn; skip them when loading saved sessions (#1926).
     \\

@@ -207,7 +207,6 @@ const serve = @import("serve.zig");
 const remote_control = @import("remote_control.zig"); // #722: serve without a listener
 const remote_client = @import("remote_client.zig"); // #722: `graff remote …`
 const main_mod = @import("main.zig");
-
 /// The session-child settings `graff serve` and `graff remote-control` share:
 /// both spawn the same `<exe> --json` children from the same flags.
 fn serveConfig(flags: args.Flags, environ: anytype) serve.ServeConfig {
@@ -217,6 +216,7 @@ fn serveConfig(flags: args.Flags, environ: anytype) serve.ServeConfig {
         .token = flags.token_flag orelse environ.get("HARNESS_SERVE_TOKEN") orelse environ.get("GRAFF_SERVE_TOKEN"),
         .yolo = flags.yolo_flag,
         .model = flags.model_flag,
+        .service_tier = flags.service_tier_flag,
         .subagent_provider = flags.subagent_provider_flag,
         .subagent_model = flags.subagent_model_flag,
         .allow_cross_provider_subagents = flags.allow_cross_provider_subagents_flag,
@@ -260,12 +260,12 @@ pub fn catalogCommand(name: []const u8) CatalogCommand {
 /// should return immediately without going any further (credential
 /// resolution, Agent construction, the REPL/turn loop, ...).
 pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process.Init, flags: args.Flags) !bool {
-    // `--help` / `--version`: handled before any subcommand dispatch, so
-    // `harness login --help` prints usage instead of starting an OAuth flow.
-    if (flags.help_flag or flags.version_flag) {
+    // `--help` / `--version` / `graff changelog`: before any subcommand dispatch,
+    // so `harness login --help` prints usage instead of starting an OAuth flow.
+    if (@import("cli_text.zig").requested(flags)) |text| {
         var hbuf: [4096]u8 = undefined;
         var hw = Io.File.stdout().writer(io, &hbuf);
-        try @import("cli_text.zig").print(gpa, &hw.interface, flags.help_flag, main_mod.harness_version);
+        try @import("cli_text.zig").print(gpa, &hw.interface, text, main_mod.harness_version);
         try hw.interface.flush();
         return true;
     }
@@ -500,10 +500,8 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
         const home = keys_cli.homeEnv(init.environ_map) orelse std.process.fatal("no HOME/USERPROFILE", .{});
         const codex_home = oauth.codexHomeDir(arena, home) orelse "";
         const codex_auth = oauth.loadCodexAuthFrom(io, arena, codex_home);
-        const refreshing = catalog == .refresh or (flags.positionals.items.len > 1 and
-            (std.mem.eql(u8, flags.positionals.items[1], "refresh") or
-                std.mem.eql(u8, flags.positionals.items[1], "--refresh") or
-                std.mem.eql(u8, flags.positionals.items[1], "update")));
+        const refreshing = catalog == .refresh or flags.refresh_flag or (flags.positionals.items.len > 1 and
+            (std.mem.eql(u8, flags.positionals.items[1], "refresh") or std.mem.eql(u8, flags.positionals.items[1], "update")));
         models_cache.loadCodexCatalog(
             io,
             gpa,

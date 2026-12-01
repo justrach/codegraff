@@ -17,6 +17,7 @@ pub const Draft = struct {
     model: ?[]const u8 = null,
     tier: ?[]const u8 = null,
     effort: ?[]const u8 = null,
+    read_only: bool = false,
 };
 
 pub fn stemOf(filename: []const u8) []const u8 {
@@ -93,6 +94,7 @@ fn applyField(d: *Draft, key: []const u8, val: []const u8) void {
     if (std.mem.eql(u8, key, "effort") or std.mem.eql(u8, key, "model_reasoning_effort"))
         d.effort = if (val.len > 0) val else null;
     if (std.mem.eql(u8, key, "isolation")) d.isolation = if (val.len > 0) val else null;
+    if (std.mem.eql(u8, key, "read_only")) d.read_only = std.mem.eql(u8, val, "true");
     if (std.mem.eql(u8, key, "score")) d.score = std.fmt.parseFloat(f64, val) catch null;
     // sandbox_mode is Codex's permission axis, not graff isolation. Accept so
     // a copied file still loads; only honor it when the value is already one
@@ -272,6 +274,7 @@ const known_keys = [_][]const u8{
     "effort",
     "model_reasoning_effort",
     "isolation",
+    "read_only",
     "score",
     "sandbox_mode",
 };
@@ -293,6 +296,8 @@ fn validValue(key: []const u8, val: []const u8) ?[]const u8 {
             if (std.mem.eql(u8, val, ok)) return null;
         }
         return "expected 'none', 'low', 'medium', 'high', 'xhigh', or 'max'";
+    } else if (std.mem.eql(u8, key, "read_only")) {
+        if (!std.mem.eql(u8, val, "true") and !std.mem.eql(u8, val, "false")) return "expected 'true' or 'false'";
     } else if (std.mem.eql(u8, key, "score")) {
         _ = std.fmt.parseFloat(f64, val) catch return "expected a numeric score";
     }

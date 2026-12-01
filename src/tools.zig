@@ -28,6 +28,7 @@ pub const ToolCall = struct {
     args_ok: bool = true,
     /// With !args_ok: the response stopped while this call streamed (#1218).
     cut: bool = false,
+    read_focus: ?[]const u8 = null, // engine-only; focus a large parent-requested worker read
 };
 
 /// A tool's outcome, arena-owned, ready to wire into either format.
@@ -84,6 +85,7 @@ pub const json_args = @import("json_args.zig");
 
 pub const ToolOutput = struct {
     text: []u8 = &.{}, // gpa-owned
+    background_agent_id: ?u32 = null, // native spawn receipt; never parse a display label for a job id
     is_error: bool = false,
     cancelled: bool = false, // ended by user Esc, not by failing (#266)
     pending: bool = false, // asynchronous work has no terminal result yet
@@ -123,12 +125,20 @@ pub const ToolCtx = struct {
     subagent_provider: ?Provider = null,
     subagent_cross_provider: bool = false,
     subagent_feedback: ?*@import("subagent_feedback.zig").Inbox = null,
+    early_findings: bool = false, // opt in for this direct background launch only
+    batch_member: bool = false, // batch makes one park/wait decision after registering its children
+    prepaid_handoff_wait: bool = false, // internal: the batch already reserved its consumer's one collect permit
+    explicit_background: bool = false, // caller explicitly requested a detached scalar launch
     worker_family: []const u8 = "",
     worker_id: ?[]const u8 = null,
     retained_worker: ?*@import("subagent_retained.zig").State = null,
+    worker_handoff: ?@import("worker_handoff.zig").Data = null,
+    worker_read_files: []const []const u8 = &.{}, // one dispatch only, never inherited by the worker's tools
     interactive_children: bool = false,
+    joined_resume: bool = false, // report content and inspection metadata have distinct fields
     session_name: []const u8 = "",
     registry: ?*mcp.Registry,
+    nanocua_turn: ?*@import("nanocua_turn.zig").Turn = null,
     from_sub: bool,
     rlm_host: bool = false, // ADR 0238: a host call from inside an rlm script (its MCP result binds whole; rlm slims what it prints)
     has_eval: bool = false, // the root's --eval loop: escalation's strongest verifier
@@ -149,6 +159,7 @@ pub const ToolCtx = struct {
     parent_messages: []const std.json.Value = &.{}, // ADR 0232: the caller's history, read only while its tool batch runs
     parent_task: []const u8 = "", // ADR 0232: the user's prompts a spawned child sees as context
     fork_source: ?@import("subagent_history.zig").Snapshot = null,
+    worker_service_tier: @import("service_tier.zig").Tier = .standard,
     retain_children: bool = false, // explicit workflow retention, not inherited by judges
     synthesis: bool = false, // canonical workflow synthesis, not ordinary delegated work
     read_only_shell: bool = false, // ADR 0232: a read-only child's foreground shell runs under the seatbelt sandbox
@@ -324,6 +335,7 @@ pub fn failure(gpa: Allocator, err: anyerror) ToolOutput {
     // #122/#253: a bare error name is useless advice for an fd-limit hit — say
     // what it means and what helps. ulimit cannot fix SYSTEM-wide exhaustion.
     const text = (switch (err) {
+        error.WorkerServiceTierUnavailable => gpa.dupe(u8, "The resolved worker model and provider do not offer the requested service tier."),
         error.ProcessFdQuotaExceeded => gpa.dupe(u8, "error: ProcessFdQuotaExceeded — graff hit its open-file limit, usually from many parallel tools/subagents/MCP servers in one turn. Retry the failed calls sequentially (less parallel fan-out); if it recurs, raise the limit (`ulimit -n 4096`) before starting graff."),
         error.SystemFdQuotaExceeded => gpa.dupe(u8, "error: SystemFdQuotaExceeded — the SYSTEM-wide open-file table is full, so `ulimit` will not help. Wait for other processes to release files (or close some applications), then retry sequentially."),
         else => std.fmt.allocPrint(gpa, "error: {t}", .{err}),

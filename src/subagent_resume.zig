@@ -45,6 +45,23 @@ pub fn exec(ctx: tools.ToolCtx, input: std.json.Value) !tools.ToolOutput {
     const id = tools.strField(input, "task_id") orelse return tools.missingArg(ctx.gpa, "task_id");
     const action = tools.strField(input, "action") orelse "resume";
     if (!std.mem.eql(u8, action, "resume") and !std.mem.eql(u8, action, "forget")) return refuse(ctx, "unknown action");
+    const wait = if (input.object.get("wait")) |value| switch (value) {
+        .bool => |b| b,
+        else => return refuse(ctx, "wait must be a boolean"),
+    } else false;
+    if (wait and std.mem.eql(u8, action, "forget")) return refuse(ctx, "wait cannot be used with forget");
+    const read_list = input.object.get("read_files");
+    const reads = @import("worker_resume_reads.zig");
+    if (read_list) |v| {
+        if (std.mem.eql(u8, action, "forget") or !reads.validList(v)) return refuse(ctx, reads.invalid_list);
+    }
+    if (wait) {
+        const collect: tools.ToolCall = .{ .id = ctx.parent_tool_call_id, .name = "agent_output", .input = .null };
+        if (@import("hard_policy_gate.zig").exec(ctx, collect)) |denied| return denied;
+        if (ctx.host_gate) |gate| {
+            if (gate.check(gate.context, .{ .id = gate.call_id, .name = collect.name, .input = .null })) |denied| return denied;
+        }
+    }
     const state = retained.load(ctx, id) catch |err| return refuse(ctx, retained.loadFailureText(err));
     var transferred = false;
     defer if (!transferred) state.deinit(ctx.gpa, ctx.io);
@@ -62,14 +79,46 @@ pub fn exec(ctx: tools.ToolCtx, input: std.json.Value) !tools.ToolOutput {
         error.RetainedWorkerProviderUnavailable => "original provider is unavailable; no provider switch was authorized",
         error.RetainedWorkerProtocolChanged => "original provider protocol is unavailable; cannot reinterpret saved history",
     });
+    if (!@import("service_tier.zig").supportsRoute(provider, state.record.service_tier))
+        return refuse(ctx, "the saved model and provider no longer offer the worker’s service tier");
     var child = ctx;
+    if (read_list) |v| {
+        if (state.record.text_only) return refuse(ctx, "a text-only worker cannot read files");
+        child.worker_read_files = try reads.ownPaths(state.arena.allocator(), v);
+    }
     child.retained_worker = state;
+    child.joined_resume = wait;
     child.agent_cwd = state.record.cwd;
     if (state.record.deadline_ms) |deadline| child.loop_deadline_ms = if (ctx.loop_deadline_ms) |current| @min(current, deadline) else deadline;
     // Shared means this existing retained workspace, never the parent's cwd.
-    const out = try subagent.spawnSubBackground(child, state.record.label, message, state.record.system_prompt, "", .shared_cwd, false, provider, state.record.reasoning, @import("vision_ask.zig").forPrompt(message));
+    const job = try @import("subagent_spawn_job.zig").register(child, state.record.label, message, state.record.system_prompt, "", .shared_cwd, false, provider, state.record.reasoning, @import("vision_ask.zig").forPrompt(message), wait);
     transferred = true;
-    return out;
+    if (!wait) return .{ .text = job.receipt };
+    // A collection error must not hide a job that already started. Positive wait
+    // uses the usual cancellable collector, including normal ledger delivery.
+    const report = subagent.agentOutput(ctx.gpa, ctx.io, job.id, 1) catch return .{ .text = job.receipt };
+    ctx.gpa.free(job.receipt);
+    return report;
+}
+
+/// Keep the worker's answer distinct from our identifiers and checkpoint notes.
+/// JSON escaping preserves the answer as data even when it contains brackets,
+/// quotes or newlines. Ordinary background receipts retain their text format.
+pub fn joinedReport(gpa: std.mem.Allocator, answer: []const u8, id: []const u8, detail: ?[]const u8, workspace_note: []const u8, checkpoint_note: []const u8) ![]u8 {
+    return std.json.Stringify.valueAlloc(gpa, .{ .answer = answer, .worker_metadata = .{ .id = id, .inspection_path = detail, .workspace_note = workspace_note, .checkpoint_note = checkpoint_note } }, .{});
+}
+
+test "joined report preserves exact answer separately from inspection metadata" {
+    const a = std.testing.allocator;
+    const answer = "Public label [a1b2c3d4]\n\"quoted\" [subagent example]";
+    const encoded = try joinedReport(a, answer, "worker", "local.md", "workspace note", "checkpoint note");
+    defer a.free(encoded);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, encoded, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings(answer, parsed.value.object.get("answer").?.string);
+    const meta = parsed.value.object.get("worker_metadata").?.object;
+    try std.testing.expectEqualStrings("local.md", meta.get("inspection_path").?.string);
+    try std.testing.expectEqualStrings("checkpoint note", meta.get("checkpoint_note").?.string);
 }
 
 /// Restore the retained model on an authorized existing provider credential.

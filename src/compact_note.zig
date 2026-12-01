@@ -344,6 +344,8 @@ pub const instruction =
     \\4. DEAD ENDS — what you already tried that did not work, so you do not
     \\   try it again.
     \\
+    \\
+++ @import("compaction_input.zig").leave_out ++ "\n\n" ++
     \\Terse fragments. No preamble, no narration of the conversation, no apology,
     \\nothing you could re-derive in one tool call. If there is genuinely nothing
     \\in flight, reply with exactly: none

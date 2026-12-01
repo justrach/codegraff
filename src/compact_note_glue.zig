@@ -119,7 +119,7 @@ fn askModel(self: *Agent) ?[]const u8 {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const fork = cache_fork.shares(); // ADR 0220: the root's exact prefix, persona in the ask
-    var messages = agent_compact.cloneJsonArray(arena, self.messages) catch return null;
+    var messages = @import("compaction_input.zig").noteInput(arena, self.messages.items, fork) catch return null;
     const ask = if (fork) std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ compact_note.persona, compact_note.instruction }) catch return null else compact_note.instruction;
     messages.append(textMessage(arena, "user", ask) catch return null) catch return null;
     var agent: Agent = .{

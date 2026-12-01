@@ -31,6 +31,8 @@ harness under test spends model calls.
 
 For private solo, same-route-team and mixed-route comparisons on the paired fixtures, see [Private Worker Comparisons](WORKER-MATRIX.md). The four-arm example compares two routes alone and with their own workers. Summaries separate lead and worker rate estimates from native full cost; `--summarize` reads saved results offline without rerunning models. Preparation and offline regression checks make no model calls.
 
+Run `graff learn roster-grid` for a worker-reuse comparison without a login or live model calls. See [Worker reuse grid](ROSTER-GRID.md) for live evaluation and replay.
+
 For repeatable native Cursor comparisons, see [Cursor Comparisons](CURSOR-COMPARISON.md).
 The `argon` preset runs Argon through Codegraff versus Cursor at low effort;
 `xai-sub` runs Grok 4.7 through the xAI subscription versus Cursor at high effort.

@@ -1,4 +1,4 @@
-# 0352. Cut per-shell-call overhead without weakening crash safety
+# 0378. Cut per-shell-call overhead without weakening crash safety
 
 Status: accepted 2026-11-26
 

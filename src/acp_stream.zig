@@ -72,28 +72,8 @@ pub fn writeMessage(w: *Io.Writer, session_id: []const u8, text: []const u8) !vo
 }
 
 pub fn writeToolCall(w: *Io.Writer, session_id: []const u8, id: []const u8, name: []const u8, input: Value) !void {
-    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const kind = kindFor(name);
-    const cwd = @import("main.zig").g_cwd_display;
-    // v2 removed `tool_call`: the first `tool_call_update` for an ID creates it,
-    // and text after a tool row is a new message.
     v2.breakMessage();
-    try proto.writeNotification(w, "session/update", .{
-        .sessionId = session_id,
-        .update = .{
-            .sessionUpdate = if (v2.on()) "tool_call_update" else "tool_call",
-            .toolCallId = id,
-            .title = titleFor(name, input),
-            .kind = kind,
-            .status = "in_progress",
-            .locations = try view.locations(a, kind, input, cwd),
-            .content = try view.diffs(a, name, input, cwd),
-            .rawInput = input,
-            ._meta = .{ .@"graff/toolName" = name },
-        },
-    });
+    try view.writeCall(w, session_id, id, name, input, @import("main.zig").g_cwd_display, v2.on());
 }
 
 pub fn writeToolStatus(w: *Io.Writer, session_id: []const u8, id: []const u8, status: []const u8) !void {

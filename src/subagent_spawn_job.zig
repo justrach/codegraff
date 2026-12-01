@@ -10,7 +10,25 @@ const vision_ask = @import("vision_ask.zig");
 const subagent = @import("subagent.zig");
 const AgentJob = subagent.AgentJob;
 const ledger = @import("subagent_ledger.zig");
+const handback = @import("subagent_handback.zig");
 pub fn spawnSubBackground(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask) !ToolOutput {
+    const registered = try register(ctx, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, ask, false);
+    return .{ .text = registered.receipt, .background_agent_id = registered.id };
+}
+
+pub fn spawnChecked(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask) !ToolOutput {
+    const registered = try registerImpl(ctx, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, ask, false, true);
+    return .{ .text = registered.receipt, .background_agent_id = registered.id };
+}
+
+pub const Registration = struct { id: u32, receipt: []u8 };
+
+/// A joined caller waits on this same registered job. It does not park the lead.
+pub fn register(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask, joined: bool) !Registration {
+    return registerImpl(ctx, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, ask, joined, false);
+}
+
+fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask, joined: bool, enforce_cap: bool) !Registration {
     const gpa = ctx.gpa;
     const label_c = try gpa.dupe(u8, label);
     errdefer gpa.free(label_c);
@@ -31,6 +49,11 @@ pub fn spawnSubBackground(ctx: ToolCtx, label: []const u8, prompt: []const u8, s
     const state = ctx.retained_worker;
     const owned_pin = if (pin) |p| try owned.provider(p) else null;
     const owner = if (ctx.interactive_children) try owned.arena.allocator().dupe(u8, ctx.session_name) else null;
+    // ADR 0372: a fresh worktree is cut from HEAD. Counted before the
+    // registry lock: it runs git.
+    const fresh_tree = isolation == .worktree and (if (state) |saved| saved.record.messages.len == 0 else true);
+    var missing_buf: [256]u8 = undefined;
+    const missing = handback.missingLine(&missing_buf, if (fresh_tree) handback.uncommitted(gpa, ctx.io, ctx.agent_cwd orelse ".") else 0);
     const job = try gpa.create(AgentJob);
     job.* = .{
         .id = 0,
@@ -49,6 +72,17 @@ pub fn spawnSubBackground(ctx: ToolCtx, label: []const u8, prompt: []const u8, s
     };
 
     subagent.g_agent_jobs.mutex.lockUncancelable(ctx.io);
+    if (enforce_cap) {
+        var live: u32 = 0;
+        for (subagent.g_agent_jobs.list.items) |other| if (!other.done) {
+            live += 1;
+        };
+        if (live >= @import("subagent_spawn.zig").max_live) {
+            subagent.g_agent_jobs.mutex.unlock(ctx.io);
+            gpa.destroy(job);
+            return error.TooManyLiveAgents;
+        }
+    }
     job.id = subagent.g_agent_jobs.next_id;
     subagent.g_agent_jobs.next_id += 1;
     const cards = @import("cards.zig");
@@ -57,26 +91,58 @@ pub fn spawnSubBackground(ctx: ToolCtx, label: []const u8, prompt: []const u8, s
     job.feedback.setSubId(ordinal, cards.subagentId(&id_buf, ordinal, label_c, prompt_c));
     var hint_buf: [256]u8 = undefined;
     const hint = waitHint(&hint_buf, job.id, owner);
+    // An ignored pin is named on the receipt too, not only on the report that
+    // arrives later: the parent may plan around this worker before then. It
+    // goes under the `[agent N started: …]` line, which SDKs and the resume
+    // summary parse from the start of the text.
+    var next_buf: [192]u8 = undefined;
+    const wait = if (ctx.early_findings) std.fmt.bufPrint(&next_buf, "Wait for the first finding or final with agent_output({{\"mode\":\"next\",\"ids\":[{d}],\"wait_ms\":600000}}). Do not poll", .{job.id}) catch unreachable else hint;
+    const notice = if (ctx.early_findings) "" else handback.background_notice;
+    const pin_line = vision_ask.pinLine(&job.ask);
+    const pin_sep = if (pin_line.len > 0) "\n" else "";
+    const missing_sep = if (missing.len > 0) "\n" else "";
     const receipt = (if (state) |saved| std.fmt.allocPrint(
         gpa,
-        "[agent {d} started: {s}] [task_id {s}]\nIt runs in the background and its report reaches you when it finishes: continue with independent work, or end your reply to wait for it. Do not poll; {s}. agent_message queues feedback; subagent_resume continues the retained conversation after completion.",
-        .{ job.id, job.label, saved.record.id, hint },
-    ) else std.fmt.allocPrint(gpa, "[agent {d} started: {s}]\nIt runs in the background and its report reaches you when it finishes: continue with independent work, or end your reply to wait for it. Do not poll; {s}.", .{ job.id, job.label, hint })) catch |err| {
+        "[agent {d} started: {s}] [task_id {s}]\n{s}{s}{s}{s}{s}{s}. agent_message queues feedback; subagent_resume continues the retained conversation after completion.",
+        .{ job.id, job.label, saved.record.id, pin_line, pin_sep, missing, missing_sep, notice, wait },
+    ) else std.fmt.allocPrint(gpa, "[agent {d} started: {s}]\n{s}{s}{s}{s}{s}{s}.", .{ job.id, job.label, pin_line, pin_sep, missing, missing_sep, notice, wait })) catch |err| {
         subagent.g_agent_jobs.mutex.unlock(ctx.io);
         gpa.destroy(job);
         return err;
     };
+    if (!@import("worker_handoff.zig").committableLocked(ctx)) {
+        subagent.g_agent_jobs.mutex.unlock(ctx.io);
+        gpa.free(receipt);
+        gpa.destroy(job);
+        return error.Interrupted;
+    }
     subagent.g_agent_jobs.list.append(gpa, job) catch |err| {
         subagent.g_agent_jobs.mutex.unlock(ctx.io);
         gpa.free(receipt);
         gpa.destroy(job);
         return err;
     };
+    const id = job.id;
+    // The ledger and child association exist before another thread can cancel
+    // or admit this job. Each batch member keeps the outer tool-call ID.
+    ledger.remember(gpa, ctx.io, id, label);
+    if (ctx.depth == 0 and !ctx.from_sub) job.feedback.acp_child = @import("acp_v2_activity.zig").announceChild(ctx.io, job.feedback.subId(), label_c, prompt_c, ctx.parent_tool_call_id, if (isolation == .shared_cwd) owned_ctx.agent_cwd else null, !joined);
     subagent.g_agent_jobs.mutex.unlock(ctx.io);
     subagent.admitNext(gpa, ctx.io);
-    ledger.remember(gpa, ctx.io, job.id, job.label);
-    @import("subagent_interactive.zig").request(ctx);
-    return .{ .text = receipt };
+    if (shouldPark(joined, ctx.early_findings, ctx.batch_member, ctx.explicit_background)) @import("subagent_interactive.zig").request(ctx);
+    return .{ .id = id, .receipt = receipt };
+}
+
+fn shouldPark(joined: bool, early: bool, batch: bool, explicit: bool) bool {
+    return !joined and !early and !batch and !explicit;
+}
+
+test "explicit detached launches do not park the lead" {
+    try std.testing.expect(shouldPark(false, false, false, false));
+    try std.testing.expect(!shouldPark(false, false, false, true));
+    try std.testing.expect(!shouldPark(false, true, false, false));
+    try std.testing.expect(!shouldPark(true, false, false, false));
+    try std.testing.expect(!shouldPark(false, false, true, false));
 }
 
 /// The receipt's wait sentence, built under the registry lock before this job

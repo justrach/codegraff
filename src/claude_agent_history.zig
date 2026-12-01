@@ -268,6 +268,17 @@ pub const Delta = struct {
     user: ?Value,
 };
 
+/// A user's prompt among the new messages: not a tool result, steer or
+/// harness notice. With results also pending, the previous turn ended on a
+/// call Claude Code still holds open (attempt_completion), and sending both
+/// as one delta put the prompt inside that call's result, where the model
+/// read it as tool output and refused it. A fresh session from a checkpoint
+/// gives the prompt its own turn instead (sendDelta).
+pub fn hasPrompt(items: []const Value) bool {
+    for (items) |m| if (@import("messages.zig").userPromptText(m) != null) return true;
+    return false;
+}
+
 /// Null when the new messages are not a shape a live session can take
 /// (graff injected an assistant message, or nothing new at all): the caller
 /// then starts a fresh session from a checkpoint.

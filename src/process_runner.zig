@@ -112,6 +112,7 @@ pub const CappedRunOptions = struct {
     /// Clipboard export is not a user turn. Esc would kill osascript and
     /// Ctrl-V would report a cancelled clipboard read (#1146).
     ignore_cancel: bool = false,
+    acp_child: ?@import("acp_v2_activity.zig").Handle = null,
     /// Passed to the child as its stdin. A `--json` child reads one request
     /// line, runs the turn and exits on EOF, so this drives a machine-readable
     /// one-shot (the summarizer) without a pipe the parent would have to feed
@@ -201,9 +202,16 @@ fn terminateTree(child: *std.process.Child, io: Io, job: *WindowsJobHandle, grou
     child.kill(io);
 }
 
+fn interrupted(options: CappedRunOptions, io: Io) bool {
+    if (options.ignore_cancel) return false;
+    const root = Agent.esc_cancel.load(.acquire);
+    if (options.acp_child) |handle| return @import("acp_v2_activity.zig").interrupted(io, handle, root);
+    return root;
+}
+
 // A canceled POSIX wait closes the pipes and clears id without reaping.
 // Retain the id so the caller can still kill/reap after a deadline or Esc.
-fn waitForExit(child: *std.process.Child, io: Io, started: Io.Timestamp, deadline_ms: u64, cancelled: *bool, timed_out: *bool, ignore_cancel: bool) !std.process.Child.Term {
+fn waitForExit(child: *std.process.Child, io: Io, started: Io.Timestamp, deadline_ms: u64, cancelled: *bool, timed_out: *bool, options: CappedRunOptions) !std.process.Child.Term {
     const id = child.id;
     const Event = union(enum) { term: std.process.Child.WaitError!std.process.Child.Term, tick: Io.Cancelable!void };
     var buffer: [2]Event = undefined;
@@ -232,7 +240,7 @@ fn waitForExit(child: *std.process.Child, io: Io, started: Io.Timestamp, deadlin
             },
             .tick => |result| try result,
         }
-        cancelled.* = !ignore_cancel and Agent.esc_cancel.load(.acquire);
+        cancelled.* = interrupted(options, io);
         timed_out.* = deadline_ms > 0 and started.untilNow(io, .awake).toMilliseconds() >= deadline_ms;
         if (cancelled.* or timed_out.*) {
             while (select.cancel()) |event| switch (event) {
@@ -344,7 +352,7 @@ pub fn runCappedWithOptions(gpa: Allocator, io: Io, argv: []const []const u8, st
                 if (options.pulse) |pulse_fn| pulse_fn(options.stream_ctx, @intCast(@max(0, started.untilNow(io, .awake).toMilliseconds())));
         }
         if (eof) break :loop;
-        if (!options.ignore_cancel and Agent.esc_cancel.load(.acquire)) {
+        if (interrupted(options, io)) {
             esc_killed = true;
             terminateTree(&child, io, &windows_job, group_id, options.kill_process_tree);
             cleanup_needed = false;
@@ -360,7 +368,7 @@ pub fn runCappedWithOptions(gpa: Allocator, io: Io, argv: []const []const u8, st
     if (!esc_killed and !timed_out) try multi_reader.checkAnyError();
 
     const term: std.process.Child.Term = if (esc_killed or timed_out) .{ .signal = .TERM } else blk: {
-        const term = try waitForExit(&child, io, started, deadline_ms, &esc_killed, &timed_out, options.ignore_cancel);
+        const term = try waitForExit(&child, io, started, deadline_ms, &esc_killed, &timed_out, options);
         if (esc_killed or timed_out) {
             terminateTree(&child, io, &windows_job, group_id, options.kill_process_tree);
             cleanup_needed = false;

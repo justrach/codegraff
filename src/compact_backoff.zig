@@ -5,12 +5,16 @@
 //! had just lost. A compaction that bought no room holds the next one until
 //! the context grows by a twentieth of the window, or reaches the 95% wall
 //! where recovery may trim. The in-stream server directive follows the hold.
+//!
+//! Only a compaction counts (`Agent.history_rewrites`, ADR 0371), and only one
+//! that bought no room: a step under the line since it proves the compaction
+//! worked, so the next trip over the line is new growth and compacts.
 
 const std = @import("std");
 
 pub const Backoff = struct {
-    rewrites: u32 = 0, // history_rewrites at the previous step
-    steps: u32 = std.math.maxInt(u32), // model steps since history was last rewritten
+    rewrites: u32 = 0, // compaction generation (history_rewrites) at the previous step
+    steps: u32 = std.math.maxInt(u32), // model steps since the last compaction, all over the line; max once one was under
     resume_at: u64 = 0, // context that ends the hold; 0 when not holding
 };
 
@@ -23,7 +27,26 @@ pub fn step(b: *Backoff, rewrites: u32, over: bool) void {
         b.rewrites = rewrites;
         b.steps = 0;
     } else b.steps +|= 1;
-    if (!over) b.resume_at = 0; // real room: compaction worked
+    if (over) return;
+    // Real room: the compaction worked. step() first sees a compaction at the
+    // step after it ran, so without this a step under the line followed by
+    // one over it read as "rewritten the step before" and held.
+    b.resume_at = 0;
+    b.steps = std.math.maxInt(u32);
+}
+
+/// The pre-send gate just ran a compaction (generation `rewrites`). Recorded at
+/// this step rather than the next, with whether it got under the line: one
+/// that did bought room, so the next crossing compacts even when it is the
+/// very next step (a large tool batch right after a prune or a cut).
+pub fn compacted(b: *Backoff, rewrites: u32, still_over: bool) void {
+    b.rewrites = rewrites;
+    if (still_over) {
+        b.steps = 0;
+        return;
+    }
+    b.resume_at = 0;
+    b.steps = std.math.maxInt(u32);
 }
 
 /// The pre-send gate found `context` over the compaction point.
@@ -37,7 +60,7 @@ pub fn gate(b: *Backoff, context: u64, window: u64, near_limit: bool) Gate {
         b.resume_at = 0;
         return .compact;
     }
-    // History was rewritten this step or the one before and is still over.
+    // Compacted this step or the one before, and never under the line since.
     if (b.steps > 1) return .compact;
     b.resume_at = context +| @max(window / 20, 1);
     return .hold_started;
@@ -92,4 +115,34 @@ test "a compaction that bought several steps is not a stall" {
     step(&b, 1, false);
     step(&b, 1, true);
     try std.testing.expectEqual(Gate.compact, gate(&b, 641_000, 800_000, false));
+}
+
+test "a compaction that got under the line does not hold the next crossing" {
+    // A compaction mid-turn (the gate saw generation 0 before it ran), then a
+    // turn whose first step is under the line and whose second, after a large
+    // tool batch, is over it again.
+    var b: Backoff = .{};
+    const window: u64 = 1_000_000;
+    step(&b, 0, false); // turn 2, step 1: under the 50k line
+    step(&b, 0, true); // turn 2, step 2: 80k after a large tool batch
+    try std.testing.expectEqual(Gate.compact, gate(&b, 80_000, window, false));
+    // The compaction ran (seen only at the next step), and the turn ended.
+    step(&b, 1, false); // turn 3, step 1: 48k, under the line
+    step(&b, 1, true); // turn 3, step 2: 80k again after another batch
+    try std.testing.expectEqual(Gate.compact, gate(&b, 80_000, window, false));
+    try std.testing.expectEqual(@as(u64, 0), b.resume_at);
+}
+
+test "a compaction the gate saw get under the line does not hold an immediate crossing" {
+    var b: Backoff = .{ .steps = 10 };
+    const window: u64 = 1_000_000;
+    step(&b, 0, true);
+    try std.testing.expectEqual(Gate.compact, gate(&b, 60_000, window, false));
+    compacted(&b, 1, false); // a prune got the context to 40k
+    step(&b, 1, true); // the very next step's batch crosses again
+    try std.testing.expectEqual(Gate.compact, gate(&b, 70_000, window, false));
+    // One that left the context over the line still holds the next (#1686).
+    compacted(&b, 2, true);
+    step(&b, 2, true);
+    try std.testing.expectEqual(Gate.hold_started, gate(&b, 70_000, window, false));
 }

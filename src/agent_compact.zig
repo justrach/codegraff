@@ -177,12 +177,7 @@ pub fn compact(self: *Agent) anyerror!usize {
     const recent_start = plan.start;
     if (plan.pin_over_budget) self.compact_pin_degraded = true;
     const recent_messages = live_messages.items[recent_start..];
-    var summary_messages = std.json.Array.init(compact_arena);
-    try summary_messages.ensureTotalCapacity(recent_start);
-    for (live_messages.items[0..if (fork) live_messages.items.len else recent_start]) |item| {
-        if (peer_context.isPeerInject(item)) continue; // ADR 0004: do not ask the summarizer to hoard the room
-        try summary_messages.append(try cloneJsonValue(compact_arena, item));
-    }
+    const summary_messages = try @import("compaction_input.zig").summaryInput(compact_arena, live_messages.items[0..if (fork) live_messages.items.len else recent_start], fork);
     self.messages = summary_messages;
     var installed_summary = false;
     defer if (!installed_summary) {
@@ -247,7 +242,7 @@ pub fn compact(self: *Agent) anyerror!usize {
     self.last_context_tokens = 0;
     self.context_local_tokens = 0;
     self.goal_note_fp = 0; // the injected goal note died with the old history - re-state in full (#318)
-    self.history_rewrites +%= 1; // readers of pasted state (the run's checklist gate) re-carry it (#318)
+    @import("history_gen.zig").note(self, .compaction); // readers of pasted state (the run's checklist gate) re-carry it (#318)
     installed_summary = true;
     @import("context_savings.zig").noteCompaction(live_effective_context, self.fullRequestEstimateTokens());
     acp_run.finish(.completed, summary, null);
@@ -329,7 +324,7 @@ fn childHandoff(self: *Agent, task_prompt: []const u8, summary: []const u8) ![]c
 /// normalization replaces Value slots rather than mutating string bytes, so
 /// separate containers are sufficient to isolate a compaction request without
 /// duplicating multi-megabyte reasoning and tool-output payloads.
-fn cloneJsonValue(arena: Allocator, value: Value) Allocator.Error!Value {
+pub fn cloneJsonValue(arena: Allocator, value: Value) Allocator.Error!Value {
     return switch (value) {
         .array => |src| .{ .array = try cloneJsonArray(arena, src) },
         .object => |src| blk: {
@@ -497,7 +492,7 @@ pub fn autoCompact(self: *Agent, _: std.Io) bool {
     const reclaimed = @import("compact_prune.zig").pruneOldToolResults(self, 6, 4096);
     if (reclaimed > 0) {
         if (self.approxTokens() < threshold * 9 / 10) {
-            if (self.tracer) |tr| tr.note("compact", "deterministic tool-result prune stayed under compactAt");
+            @import("compaction_notice.zig").report(self, "deterministic tool-result prune stayed under compactAt", before, self.approxTokens(), "");
             return true;
         }
     }

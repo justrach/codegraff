@@ -10,6 +10,7 @@ test {
     _ = @import("agent_server_compact_tests.zig");
     _ = @import("agent_server_compact_route_tests.zig");
     _ = @import("compaction_quiet_delivery_tests.zig");
+    _ = @import("serve_answer.zig");
     _ = @import("compact_at.zig");
     _ = @import("client_tags.zig");
     _ = @import("provider_codegraff_tests.zig");
@@ -23,6 +24,7 @@ test {
     _ = @import("vault_refresh.zig");
     _ = @import("vault_live.zig");
     _ = @import("peer_cli.zig");
+    _ = @import("servers_cmd.zig"); // usage errors exit 1 (ADR 0374)
     _ = @import("bot_tests.zig"); // bots (ADR 0333)
     // engine_events.zig's tests (that file hit the 600-line cap), and the
     // codegraff/runTask facts that cross MCP result -> tool_result -> ACP _meta.

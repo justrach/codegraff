@@ -126,12 +126,14 @@ pub fn synthRequest(self: *Agent, tools: ?[]const u8) !std.json.ObjectMap {
 /// PASS 1: run the extract request over the pending summary window
 /// (`self.messages` already holds it). Best-effort by contract — every failure
 /// is a named skip returning null, and the caller falls back to the
-/// byte-identical single-pass summary. The extract exchange (prompt + any
-/// reply request() appended) is popped before returning, so the history pass 2
-/// sees is unchanged.
+/// byte-identical single-pass summary. Pass 1 runs on its own copy of the
+/// window, and the window it was handed is put back before returning, so the
+/// history pass 2 sees is unchanged (ADR 0373). A saved length could not undo
+/// pass 1: the reasoning prune removes items in place and request() may
+/// insert, remove or rewrite them.
 pub fn extractLedger(self: *Agent, arena: Allocator) !?[]const u8 {
     const agent_compact = @import("agent_compact.zig");
-    const mark = self.messages.items.len;
+    const window = self.messages;
     const was_quiet = self.stream_quiet;
     const was_compaction_request = self.compaction_request;
     const was_mutation_arena = self.message_mutation_arena;
@@ -142,11 +144,17 @@ pub fn extractLedger(self: *Agent, arena: Allocator) !?[]const u8 {
         self.message_mutation_arena = was_mutation_arena;
         self.reasoning = was_reasoning;
         g_pass = .none;
-        self.messages.shrinkRetainingCapacity(mark); // scaffolding never enters history
+        self.messages = window; // scaffolding never enters history
     }
-    try self.messages.append(try messages_mod.textMessage(arena, "user", extractPrompt()));
+    // Containers are copied, leaf strings shared: send-time normalization
+    // replaces values in its own containers and never writes string bytes.
+    // Everything lives in `arena`, which outlives both passes.
+    var scratch = try std.json.Array.initCapacity(arena, window.items.len + 1);
+    for (window.items) |item| scratch.appendAssumeCapacity(try agent_compact.cloneJsonValue(arena, item));
+    scratch.appendAssumeCapacity(try messages_mod.textMessage(arena, "user", extractPrompt()));
+    self.messages = scratch;
     // The extract prompt is the turn boundary for the same reasoning prune the
-    // synthesis pass performs; running it here makes the later call a no-op.
+    // synthesis pass performs on its own list.
     _ = agent_compact.dropPriorTurnReasoning(self);
     self.stream_quiet = true;
     self.compaction_request = true;
@@ -213,4 +221,61 @@ test "synthSessionEffort lifts forced-low only for a mixture synthesis pass" {
     try std.testing.expect(inExtract());
     g_pass = .synth;
     try std.testing.expect(synthSessionEffort());
+}
+
+/// A Responses summary window with `reasoning_items` prior-turn reasoning
+/// items, on an agent whose next model call is refused before any network:
+/// extractLedger runs its whole scaffolding and takes the named skip.
+fn extractFixture(a: Allocator, client: *std.http.Client, budget: *@import("run_budget.zig").RunBudget, reasoning_items: usize) !Agent {
+    var agent: Agent = .{
+        .gpa = std.testing.allocator,
+        .arena = a,
+        .io = client.io,
+        .client = client,
+        .provider = .{ .id = "test", .kind = .responses, .auth = .bearer, .url = "http://127.0.0.1:9/v1/responses", .api_key = "k", .model = "m", .context = 100_000 },
+        .messages = std.json.Array.init(a),
+        .sub = true,
+        .text_only = true,
+        .run_budget = budget,
+        .label = "compact-mix-fixture",
+        .out = null,
+    };
+    budget.tool_exhausted.store(true, .release);
+    try agent.messages.append(try messages_mod.textMessage(a, "user", "refactor the parser"));
+    for (0..reasoning_items) |i| {
+        var item: std.json.ObjectMap = .empty;
+        try item.put(a, "type", .{ .string = "reasoning" });
+        try item.put(a, "encrypted_content", .{ .string = try std.fmt.allocPrint(a, "blob-{d}", .{i}) });
+        try agent.messages.append(.{ .object = item });
+        try agent.messages.append(try messages_mod.textMessage(a, "assistant", "step done"));
+    }
+    return agent;
+}
+
+fn expectWindowRestored(a: Allocator, reasoning_items: usize) !void {
+    var client: std.http.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io };
+    defer client.deinit();
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_model_calls = 4 };
+    var agent = try extractFixture(a, &client, &budget, reasoning_items);
+    const before = try std.json.Stringify.valueAlloc(a, std.json.Value{ .array = agent.messages }, .{});
+    try std.testing.expect((try extractLedger(&agent, a)) == null);
+    // Pass 2 reads exactly the window pass 1 was handed: no extract prompt,
+    // and nothing the reasoning prune or the request did to pass 1's list.
+    const after = try std.json.Stringify.valueAlloc(a, std.json.Value{ .array = agent.messages }, .{});
+    try std.testing.expectEqualStrings(before, after);
+    try std.testing.expect(std.mem.indexOf(u8, after, "state-extraction pass") == null);
+    try std.testing.expect(!agent.compaction_request);
+    try std.testing.expectEqual(Pass.none, g_pass);
+}
+
+test "extractLedger hands pass 2 its window back when pass 1 pruned one reasoning item" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    try expectWindowRestored(arena_state.allocator(), 1);
+}
+
+test "extractLedger hands pass 2 its window back when pass 1 pruned several reasoning items" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    try expectWindowRestored(arena_state.allocator(), 3);
 }

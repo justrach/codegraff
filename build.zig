@@ -137,6 +137,16 @@ pub fn build(b: *std.Build) void {
         }),
         .filters = test_filters,
     });
+    // The standalone grid does not pull the policy-learning engine into release builds.
+    if (!minimal) {
+        const pack = b.addSystemCommand(&.{"python3"});
+        pack.addFileArg(b.path("scripts/pack-roster-grid.py"));
+        const archive = pack.addOutputFileArg("roster_grid.pyz");
+        for ([_][]const u8{ "roster_grid", "roster_archive", "roster_graff", "roster_fx", "reader_adapters", "subagent_split" }) |name|
+            pack.addFileArg(b.path(b.fmt("graff-evals/{s}.py", .{name})));
+        app_mod.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
+        unit_tests.root_module.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
+    }
     unit_tests.root_module.addOptions("build_options", opts);
     unit_tests.root_module.addImport("accord", accord_mod);
     unit_tests.root_module.addImport("http_zig", http_zig_mod);
@@ -201,9 +211,18 @@ pub fn build(b: *std.Build) void {
     const encrypted_recovery_test = b.addSystemCommand(&.{ "python3", "scripts/test-encrypted-recovery.py" });
     encrypted_recovery_test.addArtifactArg(exe);
     test_step.dependOn(&encrypted_recovery_test.step);
+    const startup_service_tier_test = b.addSystemCommand(&.{ "python3", "scripts/test-startup-service-tier.py" });
+    startup_service_tier_test.addArtifactArg(exe);
+    test_step.dependOn(&startup_service_tier_test.step);
+    const worker_service_tier_test = b.addSystemCommand(&.{ "python3", "scripts/test-worker-service-tier.py" });
+    worker_service_tier_test.addArtifactArg(exe);
+    test_step.dependOn(&worker_service_tier_test.step);
     const compaction_meter_loop_test = b.addSystemCommand(&.{ "python3", "scripts/test-compaction-meter-loop.py" });
     compaction_meter_loop_test.addArtifactArg(exe);
     test_step.dependOn(&compaction_meter_loop_test.step);
+    const orchestrator_retire_delta_test = b.addSystemCommand(&.{ "python3", "scripts/test-orchestrator-retire-delta.py" }); // ADR 0371
+    orchestrator_retire_delta_test.addArtifactArg(exe);
+    test_step.dependOn(&orchestrator_retire_delta_test.step);
     const acp_yield_once_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-yield-once.py" });
     acp_yield_once_test.addArtifactArg(exe);
     test_step.dependOn(&acp_yield_once_test.step);
@@ -246,6 +265,12 @@ pub fn build(b: *std.Build) void {
     const acp_v2_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-v2.py" });
     acp_v2_test.addArtifactArg(exe);
     test_step.dependOn(&acp_v2_test.step);
+    const acp_v2_workers_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-v2-workers.py" });
+    acp_v2_workers_test.addArtifactArg(exe);
+    test_step.dependOn(&acp_v2_workers_test.step);
+    const acp_v2_relay_test = b.addSystemCommand(&.{ "python3", "scripts/test-worker-handoff.py", "--surface", "acp-v2", "--case", "shortcut", "--graff" });
+    acp_v2_relay_test.addArtifactArg(exe);
+    test_step.dependOn(&acp_v2_relay_test.step);
     const acp_effort_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-effort-config.py" });
     acp_effort_test.addArtifactArg(exe);
     test_step.dependOn(&acp_effort_test.step);
@@ -300,9 +325,26 @@ pub fn build(b: *std.Build) void {
     const subagent_resume_test = b.addSystemCommand(&.{ "python3", "scripts/test-subagent-resume.py" });
     subagent_resume_test.addArtifactArg(exe);
     test_step.dependOn(&subagent_resume_test.step);
+    const transport_test = b.addSystemCommand(&.{ "python3", "scripts/test-worker-transport.py" });
+    transport_test.addArtifactArg(exe);
+    test_step.dependOn(&transport_test.step);
+    for ([_][]const u8{ "scripts/test-subagent-batch.py", "scripts/test-worker-events.py", "scripts/test-worker-handoff.py", "scripts/test-worker-multitask.py" }) |script| {
+        const fleet_test = b.addSystemCommand(&.{ "python3", script, "--graff" });
+        fleet_test.addArtifactArg(exe);
+        test_step.dependOn(&fleet_test.step);
+    }
     const subagent_fork_test = b.addSystemCommand(&.{ "python3", "scripts/test-subagent-fork.py" });
     subagent_fork_test.addArtifactArg(exe);
     test_step.dependOn(&subagent_fork_test.step);
+    const worker_roster_test = b.addSystemCommand(&.{ "python3", "scripts/test-worker-roster.py", "--graff" });
+    worker_roster_test.addArtifactArg(exe);
+    test_step.dependOn(&worker_roster_test.step);
+    test_step.dependOn(&b.addSystemCommand(&.{ "python3", "-m", "unittest", "discover", "-s", "graff-evals", "-p", "test_roster*.py" }).step);
+    if (!minimal) {
+        const stock_grid = b.addSystemCommand(&.{ "python3", "scripts/test-roster-grid-package.py", "--graff" });
+        stock_grid.addArtifactArg(exe);
+        test_step.dependOn(&stock_grid.step);
+    }
     const workflow_synthesis_test = b.addSystemCommand(&.{ "python3", "scripts/test-workflow-synthesis.py" });
     workflow_synthesis_test.addArtifactArg(exe);
     test_step.dependOn(&workflow_synthesis_test.step);
