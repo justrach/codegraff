@@ -67,6 +67,21 @@ scripts/eval-tier1.sh --list            # list check names
 git push --no-verify                    # emergency skip (or GRAFF_SKIP_PREPUSH=1)
 ```
 
+### Memory and thread checks (opt-in, unit tests only)
+
+Two build options rebuild the unit tests with extra checking. Both are off by default, neither changes the shipped `graff`, and neither runs in CI. Build with `test-bin` and run the binary it produces, or use `zig build unit` (with `-Dtest-filter` to narrow).
+
+```bash
+zig build unit -Dguard-tests                        # guard-page runner (POSIX only)
+zig build unit -Dsanitize-thread                    # ThreadSanitizer (not on Windows)
+zig build unit -Dguard-tests -Dtest-filter="<name>" # one test, guarded
+```
+
+- **`-Dguard-tests`** runs the suite under the guard-page runner in `scripts/guard_runner/`. Every `std.testing.allocator` allocation gets its own pages between inaccessible guard pages, and freed pages stay inaccessible, so an overrun or a use after free faults on the line that does it, with a one-line explanation before the stack trace. The runner prints each test's number and name before it runs it; after a fault, rerun the test binary with `--start=N` to carry on from test N, and with `--leak-traces` to see where leaked memory was allocated. Only `std.testing.allocator` is guarded: memory from `std.heap.page_allocator`, arenas over other allocators, and C allocations is not. It is slower than the default runner and uses much more address space. Windows targets fail with a message.
+- **`-Dsanitize-thread`** builds the test module and the modules it imports with ThreadSanitizer. Reports print to stderr while the suite runs; set `TSAN_OPTIONS=halt_on_error=1` to stop at the first one. Only races on code paths the unit tests execute are found.
+
+The checked types those modes back up (`src/checked.zig`, ADR 0385) are tested in the ordinary suite. `zig build test` also compiles each snippet in `scripts/checked_compile_fail/` and checks that `checked.spawn` refuses it with the expected message; `zig build checked-compile-errors` runs only that check.
+
 Run Tier 2 scripted/model-backed behavior checks (`evals/harness_behavior.jsonl` + `scripts/eval/mock_model.py`):
 
 ```bash

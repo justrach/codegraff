@@ -128,15 +128,34 @@ pub fn build(b: *std.Build) void {
         "test-filter",
         "Only run tests whose name contains this text (repeatable)",
     ) orelse &[_][]const u8{};
+    // Opt-in memory checks for the unit tests (ADR 0385; both off by default,
+    // neither touches the shipped binary). `-Dguard-tests` runs them under the
+    // guard-page runner in scripts/guard_runner: every std.testing.allocator
+    // allocation gets its own pages between inaccessible guard pages, and
+    // freed pages stay inaccessible, so overruns and use after free fault on
+    // the line that does them. `-Dsanitize-thread` builds the test module and
+    // the modules it imports with ThreadSanitizer.
+    const guard_tests = b.option(bool, "guard-tests", "Run the unit tests under the guard-page test runner (POSIX only)") orelse false;
+    const sanitize_thread = b.option(bool, "sanitize-thread", "Build the unit tests and their imported modules with ThreadSanitizer") orelse false;
+    const windows_target = target.result.os.tag == .windows;
     const unit_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
             .link_libc = true, // workspace_switch reaches std.c.getcwd (#721); same as the exe
+            .sanitize_thread = if (sanitize_thread) true else null,
         }),
         .filters = test_filters,
+        .test_runner = if (guard_tests and !windows_target)
+            .{ .path = b.path("scripts/guard_runner/test_runner.zig"), .mode = .simple }
+        else
+            null,
     });
+    if (guard_tests and windows_target)
+        unit_tests.step.dependOn(&b.addFail("-Dguard-tests needs mmap and mprotect; it is not available on Windows targets").step);
+    if (sanitize_thread and windows_target)
+        unit_tests.step.dependOn(&b.addFail("-Dsanitize-thread is not available on Windows targets").step);
     // The standalone grid does not pull the policy-learning engine into release builds.
     if (!minimal) {
         const pack = b.addSystemCommand(&.{"python3"});
@@ -148,10 +167,10 @@ pub fn build(b: *std.Build) void {
         unit_tests.root_module.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
     }
     unit_tests.root_module.addOptions("build_options", opts);
-    unit_tests.root_module.addImport("accord", accord_mod);
-    unit_tests.root_module.addImport("http_zig", http_zig_mod);
-    unit_tests.root_module.addImport("models_rank", models_rank_mod);
-    unit_tests.root_module.addImport("slash_suggest", slash_suggest_mod);
+    unit_tests.root_module.addImport("accord", testModule(accord_mod, sanitize_thread));
+    unit_tests.root_module.addImport("http_zig", testModule(http_zig_mod, sanitize_thread));
+    unit_tests.root_module.addImport("models_rank", testModule(models_rank_mod, sanitize_thread));
+    unit_tests.root_module.addImport("slash_suggest", testModule(slash_suggest_mod, sanitize_thread));
     // spec/ fixtures live outside src/; importing them here makes @embedFile
     // legal and rebuilds the suite when the exported semantics change.
     unit_tests.root_module.addAnonymousImport("spec_tool_catalog", .{ .root_source_file = b.path("spec/kernels/tool_catalog.json") });
@@ -170,6 +189,32 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run unit and subprocess integration tests");
     test_step.dependOn(&run_tests.step);
+    // The guard allocator behind -Dguard-tests, tested on its own (it needs
+    // mmap and mprotect, so not on Windows).
+    if (!windows_target) {
+        const guard_alloc_tests = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("scripts/guard_runner/guard_tests.zig"),
+            .target = target,
+            .optimize = optimize,
+        }) });
+        test_step.dependOn(&b.addRunArtifact(guard_alloc_tests).step);
+    }
+    // Snippets that checked.spawn and checked.Arc must refuse to compile, each
+    // compiled on its own and checked for the expected message (ADR 0385).
+    const check_compile_errors = b.addRunArtifact(b.addExecutable(.{
+        .name = "check-checked-compile-errors",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("scripts/check_checked_compile_errors.zig"),
+            .target = b.graph.host,
+        }),
+    }));
+    check_compile_errors.addArg(b.graph.zig_exe);
+    check_compile_errors.addFileArg(b.path("src/checked.zig"));
+    check_compile_errors.addDirectoryArg(b.path("scripts/checked_compile_fail"));
+    for ([_][]const u8{ "core", "handle", "region", "send", "state", "sync", "thread" }) |part|
+        check_compile_errors.addFileInput(b.path(b.fmt("src/checked_{s}.zig", .{part})));
+    test_step.dependOn(&check_compile_errors.step);
+    b.step("checked-compile-errors", "Check that unsendable thread arguments are compile errors").dependOn(&check_compile_errors.step);
     // Reachability only needs the binary. Running the suite here as well made
     // pre-push spend its 600s budget before the tests check started.
     const test_bin = b.step("test-bin", "Compile unit tests without running them");
@@ -498,4 +543,17 @@ pub fn build(b: *std.Build) void {
     worker.rdynamic = true;
     const worker_step = b.step("wasm-worker", "Build the experimental Worker-native Graff core");
     worker_step.dependOn(&b.addInstallArtifact(worker, .{}).step);
+}
+
+/// The module the unit tests import in place of `m`. With ThreadSanitizer on,
+/// a copy built with it, so the exe built in the same run keeps `m` untouched;
+/// otherwise `m` itself.
+fn testModule(m: *std.Build.Module, sanitize_thread: bool) *std.Build.Module {
+    if (!sanitize_thread) return m;
+    const arena = m.owner.graph.arena;
+    const copy = arena.create(std.Build.Module) catch @panic("OOM");
+    copy.init(m.owner, .{ .existing = m });
+    copy.import_table = m.import_table.clone(arena) catch @panic("OOM");
+    copy.sanitize_thread = true;
+    return copy;
 }
