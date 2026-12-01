@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Offline real ACP permission decisions, persistence and cancellation."""
+"""Offline real ACP permission decisions, persistence and cancellation; the
+root prompt never claims approvals are auto-denied (#1954)."""
 import json, os, queue, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent/'eval'))
@@ -50,6 +51,9 @@ def run(binary,decision):
             elif decision=='allow_once':assert len(requests)==2 and content=='yesyes',(requests,content)
             else:assert content=='',content
             if decision=='cancel':assert result.get('result',{}).get('stopReason')=='cancelled',result
+            # #1954 / ADR 0375: the client answers the gate, so the root is never told its tools are auto-denied.
+            system=json.dumps([m for m in model.requests[0].get('messages',[]) if m.get('role') in ('system','developer')]+[model.requests[0].get('instructions','')])
+            assert 'AUTO-DENIED' not in system and 'no user to approve' not in system,'ACP root prompt claims approvals are auto-denied'
             print('PASS ACP permission',decision,'requests',len(requests),flush=True)
         finally:
             os.killpg(proc.pid,signal.SIGKILL);proc.wait(timeout=3);model.stop()
