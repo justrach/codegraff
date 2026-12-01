@@ -6,6 +6,13 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.87
+    \\  • /swarm [-n N] <goal> fans a goal out to one parallel subagent batch, then checks and integrates the reports (#1959).
+    \\  • ACP sessions ask the client for approval instead of treating gated tools as auto-denied (#1956).
+    \\  • --max-model-attempts N caps every provider request sent; a compaction that spent its retries no longer resends the turn (#1941).
+    \\  • Lower per-call overhead for shell commands (#1958).
+    \\  • Stop a closed preview from the app's recorded zero time (#1957).
+    \\
     \\0.302.74.86
     \\  • Failing subcommands exit 1 on stderr; every flag takes --flag=value; flags are checked against their command and range (#1952).
     \\  • Compact on time in orchestrator mode and report compactions that need no model call (#1948).
