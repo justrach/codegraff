@@ -574,18 +574,19 @@ test "recoverContextOverflow (#193): overflow trims + retries once; guard and no
 ///
 /// Gated on the seat being `.sub`: a metered seat hitting a billing cap has
 /// nothing better to switch to, and promoting there would burn the reserve on
-/// a wall it cannot get past. One-way by construction — credential_failover
-/// promotes once per provider, so a second cap falls through to the normal
-/// error path rather than looping on a credential that is also exhausted.
+/// a wall it cannot get past. One promotion per provider: a sibling agent that
+/// hits the same cap afterwards moves onto the promoted key too, and an agent
+/// already on it falls through to the normal error path (ADR 0384).
 pub fn handOffExhaustedPlan(self: *Agent) bool {
     if (billing.forProvider(self.provider) != .sub) return false;
-    const promotion = credential_failover.promote(self.provider.id) orelse return false;
+    const handover = credential_failover.handOver(self.provider.id, self.provider.api_key) orelse return false;
+    const promotion = handover.promotion;
     self.provider.api_key = self.arena.dupe(u8, promotion.key) catch promotion.key;
     self.provider.source = promotion.source;
     self.provider = @import("provider.zig").Provider.withModel(self.provider, self.provider.model);
     self.ws_off = false;
     self.ws_transport_failures = 0;
-    if (self.tracer) |tr| tr.note("credential_failover", "plan exhausted — switched to the parked metered key");
+    if (self.tracer) |tr| tr.note("credential_failover", if (handover.first) "plan exhausted — switched to the parked metered key" else "plan exhausted — followed another agent onto the promoted metered key");
     self.say(
         "[⚠ your {s} plan is out of quota — switching to the {s} API key for the rest of this session. Calls now bill PER TOKEN.]\n",
         .{ self.provider.id, promotion.source.label() },
