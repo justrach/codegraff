@@ -49,6 +49,7 @@ if ((lean)); then
   while read -r name fixture; do
     (cd lean-proofs && lake env lean --run Fixtures.lean "$name") | diff -u "$fixture" -
   done <<'FIXTURES'
+boot-plan src/test_fixtures/boot_plan.txt
 preview-grace src/test_fixtures/preview_grace.txt
 remote-answer src/remote_answer_lean.txt
 scope-reminder src/test_fixtures/scope_reminder.txt

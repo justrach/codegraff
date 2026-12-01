@@ -77,6 +77,10 @@ pub const Dispatch = struct {
     after_user: ?AfterUserFn = null,
     bind_session: ?BindSessionFn = null,
     load_session: ?LoadSessionFn = null,
+    /// v1 `session/close` (ADR 0382): persist the session before it goes inactive.
+    close_session: ?*const fn (ctx: *anyopaque) void = null,
+    /// The client closed this process's session; only load/resume/fork reopen one.
+    closed: bool = false,
     /// Live CLI saves under this stable name; embeds retain generated IDs.
     durable_session_id: ?[]const u8 = null,
     /// #1529: the save the live session writes now; `/resume` can move it off
@@ -252,6 +256,20 @@ fn promptTurn(d: *Dispatch, arena: Allocator, w: *Io.Writer, req: proto.Request)
     try respondStop(d, w, req, sid, stop);
 }
 
+/// v1 `session/close` (ADR 0382). The inbox already cancelled a running turn
+/// before this line was dispatched, and its prompt was answered first; the
+/// session is saved and stops being active, so later requests naming it get
+/// -32002 until `session/load` or `session/resume` reopens it. A session that
+/// is not active closes successfully as a no-op.
+fn closeSession(d: *Dispatch, w: *Io.Writer, req: proto.Request, active: bool) !void {
+    if (active) {
+        if (d.close_session) |close| close(d.ctx);
+        d.session_id = null;
+        d.closed = true;
+    }
+    return respond(w, req, struct {}{});
+}
+
 /// The save the session writes, when it is no longer the transport ID `sid`.
 pub fn movedDurableName(d: *const Dispatch, sid: []const u8) ?[]const u8 {
     const current = d.durable_name orelse return null;
@@ -285,7 +303,7 @@ fn respondInitialize(w: *Io.Writer, req: proto.Request, can_load: bool) !void {
         .protocolVersion = negotiateVersion(req.params),
         .agentCapabilities = .{
             .loadSession = can_load,
-            .sessionCapabilities = proto.SessionCapabilities{ .fork = can_load },
+            .sessionCapabilities = proto.SessionCapabilities{ .fork = can_load, .list = can_load, .@"resume" = can_load, .close = can_load },
             ._meta = .{ .@"codegraff/usage" = can_load, .@"codegraff/accounts" = can_load, .@"graff/backgroundSubagents" = true },
             .promptCapabilities = proto.PromptCapabilities{ .image = can_load },
             // session/new and session/load connect a client's MCP servers
@@ -302,7 +320,9 @@ fn respondInitialize(w: *Io.Writer, req: proto.Request, can_load: bool) !void {
 /// Credential-free ACP bootstrap. Initialize is byte-for-byte the full
 /// engine response; every request that needs a live Agent is auth-gated.
 pub fn handlePreAuthLine(arena: Allocator, w: *Io.Writer, line: []const u8) !void {
-    const req = parseRequest(arena, line) orelse return;
+    const incoming = try proto.classify(arena, line);
+    if (try proto.rejectMalformed(w, incoming)) return;
+    const req = if (incoming == .request) incoming.request else return;
     if (std.mem.eql(u8, req.method, "initialize")) {
         v2.negotiate(req.params, 0);
         @import("acp_compaction.zig").noteInitialize(req.params);
@@ -312,7 +332,9 @@ pub fn handlePreAuthLine(arena: Allocator, w: *Io.Writer, line: []const u8) !voi
 }
 
 pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u8) !void {
-    const req = parseRequest(arena, line) orelse return;
+    const incoming = try proto.classify(arena, line);
+    if (try proto.rejectMalformed(w, incoming)) return;
+    const req = if (incoming == .request) incoming.request else return;
     if (std.mem.eql(u8, req.method, "initialize")) {
         v2.negotiate(req.params, d.seed);
         @import("acp_t3.zig").note(req.params);
@@ -326,7 +348,7 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
     if (std.mem.eql(u8, req.method, "authenticate"))
         return respondError(w, req, err_method_not_found, "terminal auth is out of band: re-spawn graff login");
     if (std.mem.eql(u8, req.method, "session/new")) {
-        if (d.load_session != null and d.session_id != null)
+        if (d.load_session != null and (d.session_id != null or d.closed))
             return respondError(w, req, -32000, "This ACP process already owns a session");
         if (v2.on()) if (v2_setup.validateSessionSetup(req.params, d.mcp_servers != null)) |message|
             return respondError(w, req, -32602, message);
@@ -360,14 +382,17 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         return;
     }
     const can_set = d.set_config != null or d.set_service_tier != null or d.set_orchestrator != null or d.set_unharnessed != null or (v2.on() and d.set_model != null);
+    const v1_close = !v2.on() and d.load_session != null and std.mem.eql(u8, req.method, "session/close");
     if ((d.load_session != null and (std.mem.eql(u8, req.method, "session/prompt") or std.mem.eql(u8, req.method, "session/cancel") or std.mem.eql(u8, req.method, "session/close") or std.mem.eql(u8, req.method, "_session/steering"))) or
         (can_set and std.mem.eql(u8, req.method, "session/set_config_option")))
     {
-        const params = req.params orelse return respondError(w, req, -32602, "Invalid session ID");
-        if (params != .object) return respondError(w, req, -32602, "Invalid session ID");
-        const sid = util.strFieldObj(params.object, "sessionId") orelse return respondError(w, req, -32602, "Invalid session ID");
-        if (d.session_id == null or !std.mem.eql(u8, sid, d.session_id.?))
-            return respondError(w, req, -32602, "Unknown session ID");
+        const params = req.params orelse return respondError(w, req, proto.err_invalid_params, "Invalid session ID");
+        if (params != .object) return respondError(w, req, proto.err_invalid_params, "Invalid session ID");
+        const sid = util.strFieldObj(params.object, "sessionId") orelse return respondError(w, req, proto.err_invalid_params, "Invalid session ID");
+        const active = d.session_id != null and std.mem.eql(u8, sid, d.session_id.?);
+        // ACP v1: closing a session that is not active still succeeds (ADR 0382).
+        if (v1_close) return closeSession(d, w, req, active);
+        if (!active) return proto.writeUnknownSession(w, req.id, sid);
     }
     if (std.mem.eql(u8, req.method, "session/cancel")) {
         cancel_flag.store(true, .release);
@@ -379,7 +404,10 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         if (d.workspace) |env| if (d.session_id) |sid| @import("acp_v2_activity.zig").close(env.io, sid);
         return respond(w, req, struct {}{});
     }
-    if (std.mem.eql(u8, req.method, if (v2.on()) "session/resume" else "session/load")) {
+    // v1 `session/resume` is `session/load` without the replay (ADR 0382).
+    if (std.mem.eql(u8, req.method, if (v2.on()) "session/resume" else "session/load") or
+        (!v2.on() and std.mem.eql(u8, req.method, "session/resume")))
+    {
         if (d.load_session) |load| {
             if (v2.on()) {
                 if (v2_setup.validateSessionSetup(req.params, d.mcp_servers != null)) |message|

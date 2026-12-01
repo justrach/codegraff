@@ -487,8 +487,11 @@ test "handleLine: unknown methods get -32601 and notifications are never answere
     agent_mod.Agent.esc_cancel.store(false, .release);
     try handleLine(&d, a, &w, "{\"jsonrpc\":\"2.0\",\"method\":\"initialize\"}");
     try handleLine(&d, a, &w, "");
-    try handleLine(&d, a, &w, "{ garbage");
+    try handleLine(&d, a, &w, "{\"jsonrpc\":\"2.0\",\"id\":\"graff-permission-9\",\"result\":{}}");
     try testing.expectEqual(@as(usize, 0), w.buffered().len);
+    // ADR 0382: a line that is not JSON-RPC is answered, never dropped.
+    try handleLine(&d, a, &w, "{ garbage");
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}\n", w.buffered());
 }
 
 test "handleLine: turn failures map to a stopReason or a -32603" {

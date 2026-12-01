@@ -43,7 +43,7 @@ def run(binary):
         a = Acp(binary, cwd, home, port)
         try:
             init = a.request("initialize", {"protocolVersion": 1})
-            assert init["result"]["agentCapabilities"]["sessionCapabilities"] == {"fork": {}}, init
+            assert init["result"]["agentCapabilities"]["sessionCapabilities"] == {"fork": {}, "list": {}, "resume": {}, "close": {}}, init
             sid = a.request("session/new", {"cwd": str(cwd), "mcpServers": []})["result"]["sessionId"]
             empty = a.request("session/fork", {"sessionId": sid, "cwd": str(cwd), "mcpServers": []})
             assert empty["error"]["code"] == -32602, empty
@@ -59,7 +59,7 @@ def run(binary):
             assert forked["result"]["configOptions"], forked
             before = source.read_text()
             stale = a.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "x"}]})
-            assert stale["error"]["code"] == -32602, stale
+            assert stale["error"]["code"] == -32002, stale
             turn = a.request("session/prompt", {"sessionId": branch, "prompt": [{"type": "text", "text": "Branch request."}]}, 35)
             assert turn["result"]["stopReason"] == "end_turn", turn
             sent = json.dumps(model.requests[-1])

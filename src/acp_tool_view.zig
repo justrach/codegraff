@@ -108,6 +108,7 @@ pub fn writeCall(w: *std.Io.Writer, sid: []const u8, id: []const u8, name: []con
     try proto.writeNotification(w, "session/update", .{ .sessionId = sid, .update = .{
         .sessionUpdate = "tool_call",
         .toolCallId = id,
+        .name = name,
         .title = title,
         .kind = kind,
         .status = "in_progress",

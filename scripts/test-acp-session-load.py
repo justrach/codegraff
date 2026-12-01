@@ -335,13 +335,13 @@ def run(binary):
             bad = b.request("session/load", {"sessionId": "../escape", "cwd": str(cwd), "mcpServers": []})
             assert bad["error"]["code"] == -32602
             missing = b.request("session/load", {"sessionId": "missing", "cwd": str(cwd), "mcpServers": []})
-            assert missing["error"]["code"] == -32602
+            assert missing["error"]["code"] == -32002 and missing["error"]["data"] == {"sessionId": "missing"}, missing
             corrupt = cwd / ".graff" / "sessions" / "corrupt.session.json"
             corrupt.write_text('{"provider":42,"model":"mock","messages":[]}')
             invalid = b.request("session/load", {"sessionId": "corrupt", "cwd": str(cwd), "mcpServers": []})
             assert invalid["error"]["code"] == -32602
             wrong = b.request("session/load", {"sessionId": sid, "cwd": str(home), "mcpServers": []})
-            assert wrong["error"]["code"] == -32602
+            assert wrong["error"]["code"] == -32002, wrong  # no such save in that workspace (ADR 0382)
             before = len(b.events)
             loaded = b.request("session/load", {"sessionId": sid, "cwd": str(cwd), "mcpServers": []})
             # Peers (and Harness's send_message) address a chat by its ACP session id.
@@ -365,7 +365,7 @@ def run(binary):
             assert any(u.get("sessionUpdate") == "tool_call" for u in updates)
             assert any(u.get("sessionUpdate") == "tool_call_update" and u.get("status") == "completed" for u in updates)
             stale_session = b.request("session/prompt", {"sessionId": fresh, "prompt": [{"type": "text", "text": "Wrong session."}]})
-            assert stale_session["error"]["code"] == -32602
+            assert stale_session["error"]["code"] == -32002, stale_session
             continued = b.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Continue with original context."}]}, 35)
             assert continued["result"]["stopReason"] == "end_turn"
             assert next_model.requests[0]["reasoning"]["effort"] == "low"

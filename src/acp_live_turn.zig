@@ -299,10 +299,12 @@ pub const LiveTurn = struct {
         const final = result catch |err| {
             if (err == error.Interrupted or err == error.Canceled) {
                 self.cancelled_source = cancel_source.take(self.root.tracer);
+                // As the REPL saves it: the streamed partial reply, then the
+                // marker, so the next turn and a session/load see both (ADR 0382).
                 if (!isolated) try self.root.messages.append(try messages.textMessage(
                     msg_alloc,
                     "assistant",
-                    cancel_source.marker(self.cancelled_source.?),
+                    try cancel_source.interruptedText(msg_alloc, self.root.partial_text.items, self.cancelled_source.?),
                 ));
             }
             // #1639: like the REPL, a turn the transport ended keeps its
@@ -371,8 +373,19 @@ pub fn describeError(err: anyerror, last_api_error: ?[]const u8) []const u8 {
         error.ApiError, error.ProviderQuotaExceeded, error.ProviderAuthenticationFailed, error.ProviderAccessDenied => last_api_error orelse "Provider request failed",
         error.EmptyCompletion => last_api_error orelse @import("agent_empty_completion.zig").exhausted_text,
         error.OutputLengthExceeded => last_api_error orelse @import("agent_length.zig").exhausted_message,
+        // ADR 0382: the request ladder words why it gave up; a client showed
+        // only the bare error name.
+        error.StreamStalled => last_api_error orelse "stream stalled: the provider stopped sending before the response completed",
+        error.StreamDropped => last_api_error orelse "stream dropped: the provider closed the connection before the response completed",
         else => @errorName(err),
     };
+}
+
+test "describeError words a stalled or dropped stream instead of naming the error" {
+    try std.testing.expect(std.mem.indexOf(u8, describeError(error.StreamDropped, null), "closed the connection") != null);
+    try std.testing.expect(std.mem.indexOf(u8, describeError(error.StreamStalled, null), "stopped sending") != null);
+    try std.testing.expectEqualStrings("waited 90s", describeError(error.StreamStalled, "waited 90s"));
+    try std.testing.expectEqualStrings("Unexpected", describeError(error.Unexpected, "stale"));
 }
 
 test "ACP explicit steering acknowledges injection and respects session and queue mode" {

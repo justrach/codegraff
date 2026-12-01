@@ -438,12 +438,8 @@ pub fn run(ctx: *Ctx) !void {
             error.Interrupted => {
                 // Preserve streamed text and mark the saved assistant turn incomplete. #728: an unsourced cancel is the harness's, not the user's.
                 const src = cancel_source.take(ctx.root.tracer);
-                const partial = std.mem.trim(u8, ctx.root.partial_text.items, " \t\r\n");
                 const msg_alloc = ctx.root.messageMutationAlloc();
-                const marker: []const u8 = if (partial.len > 0)
-                    try std.fmt.allocPrint(msg_alloc, "{s}\n\n{s}", .{ partial, cancel_source.marker(src) })
-                else
-                    cancel_source.marker(src);
+                const marker = try cancel_source.interruptedText(msg_alloc, ctx.root.partial_text.items, src);
                 try ctx.root.messages.append(try messages.textMessage(msg_alloc, "assistant", marker));
                 main_mod.g_force_interrupt.store(false, .monotonic);
                 if (main_mod.json_mode) {

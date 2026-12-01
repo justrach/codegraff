@@ -14,8 +14,18 @@
     "src/main.zig",
     "src/repl.zig"
   ],
-  "test_count_baseline": 4314,
+  "test_count_baseline": 4328,
   "test_count_slack": 25,
+  "boot_baseline_comment": "ADR 0381: per-case counts from scripts/check-boot-plan.py (boot marks = blocking phases, and security/git spawns before ready). A ratchet like test_count_baseline, pointing the other way: a count may go down, never up. Lower it when the check notes a drop.",
+  "boot_baseline": {
+    "version": {"marks": 1, "security": 0, "git": 0},
+    "help": {"marks": 1, "security": 0, "git": 0},
+    "repl": {"marks": 12, "security": 0, "git": 0},
+    "json": {"marks": 12, "security": 0, "git": 0},
+    "acp": {"marks": 11, "security": 0, "git": 0},
+    "acp_no_model": {"marks": 11, "security": 1, "git": 0},
+    "acp_pre_auth": {"marks": 2, "security": 1, "git": 0}
+  },
   "required_invariants": [
     {
       "id": "goal-epochs",

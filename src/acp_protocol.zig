@@ -12,9 +12,14 @@ const command_catalog = @import("command_catalog.zig");
 /// Highest ACP protocol version this agent implements (v1 shapes).
 pub const protocol_version: i64 = 1;
 
+pub const err_parse: i32 = -32700;
+pub const err_invalid_request: i32 = -32600;
 pub const err_method_not_found: i32 = -32601;
+pub const err_invalid_params: i32 = -32602;
 pub const err_internal: i32 = -32603;
 pub const err_auth_required: i32 = -32000;
+/// ACP "Resource not found": a session-scoped request named no active session.
+pub const err_not_found: i32 = -32002;
 
 /// ACP v1 `promptCapabilities` (https://agentclientprotocol.com/protocol/v1/schema).
 /// Missing keys default to false; we send the three named fields so a client
@@ -26,17 +31,21 @@ pub const PromptCapabilities = struct {
     embeddedContext: bool = true,
 };
 
-/// `agentCapabilities.sessionCapabilities`: `{"fork":{}}` when the live CLI can
-/// branch a session (acp_session_fork.zig), `{}` for an embed without saves.
+/// `agentCapabilities.sessionCapabilities`: each supported method as `{}`.
+/// The live CLI lists, resumes, closes and forks saves (ADR 0382,
+/// acp_session_fork.zig); an embed without saves sends `{}`.
 pub const SessionCapabilities = struct {
     fork: bool = false,
+    list: bool = false,
+    @"resume": bool = false,
+    close: bool = false,
 
     pub fn jsonStringify(self: @This(), s: anytype) !void {
         try s.beginObject();
-        if (self.fork) {
-            try s.objectField("fork");
+        inline for (.{ "fork", "list", "resume", "close" }) |name| if (@field(self, name)) {
+            try s.objectField(name);
             try s.write(struct {}{});
-        }
+        };
         try s.endObject();
     }
 };
@@ -75,6 +84,80 @@ pub fn parseRequest(arena: Allocator, line: []const u8) ?Request {
     if (trimmed.len == 0) return null;
     const v = std.json.parseFromSliceLeaky(Value, arena, trimmed, .{ .allocate = .alloc_always }) catch return null;
     return requestFromValue(v);
+}
+
+/// One incoming line as JSON-RPC sees it (ADR 0382). A response to one of our
+/// requests and a blank line need no answer; bad JSON and a value that is no
+/// request object (a batch, a bare scalar, an object without `method`,
+/// `result` or `error`) each get the standard error so a client is never left
+/// waiting on a line graff dropped.
+pub const Incoming = union(enum) {
+    request: Request,
+    ignore,
+    parse_error,
+    invalid: ?Value,
+};
+
+/// Running out of memory is not the client's parse error: it propagates.
+pub fn classify(arena: Allocator, line: []const u8) error{OutOfMemory}!Incoming {
+    const trimmed = std.mem.trim(u8, line, " \t\r\n");
+    if (trimmed.len == 0) return .ignore;
+    const v = std.json.parseFromSliceLeaky(Value, arena, trimmed, .{ .allocate = .alloc_always }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .parse_error,
+    };
+    if (requestFromValue(v)) |req| return .{ .request = req };
+    if (v != .object) return .{ .invalid = null };
+    const raw_id = v.object.get("id");
+    const id: ?Value = if (raw_id) |i| switch (i) {
+        .string, .integer => i,
+        else => null,
+    } else null;
+    if (v.object.get("method") == null and (v.object.contains("result") or v.object.contains("error"))) return .ignore;
+    return .{ .invalid = id };
+}
+
+/// The JSON-RPC error for a line `classify` did not accept; true when it wrote one.
+pub fn rejectMalformed(w: *Io.Writer, incoming: Incoming) !bool {
+    switch (incoming) {
+        .parse_error => try writeError(w, null, err_parse, "Parse error"),
+        .invalid => |id| try writeError(w, id, err_invalid_request, "Invalid request"),
+        else => return false,
+    }
+    return true;
+}
+
+test "classify: requests pass, responses and blanks are ignored, the rest get JSON-RPC errors" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    try std.testing.expect((try classify(a, "{\"id\":1,\"method\":\"initialize\"}")) == .request);
+    try std.testing.expect((try classify(a, "{\"method\":\"session/cancel\"}")) == .request);
+    try std.testing.expect((try classify(a, "  \r\n")) == .ignore);
+    try std.testing.expect((try classify(a, "{\"id\":\"graff-permission-1\",\"result\":{}}")) == .ignore);
+    try std.testing.expect((try classify(a, "{\"id\":4,\"error\":{\"code\":-1,\"message\":\"x\"}}")) == .ignore);
+    try std.testing.expect((try classify(a, "{ garbage")) == .parse_error);
+    try std.testing.expect((try classify(a, "[{\"id\":1,\"method\":\"initialize\"}]")).invalid == null);
+    try std.testing.expect((try classify(a, "42")).invalid == null);
+    try std.testing.expectEqual(@as(i64, 9), (try classify(a, "{\"id\":9}")).invalid.?.integer);
+    try std.testing.expectEqual(@as(i64, 3), (try classify(a, "{\"id\":3,\"method\":5}")).invalid.?.integer);
+
+    var buf: [256]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    try std.testing.expect(try rejectMalformed(&w, try classify(a, "{ garbage")));
+    try std.testing.expect(try rejectMalformed(&w, try classify(a, "{\"id\":\"q\"}")));
+    try std.testing.expect(!try rejectMalformed(&w, try classify(a, "{\"id\":2,\"result\":{}}")));
+    try std.testing.expectEqualStrings(
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}\n" ++
+            "{\"jsonrpc\":\"2.0\",\"id\":\"q\",\"error\":{\"code\":-32600,\"message\":\"Invalid request\"}}\n",
+        w.buffered(),
+    );
+}
+
+/// The ACP error for a session-scoped request naming no active session.
+pub fn writeUnknownSession(w: *Io.Writer, id: ?Value, sid: []const u8) !void {
+    if (id == null) return;
+    try writeErrorData(w, id, err_not_found, "Unknown session ID", .{ .sessionId = sid });
 }
 
 pub fn negotiateVersion(params: ?Value) i64 {
@@ -272,13 +355,14 @@ pub fn writeAvailableCommands(w: *Io.Writer, session_id: []const u8, commands: [
 /// missing from the other. Names go out bare: ACP owns the leading slash.
 pub fn slashCommands() []const AvailableCommand {
     const built = comptime blk: {
+        @setEvalBranchQuota(100_000);
         var out: [command_catalog.commands.len]AvailableCommand = undefined;
         var n: usize = 0;
         for (command_catalog.commands) |c| {
             out[n] = .{
                 .name = c.name[1..],
                 .description = c.desc,
-                .input = .{ .hint = c.usage },
+                .input = .{ .hint = argumentHint(c.name, c.usage) },
             };
             n += 1;
         }
@@ -286,6 +370,24 @@ pub fn slashCommands() []const AvailableCommand {
         break :blk frozen;
     };
     return &built;
+}
+
+/// ACP's `input.hint` is shown after the command the user already typed, so
+/// it carries only the arguments: `/swarm [-n N] <goal>` hints `[-n N] <goal>`.
+fn argumentHint(name: []const u8, usage: []const u8) []const u8 {
+    if (usage.len < name.len or !std.mem.eql(u8, usage[0..name.len], name)) return usage;
+    return std.mem.trimStart(u8, usage[name.len..], " ");
+}
+
+test "advertised commands hint only their arguments, /swarm included" {
+    var swarm: ?AvailableCommand = null;
+    for (slashCommands()) |c| {
+        try std.testing.expect(!std.mem.startsWith(u8, c.input.hint, "/"));
+        if (std.mem.eql(u8, c.name, "swarm")) swarm = c;
+    }
+    try std.testing.expectEqualStrings("[-n N] <goal>", swarm.?.input.hint);
+    try std.testing.expectEqualStrings("[models]", argumentHint("/refresh", "/refresh [models]"));
+    try std.testing.expectEqualStrings("", argumentHint("/clear", ""));
 }
 
 test "EventSink: whitespace-only and citation-only text chunks do not set saw_text" {
