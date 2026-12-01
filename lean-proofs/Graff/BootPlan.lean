@@ -41,14 +41,14 @@ namespace Graff.BootPlan
 
 inductive Phase where
   | args | credentials | client | workspace | registry | settings | companion
-  | approvals | prompt | root | session
+  | approvals | prompt | root | session | history
   | cliText | preAuth | replLoop | jsonLoop | acpLoop | firstRequest
   | caWarm | catalogFetch | companionPrewarm | updateRefresh
   deriving DecidableEq, Repr
 
 inductive Res where
   | flags | keys | http | cwd | updateCache | mcp | settings | companionSlot
-  | approvals | prompt | agent | session | caBundle | catalogLanding | terminal
+  | approvals | prompt | agent | session | history | caBundle | catalogLanding | terminal
   deriving DecidableEq, Repr
 
 inductive Kind where
@@ -62,7 +62,7 @@ inductive Entry where
 /-- Boot-mark order. The critical phases are marked in this order. -/
 def allPhases : List Phase :=
   [.args, .credentials, .client, .workspace, .registry, .settings, .companion,
-   .approvals, .prompt, .root, .session,
+   .approvals, .prompt, .root, .session, .history,
    .cliText, .preAuth, .replLoop, .jsonLoop, .acpLoop, .firstRequest,
    .caWarm, .catalogFetch, .companionPrewarm, .updateRefresh]
 
@@ -70,7 +70,7 @@ def allEntries : List Entry := [.version, .help, .repl, .json, .acp, .acpPreAuth
 
 def kind : Phase → Kind
   | .args | .credentials | .client | .workspace | .registry | .settings | .companion
-  | .approvals | .prompt | .root | .session => .critical
+  | .approvals | .prompt | .root | .session | .history => .critical
   | .cliText | .preAuth | .replLoop | .jsonLoop | .acpLoop | .firstRequest => .goal
   | .caWarm | .companionPrewarm => .joined
   | .catalogFetch | .updateRefresh => .detached
@@ -88,6 +88,7 @@ def label : Phase → String
   | .prompt => "system prompt"
   | .root => "root agent"
   | .session => "session"
+  | .history => "input history"
   | _ => ""
 
 def reads : Phase → List Res
@@ -102,9 +103,11 @@ def reads : Phase → List Res
   | .prompt => [.mcp, .settings, .cwd]
   | .root => [.prompt, .approvals, .mcp, .keys, .http, .cwd]
   | .session => [.agent]
+  | .history => []
   | .cliText => [.flags]
   | .preAuth => [.keys]
-  | .replLoop | .jsonLoop | .acpLoop => [.agent, .session]
+  | .replLoop | .jsonLoop => [.agent, .session, .history]
+  | .acpLoop => [.agent, .session]
   | .firstRequest => [.agent, .session, .caBundle]
   | .caWarm => []
   | .catalogFetch => [.keys]
@@ -123,6 +126,7 @@ def writes : Phase → List Res
   | .prompt => [.prompt]
   | .root => [.agent]
   | .session => [.session]
+  | .history => [.history]
   | .cliText | .preAuth => [.terminal]
   | .replLoop | .jsonLoop | .acpLoop | .firstRequest => []
   | .caWarm => [.caBundle]
@@ -156,11 +160,16 @@ def sessionCritical : List Phase :=
   [.args, .credentials, .client, .workspace, .registry, .settings, .companion,
    .approvals, .prompt, .root, .session]
 
+/-- The line REPL and `--json` also load the input history: the REPL edits
+    it, and `--json` rewrites it at exit, so skipping the load would empty it. -/
+def lineCritical : List Phase := sessionCritical ++ [.history]
+
 /-- The declared blocking work before each entry point is ready. -/
 def critical : Entry → List Phase
   | .version | .help => [.args]
   | .acpPreAuth => [.args, .credentials]
-  | .repl | .json | .acp | .oneshot => sessionCritical
+  | .repl | .json => lineCritical
+  | .acp | .oneshot => sessionCritical
 
 def concurrent : Entry → List Phase
   | .version | .help | .acpPreAuth => []
@@ -217,7 +226,7 @@ def readsAfterWriters (e : Entry) : Bool := (run e).all (readOk e)
 
 /-- Critical phases that write something `p` reads. -/
 def producers (p : Phase) : List Phase :=
-  sessionCritical.filter fun q => q != p && (reads p).any fun x => touches x (writes q)
+  lineCritical.filter fun q => q != p && (reads p).any fun x => touches x (writes q)
 
 /-- Backward closure from `seed` over `producers`, `fuel` rounds. -/
 def closure : Nat → List Phase → List Phase
@@ -266,10 +275,11 @@ theorem critical_ordered : allEntries.all criticalOrdered = true := by decide
 theorem concurrency_disjoint : allEntries.all concurrencyDisjoint = true := by decide
 theorem quiet_entries : quietEntries = true := by decide
 
-/-- A session entry blocks on exactly eleven marked phases; the version and
-    help paths on one. A change to either number is a change to this file. -/
+/-- The line REPL and `--json` block on twelve marked phases, ACP and `-p`
+    on eleven, the version and help paths on one. A change to any of these
+    numbers is a change to this file. -/
 theorem critical_sizes :
-    (allEntries.map fun e => (critical e).length) = [1, 1, 11, 11, 11, 2, 11] := by decide
+    (allEntries.map fun e => (critical e).length) = [1, 1, 12, 12, 11, 2, 11] := by decide
 
 /-! ## Fixture -/
 
@@ -277,7 +287,7 @@ def Phase.name : Phase → String
   | .args => "args" | .credentials => "credentials" | .client => "client"
   | .workspace => "workspace" | .registry => "registry" | .settings => "settings"
   | .companion => "companion" | .approvals => "approvals" | .prompt => "prompt"
-  | .root => "root" | .session => "session" | .cliText => "cli_text"
+  | .root => "root" | .session => "session" | .history => "history" | .cliText => "cli_text"
   | .preAuth => "pre_auth" | .replLoop => "repl_loop" | .jsonLoop => "json_loop"
   | .acpLoop => "acp_loop" | .firstRequest => "first_request" | .caWarm => "ca_warm"
   | .catalogFetch => "catalog_fetch" | .companionPrewarm => "companion_prewarm"
@@ -287,7 +297,7 @@ def Res.name : Res → String
   | .flags => "flags" | .keys => "keys" | .http => "http" | .cwd => "cwd"
   | .updateCache => "update_cache" | .mcp => "mcp" | .settings => "settings"
   | .companionSlot => "companion_slot" | .approvals => "approvals" | .prompt => "prompt"
-  | .agent => "agent" | .session => "session" | .caBundle => "ca_bundle"
+  | .agent => "agent" | .session => "session" | .history => "history" | .caBundle => "ca_bundle"
   | .catalogLanding => "catalog_landing" | .terminal => "terminal"
 
 def Kind.name : Kind → String

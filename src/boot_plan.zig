@@ -28,6 +28,7 @@ pub const Phase = enum {
     prompt,
     root,
     session,
+    history,
     cli_text,
     pre_auth,
     repl_loop,
@@ -49,7 +50,7 @@ pub const Phase = enum {
     }
 };
 
-pub const Res = enum { flags, keys, http, cwd, update_cache, mcp, settings, companion_slot, approvals, prompt, agent, session, ca_bundle, catalog_landing, terminal };
+pub const Res = enum { flags, keys, http, cwd, update_cache, mcp, settings, companion_slot, approvals, prompt, agent, session, history, ca_bundle, catalog_landing, terminal };
 
 pub const Kind = enum { critical, goal, joined, detached };
 
@@ -80,10 +81,11 @@ pub const rows = [_]Row{
     .{ .phase = .prompt, .kind = .critical, .reads = &.{ .mcp, .settings, .cwd }, .writes = &.{.prompt}, .mark = "system prompt" }, // startup.buildSystemPrompt
     .{ .phase = .root, .kind = .critical, .reads = &.{ .prompt, .approvals, .mcp, .keys, .http, .cwd }, .writes = &.{.agent}, .mark = "root agent" }, // session_run.buildRootAgent
     .{ .phase = .session, .kind = .critical, .reads = &.{.agent}, .writes = &.{.session}, .mark = "session" }, // behaviour trace, save/resume, restore
+    .{ .phase = .history, .kind = .critical, .writes = &.{.history}, .mark = "input history" }, // session_run.loadInputHistory: REPL edits it, --json rewrites it at exit
     .{ .phase = .cli_text, .kind = .goal, .reads = &.{.flags}, .writes = &.{.terminal} },
     .{ .phase = .pre_auth, .kind = .goal, .reads = &.{.keys}, .writes = &.{.terminal} },
-    .{ .phase = .repl_loop, .kind = .goal, .reads = &.{ .agent, .session } },
-    .{ .phase = .json_loop, .kind = .goal, .reads = &.{ .agent, .session } },
+    .{ .phase = .repl_loop, .kind = .goal, .reads = &.{ .agent, .session, .history } },
+    .{ .phase = .json_loop, .kind = .goal, .reads = &.{ .agent, .session, .history } },
     .{ .phase = .acp_loop, .kind = .goal, .reads = &.{ .agent, .session } },
     .{ .phase = .first_request, .kind = .goal, .reads = &.{ .agent, .session, .ca_bundle } },
     .{ .phase = .ca_warm, .kind = .joined, .writes = &.{.ca_bundle}, .start = .client, .join = .first_request }, // awaited by the first TLS request
@@ -97,13 +99,15 @@ comptime {
 }
 
 const session_critical = [_]Phase{ .args, .credentials, .client, .workspace, .registry, .settings, .companion, .approvals, .prompt, .root, .session };
+const line_critical = session_critical ++ [_]Phase{.history};
 
 /// The declared blocking work before each entry point is ready.
 pub fn critical(e: Entry) []const Phase {
     return switch (e) {
         .version, .help => &.{.args},
         .acp_pre_auth => &.{ .args, .credentials },
-        .repl, .json, .acp, .oneshot => &session_critical,
+        .repl, .json => &line_critical,
+        .acp, .oneshot => &session_critical,
     };
 }
 

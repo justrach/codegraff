@@ -485,7 +485,7 @@ pub fn main(init: std.process.Init) !void {
     // Input-line history (persisted to ~/.simple-harness-history) + editor buffer.
     var history: std.ArrayList([]const u8) = .empty;
     var linebuf: std.ArrayList(u8) = .empty;
-    if (homeEnv(init.environ_map)) |home| loadHistory(io, gpa, home, &history);
+    session_run.loadInputHistory(io, gpa, init.environ_map, &history); // ADR 0381: marks `history`
     defer {
         if (homeEnv(init.environ_map)) |home| saveHistory(io, arena, home, history.items);
         for (history.items) |h| gpa.free(h);

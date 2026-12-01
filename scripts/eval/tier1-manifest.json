@@ -20,8 +20,8 @@
   "boot_baseline": {
     "version": {"marks": 1, "security": 0, "git": 0},
     "help": {"marks": 1, "security": 0, "git": 0},
-    "repl": {"marks": 11, "security": 0, "git": 0},
-    "json": {"marks": 11, "security": 0, "git": 0},
+    "repl": {"marks": 12, "security": 0, "git": 0},
+    "json": {"marks": 12, "security": 0, "git": 0},
     "acp": {"marks": 11, "security": 0, "git": 0},
     "acp_no_model": {"marks": 11, "security": 1, "git": 0},
     "acp_pre_auth": {"marks": 2, "security": 1, "git": 0}
