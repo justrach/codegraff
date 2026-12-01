@@ -81,7 +81,7 @@ pub const Bridge = struct {
             defer if (self.output_lock) |lock| lock.unlock(io);
             std.json.Stringify.value(.{ .jsonrpc = "2.0", .id = id, .method = "session/request_permission", .params = .{
                 .sessionId = self.session,
-                .toolCall = .{ .toolCallId = req.call_id, .title = req.description, .status = "pending", .kind = kind, .rawInput = input, .locations = locations, .content = content },
+                .toolCall = .{ .toolCallId = req.call_id, .name = req.tool, .title = req.description, .status = "pending", .kind = kind, .rawInput = input, .locations = locations, .content = content },
                 .options = options[0..if (req.allow_always) @as(usize, 3) else 2],
             } }, .{}, self.out) catch return .deny;
             self.out.writeByte('\n') catch return .deny;

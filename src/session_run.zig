@@ -129,6 +129,7 @@ pub fn runReplCommand(gpa: Allocator, io: Io, environ_map: anytype, root: *agent
 }
 
 pub fn runFrontendCommands(gpa: Allocator, io: Io, environ_map: anytype, root: *agent_mod.Agent, keys: *provider_mod.Keys, client: *std.http.Client, in: *Io.Reader, out: *Io.Writer, arena: Allocator, flags: args.Flags, json_mode: bool, _: []const u8, final_io: Io) !bool {
+    @import("startup_timing.zig").markActive(io, .session); // ADR 0381: the session tail ends here for every session entry
     if ((comptime @import("build_options").extras) and try runReplCommand(gpa, io, environ_map, root, keys, client, in, out, arena, flags)) {
         try finalizeSession(gpa, final_io, arena, out, root, json_mode);
         return true;
@@ -138,6 +139,13 @@ pub fn runFrontendCommands(gpa: Allocator, io: Io, environ_map: anytype, root: *
         return true;
     }
     return false;
+}
+
+/// The line REPL's and `--json`'s input history (~/.simple-harness-history),
+/// the last blocking phase of their boot plan (ADR 0381).
+pub fn loadInputHistory(io: Io, gpa: Allocator, environ_map: anytype, history: *std.ArrayList([]const u8)) void {
+    if (keys_cli.homeEnv(environ_map)) |home| @import("serde.zig").loadHistory(io, gpa, home, history);
+    @import("startup_timing.zig").markActive(io, .history);
 }
 
 /// One-shot print mode (`-p`/bare positional prompt): run the single prompt

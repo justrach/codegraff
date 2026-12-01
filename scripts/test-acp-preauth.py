@@ -105,11 +105,15 @@ def main() -> None:
         responses = [json.loads(line) for line in proc.stdout.splitlines()]
     except json.JSONDecodeError as error:
         fail(f"stdout contained a non-JSON ACP line: {error}", proc)
-    if len(responses) != 4:
-        fail("expected two initializes plus two auth-required responses", proc)
+    if len(responses) != 5:
+        fail("expected two initializes, a parse error and two auth-required responses", proc)
 
-    if [response.get("id") for response in responses] != [1, 4, 2, 3]:
+    # ADR 0382: the malformed line is answered with a JSON-RPC parse error.
+    if [response.get("id") for response in responses] != [1, None, 4, 2, 3]:
         fail("oversized/notification records disturbed ACP response order", proc)
+    if responses[1].get("error", {}).get("code") != -32700:
+        fail("a malformed line was not answered with -32700", proc)
+    responses.pop(1)
 
     result = responses[0].get("result", {})
     expected_auth = [

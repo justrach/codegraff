@@ -45,7 +45,8 @@ def run(binary):
                 {"sessionId": sid, "configId": "thought_level", "value": True},
             ):
                 rejected = acp.request("session/set_config_option", params)
-                assert rejected["error"]["code"] == -32602, rejected
+                # ADR 0382: an unknown session is -32002, a bad option or value -32602.
+                assert rejected["error"]["code"] == (-32002 if params["sessionId"] == "wrong" else -32602), rejected
             assert not model.requests, "a configuration request started inference"
             selected = acp.request("session/set_config_option", {"sessionId": sid, "configId": "thought_level", "value": "high"})
             assert option(selected)["currentValue"] == "high", selected

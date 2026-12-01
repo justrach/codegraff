@@ -10,6 +10,25 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.88
+
+### Startup
+
+- Boot is a declared plan: `src/boot_plan.zig` lists the boot phases, the state each reads and writes, the phases that run beside boot with their start and join points, and for each entry point (`--version`, `--help`, the REPL, `--json`, ACP, credential-free ACP, `-p`) the phases it waits on. A Lean model proves the plan's ordering, and a tier-1 check holds the binary's boot marks and its `security`/`git` spawn counts to the plan (#1962, ADR 0381).
+- Three boot costs are gone. The macOS account lookup runs only when it can change the answer, the shell tool catalog is rewritten in one linear pass (byte-identical output), and a launch that looks for every stored key asks the Keychain once for the whole service before any per-provider lookup. When nothing is stored that one query replaces about two dozen; when a key is stored the per-provider lookups still run, so such a launch makes one Keychain query more than before (#1962).
+- The line REPL and `--json` load input history as their own marked boot phase (#1962).
+
+### ACP
+
+- Lines that are not requests are answered instead of dropped: malformed JSON gets `-32700` (`id: null`), and a batch, a scalar, or an object with no `method`, `result` or `error` gets `-32600`. Responses to graff's own requests are still not answered (#1963, ADR 0382).
+- A request naming a session that is not active gets `-32002` with `data.sessionId`, as the ACP v1 schema specifies (it was `-32602`). Malformed parameters keep `-32602` (#1963).
+- v1 `session/list`, `session/resume` and `session/close` are advertised and served. List returns the saves `session/load` accepts for a `cwd`, newest first, paged with an opaque cursor; resume is load without replay; close saves and deactivates the session, and closing an inactive session succeeds. A v1 close used to cancel the running turn and answer `-32601` (#1963).
+- A cancelled reply is saved as its streamed text followed by the cancel marker, the same row the line REPL saves; ACP used to save only the marker (#1963).
+- `session/load` replays tool calls as the live rows (title, kind, locations, `rawInput`, diff content), and a successful edit keeps its diff. `tool_call` and the permission request's `toolCall` carry the stable `name` field (#1963).
+- A turn that ends on a stalled or dropped stream answers with a sentence instead of the bare error name, and `available_commands_update` hints carry only the arguments (#1963).
+
+Changes a client could notice: the `-32002` code for unknown sessions, error replies to lines that used to be ignored, and the v1 `session/close` behaviour.
+
 ## v0.302.74.87
 
 ### Subagents

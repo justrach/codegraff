@@ -129,6 +129,41 @@ fn keychainLookup(io: Io, arena: Allocator, provider: []const u8) KeychainLookup
     return if (term == .exited and (term.exited == 0 or term.exited == 44)) .missing else .transient;
 }
 
+/// True only when `security` says no item of our service exists at all
+/// (errSecItemNotFound). A per-provider lookup adds `-a` to the same query, so
+/// each one would miss too. Any other outcome falls back to those lookups.
+fn keychainHasNone(io: Io) bool {
+    var child = std.process.spawn(io, .{
+        .argv = &.{ "security", "find-generic-password", "-s", keychain_service },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return false;
+    const term = child.wait(io) catch return false;
+    return term == .exited and term.exited == 44;
+}
+
+/// How many Keychain lookups `loadMissingStoredKeys` would start for `scope`.
+fn keychainLookups(keys: provider_mod.Keys, scope: StoredKeyScope) usize {
+    var n: usize = 0;
+    for (provider_specs, keys.values, 0..) |spec, value, i| {
+        if (value == null and scope.includes(i, spec.id)) n += 1;
+    }
+    if (provider_mod.additional_router) |spec| {
+        if (keys.router_value == null and scope.includesRouter(spec.id)) n += 1;
+    }
+    return n;
+}
+
+test "ADR 0381: the Keychain gate runs only where it saves lookups" {
+    var keys: provider_mod.Keys = .{ .values = @splat(null) };
+    const all: StoredKeyScope = .all;
+    try std.testing.expect(keychainLookups(keys, all) >= provider_specs.len);
+    try std.testing.expectEqual(@as(usize, 1), keychainLookups(keys, .{ .provider = provider_specs[0].id }));
+    for (provider_specs, &keys.values) |_, *value| value.* = "set";
+    try std.testing.expectEqual(@as(usize, 0), keychainLookups(keys, .{ .provider = provider_specs[0].id }));
+}
+
 test "homeEnv: Windows finds shared login credentials without a nonempty HOME" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -355,6 +390,9 @@ fn fillFromKeysFile(io: Io, arena: Allocator, home: []const u8, keys: *provider_
 pub fn loadMissingStoredKeys(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, keys: *provider_mod.Keys, scope: StoredKeyScope) void {
     fillFromKeysFile(io, arena, home, keys, scope);
     if (builtin.os.tag == .macos) {
+        // ADR 0381: one lookup by service alone answers "none stored" for every
+        // provider at once; only a hit (or an unclear answer) pays per provider.
+        if (keychainLookups(keys.*, scope) > 1 and keychainHasNone(io)) return;
         var futures: [provider_specs.len]?Io.Future(?[]u8) = @splat(null);
         for (provider_specs, keys.values, 0..) |spec, value, i| {
             if (value != null or !scope.includes(i, spec.id)) continue;

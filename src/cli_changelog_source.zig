@@ -6,6 +6,11 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.88
+    \\  • Boot runs a declared, proved plan; with no key stored, one Keychain query replaces the per-provider scan (#1962).
+    \\  • ACP v1 conformance: JSON-RPC errors for bad lines, -32002 for unknown sessions, session/list, resume and close (#1963).
+    \\  • ACP saves a cancelled reply's streamed text and replays tool calls with their diffs on session/load (#1963).
+    \\
     \\0.302.74.87
     \\  • /swarm [-n N] <goal> fans a goal out to one parallel subagent batch, then checks and integrates the reports (#1959).
     \\  • ACP sessions ask the client for approval instead of treating gated tools as auto-denied (#1956).

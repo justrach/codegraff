@@ -79,7 +79,9 @@ def main():
             # Every reconnect drops too, so the whole drop budget (with its
             # growing pauses) runs before the turn ends.
             failed = call('session/prompt', {'sessionId': sid, 'prompt': [{'type': 'text', 'text': 'hello'}]}, 3, budget=90)
-            assert 'StreamDropped' in json.dumps(failed.get('error')), failed
+            # ADR 0382: the client reads why the turn ended, not the bare error name.
+            message = failed['error']['message']
+            assert message != 'StreamDropped' and 'dropped' in message.lower(), failed
             saved = list((Path(temp) / '.graff/sessions').glob('*.session.json'))
             assert saved, 'the failed turn was not saved'
             rows = [m for p in saved for m in json.loads(p.read_text()).get('messages', [])]

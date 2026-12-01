@@ -238,6 +238,7 @@ pub fn resolveKeysOrRunAcpPreAuth(io: Io, gpa: Allocator, arena: Allocator, init
     const is_acp = (comptime build_options.acp) and flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "acp");
     if (!is_acp) return try resolveKeys(io, gpa, arena, init.environ_map, flags.model_flag, worker_hint);
     if (try startup_keys.resolveKeysOptional(io, gpa, arena, init.environ_map, flags.model_flag, worker_hint)) |resolved| return resolved;
+    @import("startup_timing.zig").markActive(io, .credentials); // ADR 0381: no credential; the pre-auth loop is this entry's goal
     try acp_preauth.run(io, gpa, main_mod.harness_version);
     return null;
 }
