@@ -87,14 +87,14 @@ pub fn checkPreview(pool: anytype, job: anytype, gpa: std.mem.Allocator, io: std
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
     const a = scratch.allocator();
-    const snapshot = preview.read(io, a, home) orelse {
-        _ = job.preview_grace.observe(null, preview.grace);
-        return;
-    };
-    if (!snapshot.hasExplicitZero() or !snapshot.isFresh(job.started_ms, @import("util.zig").unixMs(io))) {
-        _ = job.preview_grace.observe(null, preview.grace);
-        return;
-    }
+    const unixMs = @import("util.zig").unixMs;
+    const snapshot = preview.read(io, a, home) orelse return forgetPreview(job);
+    const wall = unixMs(io);
+    // A publisher that refreshes the file is clocked on its mtime; the app,
+    // which writes only when a tab changes, on its recorded zero times.
+    const fresh = snapshot.hasExplicitZero() and snapshot.isFresh(job.started_ms, wall);
+    if (!fresh) _ = job.preview_grace.observe(null, preview.grace);
+    if (!fresh and !snapshot.hasZeroRecord(job.started_ms, wall)) return forgetPreview(job);
     const expected_start = job.start_id;
     if (expected_start == 0) return;
     pool.mutex.unlock(io);
@@ -102,15 +102,34 @@ pub fn checkPreview(pool: anytype, job: anytype, gpa: std.mem.Allocator, io: std
     pool.mutex.lockUncancelable(io);
     if (job.kill_requested or job.detach or job.exit_cleanup or job.pinned) return;
     const confirmed = preview.read(io, a, home);
+    const checked = unixMs(io);
     const empty = if (confirmed) |latest| observation: {
-        if (!latest.isFresh(job.started_ms, @import("util.zig").unixMs(io))) break :observation null;
+        if (!latest.isFresh(job.started_ms, checked)) break :observation null;
         const listeners = ports orelse break :observation null;
         if (!latest.allListenersEmpty(listeners)) break :observation null;
         break :observation preview.Empty{ .timestamp = latest.modified_ms, .listeners = std.hash.Wyhash.hash(0, listeners) };
     } else null;
-    if (!job.preview_grace.observe(empty, preview.grace)) return;
+    const refreshed = job.preview_grace.observe(empty, preview.grace);
+    const settled = job.preview_zero.observe(previewZero(confirmed, ports, job.pinned, job.started_ms, checked), checked, preview.grace);
+    if (!refreshed and !settled) return;
     if (!stop.terminatePreview(pid, expected_start, stop.Native{ .io = io })) return;
     job.stopped_idle = true;
+}
+
+fn forgetPreview(job: anytype) void {
+    _ = job.preview_grace.observe(null, preview.grace);
+    _ = job.preview_zero.observe(null, 0, preview.grace);
+}
+
+/// One poll's recorded-zero evidence (ADR 0379), or null to keep the job:
+/// pinned, listeners unverifiable, or a snapshot that does not vouch for
+/// every listening port.
+pub fn previewZero(snapshot: ?preview.Snapshot, listeners: ?[]const u8, pinned: bool, started_ms: i64, now_ms: i64) ?preview.Zero {
+    if (pinned) return null;
+    const latest = snapshot orelse return null;
+    const ports = listeners orelse return null;
+    const since = latest.zeroSince(ports, started_ms, now_ms) orelse return null;
+    return .{ .since = since, .listeners = std.hash.Wyhash.hash(0, ports) };
 }
 
 /// Called with the pool locked; returns locked. The bounded subprocess runs

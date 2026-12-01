@@ -66,6 +66,7 @@ pub const Job = struct { // session-global; pump drains pipes or capture files; 
     browser_probe_after_ms: i64 = 0,
     preview_probe_after_ms: i64 = 0,
     preview_grace: @import("preview_consumers.zig").Grace = .{},
+    preview_zero: @import("preview_consumers.zig").Settled = .{}, // ADR 0379
     start_id: u64 = 0,
     activity_revision: i64 = 0,
     group_pid: i32 = 0,
@@ -111,6 +112,8 @@ const posix_groups = builtin.os.tag != .windows and builtin.os.tag != .wasi;
 const Jobs = struct {
     mutex: Io.Mutex = .init,
     list: std.ArrayList(*Job) = .empty,
+    /// Broadcast when any job's pump sets `done`; wakes foreground waiters.
+    progress: Io.Condition = .init,
 
     /// Caller holds the mutex.
     pub fn find(self: *Jobs, id: u64) ?*Job {
@@ -245,6 +248,7 @@ pub fn finish(job: *Job, io: Io, code: ?u8, killed: bool, detached: bool, pid: i
     job.exit_code = code;
     job.killed = killed and !detached;
     job.done = true;
+    g_jobs.progress.broadcast(io);
     const id = job.id;
     const quiet = job.quiet;
     const idle = job.stopped_idle;

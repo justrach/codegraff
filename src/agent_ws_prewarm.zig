@@ -92,6 +92,12 @@ pub fn warm(self: *Agent, arena: std.mem.Allocator, client: *ws.WsClient, frame:
     if (!eligible(self)) return frame;
     const tracer = self.tracer;
     const prewarm_frame = buildFrame(self, arena) catch return frame;
+    // #1932: a prewarm is a provider request too. Under a strict ceiling it is
+    // skipped rather than spend an attempt the turn may need; unlimited counts it.
+    if (self.run_budget) |b| {
+        if (b.max_model_attempts != 0) return frame;
+        _ = b.reserveAttempt() catch return frame;
+    }
     // The frame is far under the 256KB SO_SNDBUF threshold agent_ws_signal
     // documents, so a blocking sendText copies into the socket buffer and
     // returns; the read half below is the bounded half.

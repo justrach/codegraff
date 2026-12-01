@@ -46,7 +46,7 @@ def is_listening(port):
         return False
 
 
-def run(binary):
+def run(binary, app_writer=False):
     with tempfile.TemporaryDirectory(prefix='graff-preview-expiry-') as home:
         work = Path(home)
         (work / 'listener.py').write_text(LISTENER)
@@ -79,6 +79,16 @@ def run(binary):
                 time.sleep(.2)
             assert should_survive, 'managed preview still listens after a continuous empty grace'
 
+        def record(consumers):
+            # The desktop app's format: counts plus its own record of writers
+            # and of when each port reached zero (ADR 0379).
+            port = str(state['port'])
+            writers = [{'pid': 7, 'start': 9, 'ports': {port: consumers}, 'held': []}] if consumers else []
+            zeros = {} if consumers else {port: int(time.time() * 1000)}
+            temp = snapshot.with_suffix('.tmp')
+            temp.write_text(json.dumps({port: consumers, 'harness': {'v': 1, 'writers': writers, 'zeros': zeros}}))
+            temp.replace(snapshot)
+
         with tempfile.TemporaryFile() as logs:
             proc = subprocess.Popen([binary, '--json', '--yolo', '--old', '--model', 'vercel'],
                                     cwd=home, env=env, stdin=subprocess.PIPE,
@@ -93,14 +103,25 @@ def run(binary):
                         state = json.loads((work / 'listener.json').read_text())
                     except (FileNotFoundError, json.JSONDecodeError):
                         time.sleep(.05)
-                publish(2, 3)  # two consumers respect the running preview
-                publish(1, 3)  # one closes
-                publish(0, 3)  # a short gap does not exhaust grace
-                publish(1, 3)  # reconnect resets grace
-                snapshot.unlink()
-                time.sleep(3)   # unknown inventory preserves the preview
-                assert is_listening(state['port'])
-                publish(0, 12, should_survive=False)
+                if app_writer:
+                    record(1)       # the app writes once per change, never refreshes
+                    time.sleep(7)   # an open tab outlives the grace on an old file
+                    assert is_listening(state['port']), 'preview died with a tab open'
+                    record(0)       # last tab closed: one write with its zero time
+                    deadline = time.monotonic() + 15
+                    while is_listening(state['port']) and time.monotonic() < deadline:
+                        time.sleep(.2)
+                    assert not is_listening(state['port']), 'recorded zero never stopped the preview'
+                    assert (work / 'graceful').exists(), 'preview was not stopped gracefully'
+                else:
+                    publish(2, 3)  # two consumers respect the running preview
+                    publish(1, 3)  # one closes
+                    publish(0, 3)  # a short gap does not exhaust grace
+                    publish(1, 3)  # reconnect resets grace
+                    snapshot.unlink()
+                    time.sleep(3)   # unknown inventory preserves the preview
+                    assert is_listening(state['port'])
+                    publish(0, 12, should_survive=False)
                 assert (work / 'graceful').exists(), 'preview was not stopped gracefully'
                 assert not is_listening(state['port'])
             except Exception:
@@ -124,5 +145,8 @@ if __name__ == '__main__':
     if os.name != 'posix' or shutil.which('lsof') is None:
         print('SKIP preview expiry: POSIX lsof required')
     else:
-        run(str(Path(sys.argv[1] if len(sys.argv) > 1 else 'zig-out/bin/graff').resolve()))
+        binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else 'zig-out/bin/graff').resolve())
+        run(binary)
         print('PASS preview expiry preserves active and unknown consumers and stops after continuous empty grace')
+        run(binary, app_writer=True)
+        print('PASS preview expiry stops after the grace from a zero the app recorded once')
