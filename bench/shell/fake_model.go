@@ -1,4 +1,4 @@
-// Instant OpenAI Chat Completions stand-in for bench/shell.
+// Instant Chat Completions wire stand-in for bench/shell.
 //
 // Each POST /v1/chat/completions streams one shell tool call, cycling
 // echo hello / pwd / ls / true, then DONE after 30 calls. HTTP/1.1 keep-alive

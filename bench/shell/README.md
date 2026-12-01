@@ -18,6 +18,7 @@ python3 bench/shell/run.py --graff /path/to/graff --warmups 3 --runs 20
 
 Requires Go (for `bench/shell/fake_model.go`) and Python 3.
 
-The fake server speaks OpenAI Chat Completions over HTTP/1.1 keep-alive on a
+The fake server speaks the Chat Completions wire format over HTTP/1.1 on a
 loopback port. The runner points graff at it with a workspace
-`.graff/.config.router` (`tier2/mock`) so the built-in lmstudio port is unused.
+`.graff/.config.router` (`tier2/mock`), so no built-in local provider port is
+used. Nothing in CI or tier 1 builds or runs this directory.
