@@ -59,7 +59,7 @@ pub fn validId(id: []const u8) bool {
     for (id) |c| if (!std.ascii.isHex(c)) return false;
     return true;
 }
-fn pathFor(a: std.mem.Allocator, root: []const u8, owner: []const u8, id: []const u8) ![]const u8 {
+pub fn pathFor(a: std.mem.Allocator, root: []const u8, owner: []const u8, id: []const u8) ![]const u8 {
     if (!validId(id)) return error.InvalidWorkerId;
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(owner, &digest, .{});

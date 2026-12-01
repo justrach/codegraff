@@ -129,6 +129,24 @@ test "clock_sleep counts against --max-tool-calls and --dedupe-tool-calls like a
     try std.testing.expect(std.mem.indexOf(u8, dupe_denied.?.text, "duplicate") != null);
 }
 
+test "subagent batch charges each launch against the root tool limit" {
+    const saved_max = main_mod.max_tool_calls;
+    defer main_mod.max_tool_calls = saved_max;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var agent: Agent = .{ .gpa = a, .arena = a, .io = std.testing.io, .client = undefined, .provider = undefined, .messages = undefined, .sub = false, .label = "test", .out = null };
+    const call: ToolCall = .{ .id = "batch", .name = "subagent", .input = try std.json.parseFromSliceLeaky(Value, a,
+        \\{"tasks":[{"description":"one","prompt":"Inspect A"},{"description":"two","prompt":"Inspect B"}]}
+    , .{}) };
+    main_mod.max_tool_calls = 1;
+    try std.testing.expect((try rejectToolCall(&agent, call)).?.is_error);
+    try std.testing.expectEqual(@as(u64, 0), agent.tool_calls_this_turn);
+    main_mod.max_tool_calls = 2;
+    try std.testing.expect((try rejectToolCall(&agent, call)) == null);
+    try std.testing.expectEqual(@as(u64, 2), agent.tool_calls_this_turn);
+}
+
 test "rejectToolCall: truncated arguments are a local error, not an executed call (#752)" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

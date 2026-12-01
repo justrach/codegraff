@@ -199,6 +199,19 @@ test "a read-only child keeps reads and read-only shell, not writes (#1360)" {
     try std.testing.expect(!readOnlyChildAllows(null, call(a, "mcp__linear__list", "{}")));
 }
 
+/// What the model reads after the user declines a call, on every surface.
+/// Narrow on purpose: a declined call invites a different detour every run
+/// (turn-count variance on identical tasks, #476). A subagent is such a
+/// detour: it is not approval-gated, so naming it routed around the refusal
+/// (ADR 0372).
+pub const declined_text = "user declined this tool call. Do not retry it, a reworded equivalent, or the same action through another tool or a subagent. Continue without it, or ask the user how to proceed.";
+
+test "a declined call never suggests delegating the declined work (ADR 0372)" {
+    try std.testing.expect(std.mem.indexOf(u8, declined_text, "delegate") == null);
+    try std.testing.expect(std.mem.indexOf(u8, declined_text, "Continue without it, or ask the user") != null);
+    try std.testing.expect(std.mem.indexOf(u8, declined_text, "through another tool or a subagent") != null);
+}
+
 pub fn gateTool(self: *Agent, call: ToolCall) !?ExecResult {
     if (try gateHarnessPolicyWrite(self, call)) |blocked| return blocked; // #366: before the sub branch — children are exactly who must not widen approvals
     if (self.sub) {
@@ -404,7 +417,7 @@ pub fn gateTool(self: *Agent, call: ToolCall) !?ExecResult {
             },
             .deny => {},
         }
-        return .{ .text = try self.arena.dupe(u8, "user declined this tool call; do not retry it or a reworded equivalent. Continue with approved work or report the blocker."), .is_error = true };
+        return .{ .text = try self.arena.dupe(u8, declined_text), .is_error = true };
     }
 
     // #369: a denial that just says "not pre-approved" strands the model —
@@ -436,10 +449,7 @@ pub fn gateTool(self: *Agent, call: ToolCall) !?ExecResult {
         else => {},
     };
     return .{
-        // Narrow the recovery space on purpose: a declined call invites the
-        // model to invent a different detour every run (measured as turn-count
-        // variance on identical tasks, #476). Point at the deterministic exits.
-        .text = try self.arena.dupe(u8, "user declined this tool call — do not retry it or a reworded equivalent; the answer will not change. Continue with what is already approved, delegate the declined work to a subagent, or report the blocker plainly."),
+        .text = try self.arena.dupe(u8, declined_text),
         .is_error = true,
     };
 }

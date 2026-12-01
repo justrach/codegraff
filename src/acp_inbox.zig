@@ -224,6 +224,16 @@ pub const Inbox = struct {
         }
         const req = proto.requestFromValue(parsed_val);
         if (req) |r| {
+            // A child cancel is independent of the root turn, including after it idles.
+            // Resolve it before taking the inbox lock so it cannot cancel a sibling.
+            if (@import("acp_v2.zig").on() and r.id == null and std.mem.eql(u8, r.method, "session/cancel")) {
+                if (r.params) |p| if (p == .object) if (@import("util.zig").strFieldObj(p.object, "sessionId")) |sid| {
+                    if (@import("acp_v2_activity.zig").cancelChild(self.io, sid)) {
+                        _ = @import("subagent_acp_job.zig").cancelQueued(self.io, sid);
+                        return;
+                    }
+                };
+            }
             if ((std.mem.eql(u8, r.method, "session/prompt") or std.mem.eql(u8, r.method, "_session/steering")) and self.trySteer(arena.allocator(), r)) return;
             if (std.mem.eql(u8, r.method, "graff/agents") and self.tryLiveAgents(arena.allocator(), r)) return;
         }

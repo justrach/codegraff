@@ -352,6 +352,11 @@ pub inline fn injectedConstructionTls(lease: *const Lease) ?anyerror {
 }
 
 pub fn waitForReady(io: Io) void {
+    waitForReadyOwned(io, null) catch unreachable;
+}
+
+pub fn waitForReadyOwned(io: Io, child: ?@import("agent_interrupt.zig").ChildHandle) error{Interrupted}!void {
+    if (child != null and @import("agent_interrupt.zig").interrupted(io, child)) return error.Interrupted;
     g_lifecycle_mutex.lockUncancelable(io);
     if (g_closing or g_client_ready == null) {
         g_lifecycle_mutex.unlock(io);
@@ -361,13 +366,22 @@ pub fn waitForReady(io: Io) void {
     g_ready_waiters += 1;
     g_lifecycle_mutex.unlock(io);
 
+    defer {
+        g_lifecycle_mutex.lockUncancelable(io);
+        defer g_lifecycle_mutex.unlock(io);
+        g_ready_waiters -= 1;
+        if (g_closing and g_ready_waiters == 0) g_lifecycle_idle.broadcast(io);
+    }
     if (comptime builtin.is_test) if (g_test_wait_entered) |entered| entered.set(io);
-    ready.waitUncancelable(io);
-
-    g_lifecycle_mutex.lockUncancelable(io);
-    g_ready_waiters -= 1;
-    if (g_closing and g_ready_waiters == 0) g_lifecycle_idle.broadcast(io);
-    g_lifecycle_mutex.unlock(io);
+    if (child == null) return ready.waitUncancelable(io);
+    while (true) {
+        if (@import("agent_interrupt.zig").interrupted(io, child)) return error.Interrupted;
+        ready.waitTimeout(io, .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(50) } }) catch |err| switch (err) {
+            error.Timeout => continue,
+            else => return error.Interrupted,
+        };
+        return;
+    }
 }
 
 pub fn takeCaWarmFailure() bool {

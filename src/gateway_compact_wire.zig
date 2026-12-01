@@ -6,7 +6,7 @@
 //! Out: consecutive items of one side fold into one neutral message — user
 //! prompts, harness notes and tool results on one side; assistant text, calls
 //! and reasoning on the other — and each message remembers the native range
-//! it came from. In: the endpoint's per-call decisions are applied to the
+//! it came from. Peer injects and orchestrator notices add no text (ADR 0373). In: the endpoint's per-call decisions are applied to the
 //! NATIVE items by call id. Nothing is rebuilt from the neutral copy, so
 //! reasoning, images and provider metadata stay as they were; a hybrid summary
 //! replaces only the native range it summarized.
@@ -192,23 +192,42 @@ fn absorb(b: *Builder, item: Value) !void {
     };
 }
 
+/// A peer inject or orchestrator notice: what the local summary never reads
+/// (ADR 0373). One carrying a call or result stays, to keep its pair.
+fn hidden(a: Allocator, item: Value) !bool {
+    if (!@import("compaction_input.zig").summaryDrops(item)) return false;
+    var probe: Builder = .{ .a = a, .ids_only = true };
+    try absorb(&probe, item);
+    return probe.uses.items.len + probe.results.items.len == 0;
+}
+
 fn fold(a: Allocator, items: []const Value, ids_only: bool) ![]const Msg {
     var b: Builder = .{ .a = a, .ids_only = ids_only };
+    var lead: ?usize = null; // hidden items before the first message join it
     for (items, 0..) |item, i| {
-        const role = itemRole(item) orelse if (b.open) |m| m.role else Role.user;
+        // A hidden item joins the open message's range and adds nothing to it.
+        const hide = !ids_only and try hidden(a, item);
+        if (hide and b.open == null) {
+            lead = lead orelse i;
+            continue;
+        }
+        const role = if (hide) b.open.?.role else itemRole(item) orelse if (b.open) |m| m.role else Role.user;
         if (b.open == null or b.open.?.role != role) {
             try b.close();
-            b.open = .{ .role = role, .lo = i, .hi = i };
+            b.open = .{ .role = role, .lo = lead orelse i, .hi = i };
+            lead = null;
         }
         b.open.?.hi = i + 1;
-        try absorb(&b, item);
+        if (!hide) try absorb(&b, item);
     }
+    if (lead) |lo| b.open = .{ .role = .user, .lo = lo, .hi = items.len }; // only hidden items
     try b.close();
     return b.out.items;
 }
 
 /// Native history → neutral messages. The ranges are contiguous and cover
-/// every item, so each native item belongs to exactly one message.
+/// every item, so each native item belongs to exactly one message; a hidden
+/// one is kept or summarized away with its neighbours.
 pub fn transcript(a: Allocator, items: []const Value) ![]const Msg {
     return fold(a, items, false);
 }

@@ -24,6 +24,9 @@ pub const Inbox = struct {
     ordinal: u32 = 0,
     sub_id_buf: [40]u8 = undefined,
     sub_id_len: u8 = 0,
+    // ACP association is scoped to this child, not the current root turn.
+    acp_child: ?@import("acp_v2_activity.zig").Handle = null,
+    acp_reason: @import("subagent_reason.zig").Reason = .{},
 
     pub fn subId(self: *const Inbox) []const u8 {
         return self.sub_id_buf[0..self.sub_id_len];
@@ -65,7 +68,12 @@ pub const Inbox = struct {
         }
         for (batch) |message| history.appendAssumeCapacity(message);
         self.delivered += batch.len;
-        for (self.pending.items) |text| gpa.free(text);
+        for (self.pending.items) |text| {
+            // Publish only messages committed to this child's history, never
+            // an enqueue that may remain undelivered at shutdown.
+            if (self.acp_child) |handle| @import("acp_v2_activity.zig").childMessage(io, handle, false, text);
+            gpa.free(text);
+        }
         self.pending.clearRetainingCapacity();
         self.bytes = 0;
         return true;

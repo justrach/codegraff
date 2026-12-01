@@ -118,3 +118,14 @@ is why graff's prompt is the default. A plan's limits count these tokens.
 - Revisit if the protocol drops `_meta["claudecode/toolUseId"]` (calls would
   then need a PreToolUse hook to learn their id and run one at a time) or
   `client_composed`.
+
+## Addendum (2026-11-30): a new prompt never rides inside a held call's result
+
+A turn can end on a tool call Claude Code still holds open, such as
+`attempt_completion`. Its result is then first sent with the next turn. The
+delta used to carry the next prompt as extra text inside that result, so the
+model read the user's request as tool output and could refuse it. A delta
+that carries both pending results and a new user prompt (not a steer or
+harness notice) now starts a fresh session from a checkpoint, where the
+prompt has its own turn. That costs one restart after such a turn. A steer
+typed during tools still rides with the results.

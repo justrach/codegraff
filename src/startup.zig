@@ -260,12 +260,12 @@ pub fn catalogCommand(name: []const u8) CatalogCommand {
 /// should return immediately without going any further (credential
 /// resolution, Agent construction, the REPL/turn loop, ...).
 pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process.Init, flags: args.Flags) !bool {
-    // `--help` / `--version`: handled before any subcommand dispatch, so
-    // `harness login --help` prints usage instead of starting an OAuth flow.
-    if (flags.help_flag or flags.version_flag) {
+    // `--help` / `--version` / `graff changelog`: before any subcommand dispatch,
+    // so `harness login --help` prints usage instead of starting an OAuth flow.
+    if (@import("cli_text.zig").requested(flags)) |text| {
         var hbuf: [4096]u8 = undefined;
         var hw = Io.File.stdout().writer(io, &hbuf);
-        try @import("cli_text.zig").print(gpa, &hw.interface, flags.help_flag, main_mod.harness_version);
+        try @import("cli_text.zig").print(gpa, &hw.interface, text, main_mod.harness_version);
         try hw.interface.flush();
         return true;
     }
@@ -500,10 +500,8 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
         const home = keys_cli.homeEnv(init.environ_map) orelse std.process.fatal("no HOME/USERPROFILE", .{});
         const codex_home = oauth.codexHomeDir(arena, home) orelse "";
         const codex_auth = oauth.loadCodexAuthFrom(io, arena, codex_home);
-        const refreshing = catalog == .refresh or (flags.positionals.items.len > 1 and
-            (std.mem.eql(u8, flags.positionals.items[1], "refresh") or
-                std.mem.eql(u8, flags.positionals.items[1], "--refresh") or
-                std.mem.eql(u8, flags.positionals.items[1], "update")));
+        const refreshing = catalog == .refresh or flags.refresh_flag or (flags.positionals.items.len > 1 and
+            (std.mem.eql(u8, flags.positionals.items[1], "refresh") or std.mem.eql(u8, flags.positionals.items[1], "update")));
         models_cache.loadCodexCatalog(
             io,
             gpa,

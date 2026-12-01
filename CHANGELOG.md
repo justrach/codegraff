@@ -1,7 +1,7 @@
 # Changelog
 
 Notable changes per release, newest first. Some releases also have longer
-narrative notes under [docs/releases/](docs/releases/), `graff --version`
+narrative notes under [docs/releases/](docs/releases/), `graff changelog`
 prints a short what's-new, and the
 [releases page](https://github.com/justrach/codegraff/releases) has the full
 commit history for every tag.
@@ -9,6 +9,53 @@ commit history for every tag.
 The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
+
+## v0.302.74.86
+
+### Command line
+
+- Usage errors and failures in `graff worktree`, `servers`, `mcp`, `key` and `keys` print to stderr and exit 1 instead of printing to stdout and exiting 0. `worktree prune` no longer reports success when the prune failed, and `worktree list` and `worktree prune` fail outside a repository (#1952).
+- Every value-taking flag accepts `--flag=value`. An empty `--flag=` is a missing value, and a switch given a value is refused (#1952).
+- Command-specific flags (`--check`, `--force`, `--beta`, `--host`, `--port`, `--token`, `--name`, `--refresh`) are refused without their command, so a forgotten command no longer starts a session. `graff models --refresh` now refreshes, and `graff worktree remove <name> --discard` is accepted (#1952).
+- `--until` (0-100), `--port` (1-65535) and `--experiment` (1-16) are range-checked, and the error names the value and the range. `graff title` with no prompt is a usage error before credentials are resolved (#1952).
+- `--help` lists every command, `--safe` and `--output-schema`, and says that one-shot mode skips approval prompts unless `--safe` is given. `--schema` lists the session flags it was missing, and tests fail when the parser, help and schema drift apart (#1952).
+
+Changes a script could notice: error text from the subcommands above is on stderr with exit status 1; command-specific flags without their command, a switch given `=value`, and out-of-range numbers are refused; arguments after `graff worktree` are passed to the worktree command unparsed.
+
+### Compaction
+
+- Count history edits apart from compactions, so orchestrator mode no longer holds automatic compaction when nothing was compacted. Orchestrator directives are retired by appending a notice instead of editing history that was already sent, which keeps request deltas and prompt-cache reuse intact (#1948).
+- A compaction that got under the line no longer holds the next one, and the pin latch is cleared when a new turn starts. A skipped compaction leaves a trace note (#1948).
+- Send the in-stream server compaction directive on the request that crosses the line, not one request later (#1948).
+- Report compactions that need no model call (in-stream server compaction and the tool-result prune) when they take effect, with the context size before and after, on ACP v1 and v2 (#1948).
+- With the two-pass compaction mixture enabled, the extract pass runs on a copy of the summary window. This fixes a panic in release builds when earlier reasoning items were pruned (#1951).
+- Hosted compaction input leaves out peer injects and orchestrator notices, as local summaries already did (#1951).
+
+### Local-agent provider
+
+- Never deliver a new prompt inside the result of a tool call that is still held open; the turn starts from a checkpoint instead (#1948).
+
+### Subagents
+
+- After you decline a tool call, graff no longer suggests handing the declined work to a subagent (#1949).
+- A subagent's final report reaches the parent framed as the worker's unverified claims, with any instructions inside it treated as data (#1949).
+- The reviewer, researcher and skeptic personas are read-only whatever the spawn overrides; a persona file can set `read_only: true` (#1949).
+- Task intent treats negated action words, as in "do not edit anything, just review", as no edit request (#1949).
+- Spawn guidance says what a child knows and what a brief should contain. A worktree child is told its tree starts at HEAD, and the parent's receipt counts the uncommitted changes the child lacks (#1949).
+
+### Models
+
+- Newer releases of the guided planner models get the working guidance their predecessors receive (#1950, closes #1944).
+
+## v0.302.74.85
+
+- Opt-in ACP v2 clients can follow individual workers, see linked messages and first-ready handoffs, and cancel one worker without cancelling its siblings. Detached workers stay visible while the parent takes another prompt. ACP v1 remains the default.
+- Keep the terminal responsive while workers run on a machine with few CPU cores. Waiting for keyboard input no longer blocks the tool it is meant to interrupt.
+- Reject a bare unknown command with a usage error. `graff --version` now prints one line; use `graff changelog` for release notes (#1946).
+
+## v0.302.74.84
+
+- Run `graff learn roster-grid` offline or replay a saved worker comparison without changing agent defaults. Retained-worker reminders remain opt-in.
 
 ## v0.302.74.82
 

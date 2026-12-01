@@ -150,6 +150,9 @@ pub fn runAcpCommand(gpa: Allocator, io: Io, environ_map: anytype, root: *agent_
     framed.init(io, out, &transport_lock);
     defer framed.deinit();
     const wire = &framed.writer;
+    const activity = @import("acp_v2_activity.zig");
+    activity.install(io, out, &transport_lock);
+    defer activity.uninstall(io);
     var permission_framed: @import("acp_line_writer.zig").LineWriter = undefined;
     permission_framed.init(io, out, &transport_lock);
     defer permission_framed.deinit();
@@ -219,7 +222,7 @@ pub fn runAcpCommand(gpa: Allocator, io: Io, environ_map: anytype, root: *agent_
                 handshake.after(io, phase);
                 @import("acp_subagent_live.zig").configureBackground(io, d.session_id orelse "", d.background_subagents);
                 @import("acp_idle.zig").startupEffortNotice(&d, root, wire) catch break;
-                @import("background_wait.zig").writeAcpWaiting(io, wire, d.session_id orelse "");
+                @import("background_wait.zig").writeAcpWaiting(io, wire, d.session_id orelse "", root.session_name);
             },
         }
         wire.flush() catch break;

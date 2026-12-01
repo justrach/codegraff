@@ -10,6 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import acp_v2_fixture as wire
+
 
 class Acp:
     def __init__(self, binary, root, v2):
@@ -117,6 +119,162 @@ def v1(binary, root):
         acp.close()
 
 
+FIRST_PROMPT = "Remember the blue replay fixture."
+FIRST_REPLY = "The blue replay fixture is stored."
+SECOND_PROMPT = "What was the replay fixture?"
+SECOND_REPLY = "The replay fixture was blue."
+
+
+class ReplayModel(wire.Model):
+    """Respond by prompt, so optional auxiliary requests cannot consume a turn."""
+    def next_reply(self, body):
+        with self._lock:
+            self.requests.append(body)
+        if not body.get("tools"):
+            return {"text": "Replay fixture"}
+        text = json.dumps(body.get("messages", []))
+        if SECOND_PROMPT in text:
+            return {"text": SECOND_REPLY}
+        if FIRST_PROMPT in text:
+            return {"text": FIRST_REPLY}
+        return {"text": "Unexpected replay fixture request"}
+
+
+def message_text(rows, sid, role):
+    """Collect both replay snapshots and live/v1 chunks for the given role."""
+    parts = []
+    for update in wire.updates(rows, sid):
+        if update["sessionUpdate"] not in (role + "_message", role + "_message_chunk"):
+            continue
+        content = update.get("content", [])
+        content = content if isinstance(content, list) else [content]
+        parts.extend(block.get("text", "") for block in content if isinstance(block, dict))
+    return "".join(parts)
+
+
+def first_turn(binary, root, work, model, port, preview):
+    with wire.Acp(binary, root, work, port, gate=preview) as first:
+        first.initialize(2 if preview else 1)
+        sid = wire.result(first.setup())["sessionId"]
+        start = len(first.seen)
+        reply = wire.result(first.response(first.prompt(sid, FIRST_PROMPT), timeout=30))
+        if preview:
+            assert reply.get("messageId"), reply
+            assert wire.idle(first, sid, start)["stopReason"] == "end_turn", first.seen[start:]
+        else:
+            assert reply == {"stopReason": "end_turn"}, reply
+        assert FIRST_REPLY in message_text(first.seen[start:], sid, "agent"), first.seen[start:]
+        assert first.disconnect() == 0  # Save and end this process, not session/close.
+    assert any(FIRST_PROMPT in json.dumps(req.get("messages", [])) and req.get("tools")
+               for req in model.requests), model.requests
+    return sid
+
+
+def resume_v2(binary):
+    model = ReplayModel()
+    idle_state = {"sessionUpdate": "state_update", "state": "idle", "background": []}
+    with wire.sandbox(model) as (root, work, _, port):
+        sid = first_turn(binary, root, work, model, port, True)
+        with wire.Acp(binary, root, work, port) as resumed:
+            resumed.initialize(2)
+            calls = len(model.requests)
+            start = len(resumed.seen)
+            reply = resumed.setup("session/resume", sessionId=sid, replayFrom={"type": "start"})
+            wire.result(reply)
+            rows = resumed.seen[start:]
+            markers = [i for i, row in enumerate(rows) if wire.session_update(row, kind="replay_complete")]
+            assert len(markers) == 1, rows
+            marker = markers[0]
+            assert rows[marker]["params"] == {"sessionId": sid, "update": {"sessionUpdate": "replay_complete"}}, rows
+            assert marker < rows.index(reply), rows
+            before = rows[:marker]
+            assert FIRST_PROMPT in message_text(before, sid, "user"), before
+            assert FIRST_REPLY in message_text(before, sid, "agent"), before
+            after = wire.updates(rows[marker + 1:rows.index(reply)], sid)
+            assert after == [idle_state], rows
+            assert len(model.requests) == calls, "resume replay must not invoke the model"
+            # A client waits for the root marker and successful response before
+            # sending again. Exercise an actual model-backed turn after that.
+            start = len(resumed.seen)
+            ack = wire.result(resumed.response(resumed.prompt(sid, SECOND_PROMPT), timeout=30))
+            assert ack.get("messageId"), ack
+            assert wire.idle(resumed, sid, start)["stopReason"] == "end_turn", resumed.seen[start:]
+            assert SECOND_REPLY in message_text(resumed.seen[start:], sid, "agent"), resumed.seen[start:]
+            assert not wire.updates(resumed.seen[start:], kind="replay_complete"), resumed.seen[start:]
+        matching = [req for req in model.requests if req.get("tools")
+                    and SECOND_PROMPT in json.dumps(req.get("messages", []))]
+        assert matching, model.requests
+        restored_context = json.dumps(matching[-1]["messages"])
+        assert FIRST_PROMPT in restored_context and FIRST_REPLY in restored_context, restored_context
+
+        # An unknown save must fail without a barrier; an ordinary no-replay
+        # resume must neither replay history nor claim it has finished replay.
+        with wire.Acp(binary, root, work, port) as plain:
+            plain.initialize(2)
+            start = len(plain.seen)
+            bad = plain.setup("session/resume", sessionId="missing-fixture-session", replayFrom={"type": "start"})
+            assert "error" in bad and "result" not in bad, bad
+            assert not wire.updates(plain.seen[start:]), plain.seen[start:]
+            start = len(plain.seen)
+            reply = plain.setup("session/resume", sessionId=sid)
+            wire.result(reply)
+            assert wire.updates(plain.seen[start:plain.seen.index(reply)], sid) == [idle_state], plain.seen[start:]
+            # A subsequent RPC response fences any earlier notifications.
+            assert "error" in plain.call("fixture/unknown", {})
+            rows = plain.seen[start:]
+            assert not wire.updates(rows, kind="replay_complete"), rows
+            assert not wire.updates(rows, sid, "user_message") and not wire.updates(rows, sid, "agent_message"), rows
+        with wire.Acp(binary, root, work, port) as null_cursor:
+            null_cursor.initialize(2)
+            start = len(null_cursor.seen)
+            reply = null_cursor.setup("session/resume", sessionId=sid, replayFrom=None)
+            wire.result(reply)
+            assert wire.updates(null_cursor.seen[start:null_cursor.seen.index(reply)], sid) == [idle_state], null_cursor.seen[start:]
+            assert "error" in null_cursor.call("fixture/unknown", {})
+            rows = null_cursor.seen[start:]
+            assert not wire.updates(rows, kind="replay_complete"), rows
+            assert not wire.updates(rows, sid, "user_message") and not wire.updates(rows, sid, "agent_message"), rows
+
+        # Empty retained history still has a root barrier. Derive the fixture
+        # from an actual Graff save, without creating a transcript for it.
+        saves = work / ".graff" / "sessions"
+        saved = json.loads((saves / (sid + ".session.json")).read_text())
+        empty = "empty-replay-fixture"
+        saved["messages"] = []
+        (saves / (empty + ".session.json")).write_text(json.dumps(saved))
+        with wire.Acp(binary, root, work, port) as blank:
+            blank.initialize(2)
+            start = len(blank.seen)
+            reply = blank.setup("session/resume", sessionId=empty, replayFrom={"type": "start"})
+            wire.result(reply)
+            rows = blank.seen[start:]
+            assert wire.updates(rows[:rows.index(reply)], empty) == [{"sessionUpdate": "replay_complete"}, idle_state], rows
+
+
+def resume_v1(binary):
+    model = ReplayModel()
+    with wire.sandbox(model) as (root, work, _, port):
+        sid = first_turn(binary, root, work, model, port, False)
+        with wire.Acp(binary, root, work, port, gate=False) as resumed:
+            resumed.initialize(1)
+            start = len(resumed.seen)
+            wire.result(resumed.setup("session/load", sessionId=sid))
+            rows = resumed.seen[start:]
+            assert FIRST_PROMPT in message_text(rows, sid, "user"), rows
+            assert FIRST_REPLY in message_text(rows, sid, "agent"), rows
+            assert not wire.updates(rows, kind="replay_complete"), rows
+            start = len(resumed.seen)
+            reply = wire.result(resumed.response(resumed.prompt(sid, SECOND_PROMPT), timeout=30))
+            assert reply == {"stopReason": "end_turn"}, reply
+            assert SECOND_REPLY in message_text(resumed.seen[start:], sid, "agent"), resumed.seen[start:]
+            assert not wire.updates(resumed.seen[start:], kind="replay_complete"), resumed.seen[start:]
+        matching = [req for req in model.requests if req.get("tools")
+                    and SECOND_PROMPT in json.dumps(req.get("messages", []))]
+        assert matching, model.requests
+        restored_context = json.dumps(matching[-1]["messages"])
+        assert FIRST_PROMPT in restored_context and FIRST_REPLY in restored_context, restored_context
+
+
 def main():
     if os.name != "posix":
         print("ACP v2 wire integration: POSIX only")
@@ -126,6 +284,8 @@ def main():
         v2(binary, Path(temporary).resolve())
     with tempfile.TemporaryDirectory(prefix="graff-acp-v1-") as temporary:
         v1(binary, Path(temporary).resolve())
+    resume_v2(binary)
+    resume_v1(binary)
     print("ACP v2 wire integration: ok")
 
 

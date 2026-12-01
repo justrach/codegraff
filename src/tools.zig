@@ -28,6 +28,7 @@ pub const ToolCall = struct {
     args_ok: bool = true,
     /// With !args_ok: the response stopped while this call streamed (#1218).
     cut: bool = false,
+    read_focus: ?[]const u8 = null, // engine-only; focus a large parent-requested worker read
 };
 
 /// A tool's outcome, arena-owned, ready to wire into either format.
@@ -84,6 +85,7 @@ pub const json_args = @import("json_args.zig");
 
 pub const ToolOutput = struct {
     text: []u8 = &.{}, // gpa-owned
+    background_agent_id: ?u32 = null, // native spawn receipt; never parse a display label for a job id
     is_error: bool = false,
     cancelled: bool = false, // ended by user Esc, not by failing (#266)
     pending: bool = false, // asynchronous work has no terminal result yet
@@ -123,10 +125,17 @@ pub const ToolCtx = struct {
     subagent_provider: ?Provider = null,
     subagent_cross_provider: bool = false,
     subagent_feedback: ?*@import("subagent_feedback.zig").Inbox = null,
+    early_findings: bool = false, // opt in for this direct background launch only
+    batch_member: bool = false, // batch makes one park/wait decision after registering its children
+    prepaid_handoff_wait: bool = false, // internal: the batch already reserved its consumer's one collect permit
+    explicit_background: bool = false, // caller explicitly requested a detached scalar launch
     worker_family: []const u8 = "",
     worker_id: ?[]const u8 = null,
     retained_worker: ?*@import("subagent_retained.zig").State = null,
+    worker_handoff: ?@import("worker_handoff.zig").Data = null,
+    worker_read_files: []const []const u8 = &.{}, // one dispatch only, never inherited by the worker's tools
     interactive_children: bool = false,
+    joined_resume: bool = false, // report content and inspection metadata have distinct fields
     session_name: []const u8 = "",
     registry: ?*mcp.Registry,
     nanocua_turn: ?*@import("nanocua_turn.zig").Turn = null,

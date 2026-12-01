@@ -33,6 +33,7 @@ pub const Progress = struct {
     started_ms: i64,
     last_ms: std.atomic.Value(i64),
     assembly_expired: bool = false, // read only after the watchdog has joined
+    child: ?@import("agent_interrupt.zig").ChildHandle = null,
 
     pub fn init(io: Io, limits: Limits) Progress {
         const now = nowMs(io);
@@ -50,7 +51,7 @@ pub const Progress = struct {
                 cancel_source.cancelFromStdin();
                 return .esc;
             }
-            if (Agent.esc_cancel.load(.acquire)) return .esc;
+            if (@import("agent_interrupt.zig").interrupted(self.io, self.child)) return .esc;
         }
         const elapsed: u64 = @intCast(@max(nowMs(self.io) - self.started_ms, 0));
         self.assembly_expired = elapsed >= @max(self.limits.total_ms, self.limits.idle_ms);

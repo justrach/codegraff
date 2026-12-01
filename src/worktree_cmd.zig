@@ -73,16 +73,19 @@ pub fn worktreeCommand(gpa: Allocator, io: Io, arena: Allocator, args: []const [
     var captured: Io.Writer.Allocating = .init(arena);
     try runTo(gpa, io, arena, args, &captured.writer);
     const text = captured.written();
+    const code = exitCode(text);
+    // ADR 0374: a refusal, failure or usage line is an error, so it goes to
+    // stderr; a report (including `kept`/`⚠`, status 2) stays on stdout.
     var buf: [4096]u8 = undefined;
-    var w = Io.File.stdout().writer(io, &buf);
+    var w = (if (code == 1) Io.File.stderr() else Io.File.stdout()).writer(io, &buf);
     try w.interface.writeAll(text);
     try w.interface.flush();
-    const code = exitCode(text);
     if (code != 0) std.process.exit(code);
 }
 
 /// Scripted callers (Harness, CI) branch on the status, not the prose:
 /// 1 = refused or failed (`✗`, usage), 2 = nothing done (`kept`, `⚠`), else 0.
+/// A status-1 text is written to stderr.
 pub fn exitCode(text: []const u8) u8 {
     const first = std.mem.trimStart(u8, text, " \t\r\n");
     if (std.mem.startsWith(u8, first, "✗") or std.mem.startsWith(u8, first, "usage:")) return 1;
@@ -92,6 +95,11 @@ pub fn exitCode(text: []const u8) u8 {
 
 fn runTo(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u8, out: *Io.Writer) !void {
     const action = if (args.len > 0) args[0] else "list";
+
+    // `worktree` arguments pass through args.parse (ADR 0374), so help is ours.
+    if (std.mem.eql(u8, action, "help") or std.mem.eql(u8, action, "--help") or std.mem.eql(u8, action, "-h")) {
+        return out.writeAll(actions_usage ++ "\n");
+    }
 
     if (std.mem.eql(u8, action, "list") or std.mem.eql(u8, action, "ls")) {
         return worktree_prune.listWithAge(gpa, io, arena, out);
@@ -328,8 +336,10 @@ fn runTo(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u8, out
         return worktree_prune.pruneCommand(gpa, io, arena, out, args[1..]);
     }
 
-    try out.print("unknown worktree command '{s}' — use: graff worktree list | create <name> [base] | run <name> | update <name> | land <name> | archive <name> | merge <name> | remove <name> | gc | prune [older-than <days>]\n", .{action});
+    try out.print("✗ unknown worktree command '{s}' — " ++ actions_usage ++ "\n", .{action});
 }
+
+const actions_usage = "use: graff worktree list | create <name> [base] | run <name> | update <name> | land <name> | archive <name> | merge <name> | remove <name> --discard | gc | prune [older-than <days>]";
 
 test "land source gate preserves untracked staged and unstaged work and fails closed" {
     const gpa = std.testing.allocator;
@@ -383,4 +393,25 @@ test "exitCode: refusals and usage fail, kept is a no-op, success is zero" {
     try std.testing.expectEqual(@as(u8, 2), exitCode("⚠ nothing to land from worktree-x (empty or already merged) — worktree left intact\n"));
     try std.testing.expectEqual(@as(u8, 0), exitCode("✓ landed worktree-x → current branch as one commit, removed the worktree\n"));
     try std.testing.expectEqual(@as(u8, 0), exitCode("identity: /r/.git (main checkout)\n"));
+}
+
+test "worktree usage errors are status 1: unknown action, missing name, no repository" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const []const u8{ &.{"bogus"}, &.{"merge"}, &.{"create"}, &.{"run"}, &.{"remove"}, &.{"archive"}, &.{"update"}, &.{ "prune", "older-than", "soon" } }) |argv| {
+        var captured: Io.Writer.Allocating = .init(arena);
+        try runTo(std.testing.allocator, std.testing.io, arena, argv, &captured.writer);
+        errdefer std.debug.print("argv[0] {s}: {s}\n", .{ argv[0], captured.written() });
+        try std.testing.expectEqual(@as(u8, 1), exitCode(captured.written()));
+    }
+    try std.testing.expectEqual(@as(u8, 1), exitCode("✗ not a git repository (no worktrees)\n"));
+}
+
+test "worktree help is answered by the command, status 0" {
+    var captured: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer captured.deinit();
+    try runTo(std.testing.allocator, std.testing.io, std.testing.allocator, &.{"--help"}, &captured.writer);
+    try std.testing.expectEqual(@as(u8, 0), exitCode(captured.written()));
+    try std.testing.expect(std.mem.indexOf(u8, captured.written(), "remove <name> --discard") != null);
 }

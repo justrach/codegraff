@@ -38,7 +38,7 @@ const tty = term.tty;
 const http = @import("http.zig");
 const http_stall = @import("http_stall.zig");
 const WatchdogFired = http.WatchdogFired;
-const deadlineStallTask = http.deadlineStallTask;
+const deadlineStallTask = @import("agent_interrupt.zig").deadlineStallTask;
 const watchdogError = http.watchdogError;
 
 /// (#401) The tokens-flowing classifier: its own module (this file is at the
@@ -53,6 +53,7 @@ const drainSteerStdin = Agent.drainSteerStdin;
 /// WS: root Responses turns when enabled and not fallen back this session
 /// (codex + xai + Codegraff + ChatGPT plan; Platform OpenAI GPT-6 for steering).
 pub fn wsEligible(self: *Agent) bool {
+    if (@import("worker_transport_timing.zig").wsEligible(self, main_mod.g_codex_ws)) return true;
     return @import("agent_ws_steer.zig").providerHasWs(self.provider.id, self.provider.model) and transport_gate.eligible(.{ .kind = self.provider.kind, .is_sub = self.sub, .codex_ws = main_mod.g_codex_ws, .ws_off = self.ws_off, .has_out = self.out != null, .quiet = self.stream_quiet });
 }
 
@@ -91,6 +92,9 @@ pub fn wsShouldFallback(consecutive_failures: u8) bool {
 /// Transport selector: try WS for eligible turns; the first failure retries a
 /// fresh socket, while the second or any 426 latches SSE. Esc/stall propagates.
 pub fn postLive(self: *Agent, body: []const u8) ![]u8 {
+    return @import("worker_transport_timing.zig").measure(self, body, postSelected);
+}
+fn postSelected(self: *Agent, body: []const u8) ![]u8 {
     self.ws_api_error_pending = false;
     // #134/#132 test seam: force a one-shot stall/drop on a live turn so the
     // end-to-end "[response ended early: …]" path (never "[response interrupted
@@ -175,120 +179,12 @@ fn wsReadTask(client: *ws.WsClient, gpa: std.mem.Allocator, out: *std.ArrayList(
     return client.readMessage(gpa, out);
 }
 
-fn wsSendTask(client: *ws.WsClient, frame: []const u8) ws.Error!void {
-    return client.sendText(frame);
-}
-
-fn wsConnectTask(gpa: std.mem.Allocator, io: Io, url: []const u8, headers: []const ws.Header) ws.Error!*ws.WsClient {
-    return ws.WsClient.connect(gpa, io, url, false, headers);
-}
-
-// The frame-write deadline policy lives in agent_ws_signal.zig (600-line
-// cap); aliased back so call sites and tests keep naming agent_ws.
+// Socket operations live in a separate module to keep this file within the
+// source-size limit. Legacy callers retain their original unscoped entry points.
+const ws_watch = @import("agent_ws_watch.zig");
 pub const sendDeadlineMs = signal.sendDeadlineMs;
-
-/// Bound the outbound half of a ws turn. `sendText` is a blocking socket write
-/// with no deadline: if the peer stops draining, it parks in the syscall until
-/// TCP gives up (minutes to never), and nothing polls Esc there either.
-///
-/// SCOPE — this is NOT the diagnosis for #401. A frame only parks once it
-/// exceeds SO_SNDBUF plus the peer's receive window (>=256KB in practice on a
-/// TLS WAN socket), and a delta frame at #401's reported scale (~70KB of total
-/// conversation, one tool result under the 256KB per-output cap) copies into the
-/// socket buffer and returns. What this closes is the rarer, larger case: a
-/// full-history re-anchor on a wedged or blackholed socket, where the write
-/// genuinely can block forever. #401's own signature is a READ-side stall — see
-/// the output-text budget in postResponsesWs.
-///
-/// A deadline is error.HungRequest, matching the SSE send+head guard it mirrors
-/// (agent_stream.zig): postLive counts it as a transport failure, so it retries
-/// a fresh socket and latches SSE on the second — WITHOUT spending the read
-/// loop's 2-slot stall budget, which StreamStalled would. Esc is Interrupted.
-pub fn sendFrameWatched(io: Io, client: *ws.WsClient, frame: []const u8, poll_stdin: bool) !void {
-    const budget = sendDeadlineMs(frame.len, http.head_stall_ms, http.stream_stall_ms);
-    const SendDone = union(enum) { sent: ws.Error!void, stall: WatchdogFired };
-    var sd_buf: [2]SendDone = undefined;
-    var ssel: Io.Select(SendDone) = .init(io, &sd_buf);
-    // #56 Fix-B, mirroring the SSE head guard's ASYMMETRY exactly
-    // (agent_stream.zig:263-283) rather than hard-failing both arms:
-    //   * PAYLOAD spawn failed → fail retryable (HungRequest). Nothing is in
-    //     flight, and a bare blocking sendText IS the hang this guard exists
-    //     for, so there is nothing to degrade to.
-    //   * WATCHDOG spawn failed → DEGRADE: the write is already in flight and
-    //     the only exit is to join it. Failing here instead would turn a
-    //     momentary Io-pool shortage (a deep subagent fan-out) into two
-    //     transport failures and a session-wide SSE latch — where SSE, in the
-    //     same situation, simply proceeds.
-    ssel.concurrent(.sent, wsSendTask, .{ client, frame }) catch return error.HungRequest;
-    ssel.concurrent(.stall, deadlineStallTask, .{ io, poll_stdin, budget }) catch {
-        const r = ssel.await() catch |e| { // the send is the only arm running
-            ssel.cancelDiscard();
-            return e;
-        };
-        ssel.cancelDiscard();
-        return r.sent;
-    };
-    const first = ssel.await() catch |e| {
-        ssel.cancelDiscard();
-        return e;
-    };
-    // cancelDiscard (not cancel): the send arm returns void, and the
-    // synchronous join is what keeps the borrowed `frame`/`client` alive.
-    ssel.cancelDiscard();
-    switch (first) {
-        .sent => |s| try s,
-        .stall => |w| return watchdogError(w, error.HungRequest),
-    }
-}
-
-/// Cancel the remaining dial arms, closing a socket that finished connecting
-/// after the watchdog fired — cancelDiscard would leak the client and its fd.
-fn drainDialSelect(gpa: std.mem.Allocator, sel: anytype) void {
-    while (sel.cancel()) |late| switch (late) {
-        .dialed => |d| if (d) |c| {
-            c.dead = true; // the peer just proved it is wedged; don't block on a close frame
-            c.deinit(gpa);
-        } else |_| {},
-        .stall => {},
-    };
-}
-
-/// Dial under a deadline. DNS + TCP + the TLS handshake + the blocking read of
-/// the 101 status line are all unbounded, so a host that accepts the connection
-/// but never upgrades would swallow the very retry the other guards trigger —
-/// hanging at the "connecting" note instead.
-///
-/// Budget: the flat head budget, not sendDeadlineMs — a dial carries no payload
-/// to scale by. error.HungRequest, like the send guard: a failed dial is a
-/// transport failure (postLive's ws_transport_failures ladder → one fresh retry,
-/// then SSE), never a spend against the read loop's stall budget.
-pub fn connectWatched(gpa: std.mem.Allocator, io: Io, url: []const u8, headers: []const ws.Header, poll_stdin: bool) !*ws.WsClient {
-    const Dialed = union(enum) { dialed: ws.Error!*ws.WsClient, stall: WatchdogFired };
-    var dl_buf: [2]Dialed = undefined;
-    var dsel: Io.Select(Dialed) = .init(io, &dl_buf);
-    // Same #56 Fix-B asymmetry as sendFrameWatched (and the SSE head guard it
-    // copies): a failed DIAL spawn is retryable HungRequest with nothing in
-    // flight; a failed WATCHDOG spawn degrades to the unwatched dial, because
-    // that dial is already running and a pool shortage must not cost a turn.
-    dsel.concurrent(.dialed, wsConnectTask, .{ gpa, io, url, headers }) catch return error.HungRequest;
-    dsel.concurrent(.stall, deadlineStallTask, .{ io, poll_stdin, http.head_stall_ms }) catch {
-        const r = dsel.await() catch |e| { // the dial is the only arm running
-            drainDialSelect(gpa, &dsel);
-            return e;
-        };
-        drainDialSelect(gpa, &dsel);
-        return r.dialed;
-    };
-    const first = dsel.await() catch |e| {
-        drainDialSelect(gpa, &dsel);
-        return e;
-    };
-    drainDialSelect(gpa, &dsel);
-    switch (first) {
-        .dialed => |d| return d,
-        .stall => |w| return watchdogError(w, error.HungRequest),
-    }
-}
+pub const sendFrameWatched = ws_watch.sendFrameWatched;
+pub const connectWatched = ws_watch.connectWatched;
 
 // (reference parity, openai/codex) A pre-reuse LIVENESS CHECK is deliberately
 // NOT implemented; this is the record of why, since the gap is real.
@@ -408,8 +304,9 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
     // ago, so the peer is known live and a long silence is the model thinking. A
     // socket held since the last request has proved nothing since.
     const reused = self.codex_ws != null;
+    if (self.worker_timing) |t| t.select(.ws);
     if (self.codex_ws == null) {
-        self.codex_ws = connectWatched(gpa, self.io, url, headers, orig_tio != null) catch |e| {
+        self.codex_ws = ws_watch.connectWatchedOwned(gpa, self.io, url, headers, orig_tio != null, @import("agent_interrupt.zig").childHandle(self)) catch |e| {
             // HungRequest here is the dial watchdog — not a mid-stream stall.
             if (self.tracer) |tr| tr.note("ws", switch (e) {
                 error.HungRequest => "connect stall",
@@ -423,10 +320,11 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
         if (self.tracer) |tr| tr.note("ws", "connected");
     } else if (self.tracer) |tr| tr.note("ws", "reuse (delta)");
     const client = self.codex_ws.?;
+    if (self.worker_timing) |t| @import("worker_transport_timing.zig").wsReady(t, reused);
     // Codex-style prewarm (generate:false) on a fresh socket: prepare
     // instructions+tools server-side, chain turn 1 onto the warmup id.
     // Best-effort — on any failure warm() returns the original frame.
-    const frame_to_send: []const u8 = if (reused or @import("http.zig").RetryPlan.no_model_resends)
+    const frame_to_send: []const u8 = if (reused or self.sub or @import("http.zig").RetryPlan.no_model_resends)
         frame
     else
         @import("agent_ws_prewarm.zig").warm(self, arena, client, frame);
@@ -438,7 +336,7 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
         if (self.codex_ws) |c| c.dead = true;
         self.closeCodexWs();
     }
-    sendFrameWatched(self.io, client, frame_to_send, orig_tio != null) catch |e| {
+    ws_watch.sendFrameWatchedOwned(self.io, client, frame_to_send, orig_tio != null, @import("agent_interrupt.zig").childHandle(self)) catch |e| {
         // No user-facing "stream stalled — ending turn" line here: a send
         // failure is a TRANSPORT failure (HungRequest), which postLive retries
         // on a fresh socket — the turn is not over.
@@ -449,6 +347,7 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
         });
         return e;
     };
+    if (self.worker_timing) |t| @import("worker_transport_timing.zig").wsSent(t, frame_to_send);
     // (#401) The note the reported trace was missing. It splits the turn's two
     // halves in the trace: with it, silence after "reuse (delta)" means the
     // FRAME never went out, and silence after this one means the SERVER went
@@ -503,7 +402,11 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
                 if (self.tracer) |tr| tr.note("ws", "stall");
                 return error.StreamStalled;
             };
-            rsel.concurrent(.stall, deadlineStallTask, .{ self.io, orig_tio != null, budget }) catch {
+            rsel.concurrent(.stall, deadlineStallTask, .{ self.io, orig_tio != null, budget, @import("agent_interrupt.zig").childHandle(self) }) catch {
+                if (@import("agent_interrupt.zig").childHandle(self) != null) {
+                    rsel.cancelDiscard();
+                    return error.StreamStalled;
+                }
                 const r = rsel.await() catch |e| {
                     rsel.cancelDiscard();
                     return e;
@@ -577,7 +480,7 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
             if (self.tracer) |tr| tr.note("ws", "completed");
             break :stream;
         }
-        if (orig_tio != null and escPressed(true)) return error.Interrupted;
+        if ((orig_tio != null and escPressed(true)) or (self.sub and @import("agent_interrupt.zig").foregroundInterrupted(self))) return error.Interrupted;
         // GPT-6 on Codex/OpenAI steers server-side (tick above); anything else supersedes the reply.
         if (!@import("agent_ws_steer.zig").steers(self) and @import("steer_now.zig").pending(self)) {
             engine_sink.forAgent(self).emit(self.io, .{ .stream_aborted = .steered });

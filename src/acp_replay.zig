@@ -201,3 +201,39 @@ test "ACP load replay keeps roles, tool results, failures, and orphan state" {
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"toolCallId\":\"orphan\",\"status\":\"failed\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"toolCallId\":\"orphan\",\"status\":\"completed\"") == null);
 }
+
+test "ACP load replay never shows orchestrator notices as the user's, on v1 or v2 (ADR 0371)" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    // As saved: the phase directive, the turn's answer, then the next prompt
+    // and the retirement marker the next turn appended after it.
+    const saved = try std.json.parseFromSliceLeaky(Value, arena,
+        \\[{"role":"user","content":"Refactor the parser"},
+        \\ {"role":"user","_graff_origin":"notification","content":"[orchestrator mode — phase 1: plan]\nCall exit_plan_mode before editing."},
+        \\ {"role":"assistant","content":"Answered"},
+        \\ {"role":"user","content":"Rename the module"},
+        \\ {"role":"user","_graff_origin":"notification","content":"[orchestrator history — retired]\nThe orchestrator directives above belonged to an earlier turn."},
+        \\ {"role":"assistant","content":"Renamed"}]
+    , .{});
+    for ([_]bool{ false, true }) |use_v2| {
+        if (use_v2) {
+            v2.gate = true;
+            var params: std.json.ObjectMap = .empty;
+            try params.put(arena, "protocolVersion", .{ .integer = 2 });
+            v2.negotiate(.{ .object = params }, 1);
+        }
+        defer if (use_v2) {
+            v2.negotiate(null, 0);
+            v2.gate = null;
+        };
+        var out: Io.Writer.Allocating = .init(arena);
+        try replay(arena, &out.writer, "saved", saved.array.items);
+        const bytes = out.writer.buffered();
+        try std.testing.expect(std.mem.indexOf(u8, bytes, "orchestrator") == null);
+        try std.testing.expect(std.mem.indexOf(u8, bytes, "Refactor the parser") != null);
+        try std.testing.expect(std.mem.indexOf(u8, bytes, "Rename the module") != null);
+        const user_rows = if (use_v2) "\"sessionUpdate\":\"user_message\"" else "\"sessionUpdate\":\"user_message_chunk\"";
+        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, bytes, user_rows));
+    }
+}

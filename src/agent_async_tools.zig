@@ -37,7 +37,8 @@ pub fn join(self: *Agent) !void {
         terminal = Agent.rawNonblockStdin();
         if (terminal != null) {
             Agent.esc_watch_done.store(false, .release);
-            watcher = self.io.async(Agent.escWatchTask, .{});
+            // An inline watcher would prevent this thread from ever joining the jobs.
+            watcher = self.io.concurrent(Agent.escWatchTask, .{}) catch null;
         }
     }
     defer if (terminal) |saved| {

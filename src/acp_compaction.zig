@@ -44,11 +44,24 @@ pub const Sink = struct {
     /// The agent's buffered event writer: flushed first so this update lands
     /// after everything the turn already produced.
     events: ?*Io.Writer = null,
-    next: u32 = 0,
     active: bool = false,
 };
 
 var g_sink: ?*Sink = null;
+/// Compaction ids count per process, not per turn: a live turn installs a
+/// fresh Sink, and a per-sink count reused "compaction-1" every turn. The
+/// process seed keeps them unique within a session across reloads too, as ACP
+/// v2 requires of a compactionId (a later update with the same id patches the
+/// earlier compaction).
+var g_next = std.atomic.Value(u32).init(0);
+var g_seed = std.atomic.Value(u64).init(0);
+
+fn seed(io: Io) u64 {
+    const known = g_seed.load(.acquire);
+    if (known != 0) return known;
+    const fresh: u64 = @as(u64, @bitCast(@import("util.zig").unixMs(io))) | 1;
+    return if (g_seed.cmpxchgStrong(0, fresh, .acq_rel, .acquire)) |won| won else fresh;
+}
 
 pub fn install(sink: *Sink) void {
     g_sink = sink;
@@ -62,7 +75,7 @@ pub const Status = enum { completed, failed, cancelled };
 
 pub const Run = struct {
     sink: ?*Sink = null,
-    id_buf: [32]u8 = undefined,
+    id_buf: [48]u8 = undefined,
     id_len: usize = 0,
 
     fn id(self: *const Run) []const u8 {
@@ -87,9 +100,8 @@ pub fn start(is_root: bool) Run {
     const sink = g_sink orelse return .{};
     if (sink.active) return .{};
     sink.active = true;
-    sink.next +%= 1;
     var run: Run = .{ .sink = sink };
-    const written = std.fmt.bufPrint(&run.id_buf, "compaction-{d}", .{sink.next}) catch "compaction";
+    const written = std.fmt.bufPrint(&run.id_buf, "compaction-{x}-{d}", .{ seed(sink.io), g_next.fetchAdd(1, .monotonic) +% 1 }) catch "compaction";
     run.id_len = written.len;
     send(sink, run.id(), "in_progress", null, null);
     return run;
@@ -105,6 +117,9 @@ fn send(sink: *Sink, id: []const u8, status: []const u8, summary: ?[]const u8, e
     if (sink.events) |events| events.flush() catch {};
     sink.output_lock.lockUncancelable(sink.io);
     defer sink.output_lock.unlock(sink.io);
+    // ACP v2: a compaction is a timeline entity, like a tool row. Text after it
+    // starts a new message instead of appending above it (ADR 0206).
+    @import("acp_v2.zig").breakMessage();
     write(sink.out, sink.session_id, id, status, summary, err_text) catch return;
     sink.out.flush() catch {};
 }
@@ -152,6 +167,9 @@ test "a run sends in_progress once and one final status, only when opted in" {
     try std.testing.expectEqual(@as(usize, 0), out.buffered().len);
 
     client_opted_in.store(true, .release);
+    g_next.store(0, .monotonic);
+    g_seed.store(0xabc, .release);
+    defer g_seed.store(0, .release);
     var run = start(true);
     var nested = start(true); // the outer compaction owns the report
     nested.finish(.failed, null, "inner");
@@ -161,11 +179,49 @@ test "a run sends in_progress once and one final status, only when opted in" {
     run.finish(.failed, null, "late"); // already closed
     const text = out.buffered();
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "compaction_update"));
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"compactionId\":\"compaction-1\",\"status\":\"in_progress\"}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"compactionId\":\"compaction-abc-1\",\"status\":\"in_progress\"}") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "\"status\":\"completed\",\"summary\":[{\"type\":\"text\",\"text\":\"Kept the plan; dropped old tool output.\"}]") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "inner") == null and std.mem.indexOf(u8, text, "late") == null);
 
     out = .fixed(&buf);
+    var next_turn: Sink = .{ .out = &out, .output_lock = &lock, .io = std.testing.io, .session_id = "s1" };
+    install(&next_turn); // each live turn installs its own sink; ids still never repeat
     completedNow(true);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.buffered(), "compaction_update"));
+    try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "\"compactionId\":\"compaction-abc-2\"") != null);
+}
+
+test "v2: compactions reach a client that did not opt in, and end the current message" {
+    const v2 = @import("acp_v2.zig");
+    v2.gate = true;
+    var params: std.json.ObjectMap = .empty;
+    defer params.deinit(std.testing.allocator);
+    try params.put(std.testing.allocator, "protocolVersion", .{ .integer = 2 });
+    v2.negotiate(.{ .object = params }, 1);
+    defer {
+        v2.negotiate(null, 0);
+        v2.gate = null;
+    }
+    client_opted_in.store(false, .release);
+    var buf: [4096]u8 = undefined;
+    var out: Io.Writer = .fixed(&buf);
+    var lock: Io.Mutex = .init;
+    var sink: Sink = .{ .out = &out, .output_lock = &lock, .io = std.testing.io, .session_id = "s1" };
+    install(&sink);
+    defer uninstall();
+
+    try v2.writeChunk(&out, "s1", false, "before");
+    completedNow(true); // e.g. a server compaction that arrived with this reply
+    try v2.writeChunk(&out, "s1", false, "after");
+    const text = out.buffered();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "\"sessionUpdate\":\"compaction_update\""));
+    const first = std.mem.indexOf(u8, text, "\"messageId\":\"").?;
+    const second = std.mem.lastIndexOf(u8, text, "\"messageId\":\"").?;
+    const id_of = struct {
+        fn at(t: []const u8, i: usize) []const u8 {
+            const from = i + "\"messageId\":\"".len;
+            return t[from .. from + std.mem.indexOfScalar(u8, t[from..], '"').?];
+        }
+    }.at;
+    try std.testing.expect(!std.mem.eql(u8, id_of(text, first), id_of(text, second)));
 }

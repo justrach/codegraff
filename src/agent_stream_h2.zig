@@ -71,6 +71,7 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
     }
 
     var head: Head = .{
+        .timing = self.worker_timing,
         .gpa = gpa,
         .io = self.io,
         .origin = origin,
@@ -91,19 +92,20 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
     // HTTP/1.1 (#54, #1785): a half-open socket or a server that accepts the
     // stream and goes silent must not hang the turn. http-zig reports no DATA
     // progress, so the upload gets only its size-scaled total.
-    switch (raceHead(self, &head, poll_stdin, http_send.Budget.forRequest(body.len, provider.url, provider.model).blind()) catch |err| {
+    switch (raceHead(self, &head, poll_stdin, http_send.Budget.forRequest(body.len, provider.url, provider.model).blind(), @import("agent_interrupt.zig").childHandle(self)) catch |err| {
         if (head.phase != .dial) self.h2_reset = head.tap.diag(if (head.phase == .send) .send else .wait);
         return err;
     }) {
         .ok => {},
         .fallback => return null,
     }
+    if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
     if (@import("agent_request_quota.zig").httpError(head.status)) |err| return err;
     if (head.status == 429) return error.RateLimited;
     if (head.status >= 500) return error.ServerError;
     if (head.status == 404 and head.openai) return error.OpenAiFlaky404;
     // Esc pressed while connecting / waiting for headers? Stop before the body.
-    if (poll_stdin and escPressed(true)) return error.Interrupted;
+    if ((poll_stdin and escPressed(true)) or @import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
     const lines = &head.lines.?;
     var reader: stream_progress.H2Lines = .{ .source = lines };
 
@@ -124,7 +126,7 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
     while (true) {
         // Buffered generation is over once finish_reason arrives; usage trailers keep the normal deadline.
         const stall_budget = if (saw_done) http_stall.interFrameBudgetMs(http.stream_stall_ms, got_body, prose_open, self.stall.widen) else policy.interFrameBudgetMs(got_body, prose_open, self.stall.widen);
-        const got = raceLine(self.io, &reader, &line, gpa, poll_stdin, stall_budget) orelse {
+        const got = raceLineOwned(self.io, &reader, &line, gpa, poll_stdin, stall_budget, @import("agent_interrupt.zig").childHandle(self)) orelse {
             // #56 Fix-B: no spare concurrency for the read. Fail safe.
             if (saw_done) break;
             self.stall.tripped_ms = stall_budget;
@@ -175,10 +177,10 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
         if (self.provider.kind == .openai and openaiComplete(line.items)) saw_done = true;
         if (isStreamEnd(self.scratchAlloc(), self.provider.kind, line.items)) {
             saw_done = true;
-            keep = settleAfterEnd(self.io, &reader, gpa);
+            keep = settleAfterEnd(self.io, &reader, gpa, @import("agent_interrupt.zig").childHandle(self));
             break;
         }
-        if ((poll_stdin and escPressed(true)) or (self.sub and Agent.esc_cancel.load(.acquire))) {
+        if ((poll_stdin and escPressed(true)) or (self.sub and @import("agent_interrupt.zig").foregroundInterrupted(self))) {
             sink.emit(self.io, .{ .stream_aborted = .interrupted });
             return error.Interrupted;
         }
@@ -201,6 +203,7 @@ const Phase = enum { dial, send, wait };
 /// for the task, so deinit always sees a settled lease/lines pair, whether the
 /// task succeeded, failed or was cancelled by the watchdog.
 const Head = struct {
+    timing: ?*@import("worker_transport_timing.zig").Timing = null,
     gpa: std.mem.Allocator,
     io: Io,
     origin: http2_pool.Origin,
@@ -227,13 +230,15 @@ const HeadResult = enum { ok, fallback };
 
 const HeadDone = union(enum) { done: anyerror!void, stall: WatchdogFired };
 const Attempts = @import("agent_request_budget.zig").Attempts;
+const ChildHandle = @import("agent_interrupt.zig").ChildHandle;
 
-fn raceHead(agent: *Agent, head: *Head, poll_stdin: bool, budget: http_send.Budget) !HeadResult {
+fn raceHead(agent: *Agent, head: *Head, poll_stdin: bool, budget: http_send.Budget, child: ?ChildHandle) !HeadResult {
     var watch: http_send.Watch = .init(agent.io, budget);
+    watch.child = child;
     var attempts: Attempts = .{ .sent = 1 }; // the caller admitted the first send
     var fresh_only = false;
     while (true) {
-        switch (try raceOneHead(agent.io, head, &watch, poll_stdin, fresh_only)) {
+        switch (try raceOneHead(agent.io, head, &watch, poll_stdin, fresh_only, child)) {
             .stall => |w| return watchdogError(w, error.HungRequest),
             .done => |r| r catch |err| {
                 if (err == error.Canceled) return err;
@@ -268,13 +273,18 @@ fn replacement(agent: *Agent, attempts: *Attempts, phase: Phase, reused: bool, e
     return next;
 }
 
-fn raceOneHead(io: Io, head: *Head, watch: *http_send.Watch, poll_stdin: bool, fresh_only: bool) !HeadDone {
+fn raceOneHead(io: Io, head: *Head, watch: *http_send.Watch, poll_stdin: bool, fresh_only: bool, child: ?ChildHandle) !HeadDone {
     var hd_buf: [2]HeadDone = undefined;
     var hsel: Io.Select(HeadDone) = .init(io, &hd_buf);
     // #56 Fix-B: no slot for the task means no watchdog either. Nothing has
     // been sent, so fail retryable instead of blocking the turn.
     hsel.concurrent(.done, headTask, .{ head, watch, fresh_only }) catch return error.HungRequest;
-    hsel.concurrent(.stall, http_send.Watch.watch, .{ watch, poll_stdin }) catch {};
+    hsel.concurrent(.stall, http_send.Watch.watch, .{ watch, poll_stdin }) catch {
+        if (child != null) {
+            hsel.cancelDiscard();
+            return error.HungRequest;
+        }
+    };
     const first = hsel.await() catch |e| {
         hsel.cancelDiscard();
         return e;
@@ -390,12 +400,17 @@ test "#1932: every post-send H2 replacement draws a model attempt, negotiation s
 
 fn headTask(head: *Head, watch: *http_send.Watch, fresh_only: bool) anyerror!void {
     head.phase = .dial;
+    if (head.timing) |t| t.select(.http2);
     head.lease = if (fresh_only)
         try http2_pool.acquireFresh(head.gpa, head.io, head.origin.host, head.origin.port)
     else
         try http2_pool.acquire(head.gpa, head.io, head.origin.host, head.origin.port);
     const lease = head.lease.?;
     const sess = lease.session;
+    if (head.timing) |t| {
+        t.reused = lease.reused;
+        t.mark(.ready);
+    }
     if (sess.h1_only) return error.H1NoStream;
     if (sess.reusable()) head.tap.attach(&sess.conn, lease.reused);
     head.phase = .send;
@@ -403,9 +418,11 @@ fn headTask(head: *Head, watch: *http_send.Watch, fresh_only: bool) anyerror!voi
     head.lines = sess.startLines(head.req) catch |err| return head.tap.refineError(err);
     if (head.tap.inner == null and sess.h2_live) head.tap.attach(&sess.conn, false);
     head.phase = .wait;
+    if (head.timing) |t| t.mark(.sent);
     watch.enter(.head);
     const lines = &head.lines.?;
     head.status = lines.waitStatus() catch |err| return head.tap.refineError(err);
+    if (head.timing) |t| t.mark(.headers);
     // Error bodies are read here, still under the head watchdog: request()
     // classifies quota/overflow from the snippet and honours Retry-After.
     const throttled = head.status == 429 or head.status >= 500;
@@ -437,11 +454,21 @@ pub const ReadDone = union(enum) { line: anyerror!bool, stall: WatchdogFired };
 /// One readLine raced against the between-lines watchdog. Null when there is
 /// no concurrency slot for the read at all.
 pub fn raceLine(io: Io, reader: *stream_progress.H2Lines, line: *std.ArrayList(u8), gpa: std.mem.Allocator, poll_stdin: bool, budget_ms: u64) ?ReadDone {
+    return raceLineOwned(io, reader, line, gpa, poll_stdin, budget_ms, null);
+}
+
+fn raceLineOwned(io: Io, reader: *stream_progress.H2Lines, line: *std.ArrayList(u8), gpa: std.mem.Allocator, poll_stdin: bool, budget_ms: u64, child: ?@import("agent_interrupt.zig").ChildHandle) ?ReadDone {
     var rd_buf: [2]ReadDone = undefined;
     var rsel: Io.Select(ReadDone) = .init(io, &rd_buf);
     var progress = stream_progress.Progress.init(io, .{ .idle_ms = budget_ms });
+    progress.child = child;
     rsel.concurrent(.line, stream_progress.H2Lines.readLine, .{ reader, line, gpa, &progress }) catch return null;
-    rsel.concurrent(.stall, stream_progress.Progress.watch, .{ &progress, poll_stdin }) catch {};
+    rsel.concurrent(.stall, stream_progress.Progress.watch, .{ &progress, poll_stdin }) catch {
+        if (child != null) {
+            rsel.cancelDiscard();
+            return .{ .stall = .deadline };
+        }
+    };
     const first = rsel.await() catch |e| {
         rsel.cancelDiscard();
         return .{ .line = e };
@@ -454,11 +481,11 @@ pub fn raceLine(io: Io, reader: *stream_progress.H2Lines, line: *std.ArrayList(u
 
 /// The terminal event landed. Reuse the connection only if END_STREAM
 /// follows promptly; a server that holds the stream open costs one dial.
-fn settleAfterEnd(io: Io, reader: *stream_progress.H2Lines, gpa: std.mem.Allocator) bool {
+fn settleAfterEnd(io: Io, reader: *stream_progress.H2Lines, gpa: std.mem.Allocator, child: ?@import("agent_interrupt.zig").ChildHandle) bool {
     var junk: std.ArrayList(u8) = .empty;
     defer junk.deinit(gpa);
     while (true) {
-        const got = raceLine(io, reader, &junk, gpa, false, trailing_end_ms) orelse return false;
+        const got = raceLineOwned(io, reader, &junk, gpa, false, trailing_end_ms, child) orelse return false;
         switch (got) {
             .line => |r| if (!(r catch return false)) return reader.source.ended,
             .stall => return false,

@@ -55,7 +55,7 @@ pub fn beforeRequest(root: anytype) !?[]const u8 {
     // a bare "keep using the prompt" read as graff stopping mid-task.
     const bw = @import("background_wait.zig");
     var buf: [160]u8 = undefined;
-    const waiting = bw.describe(root.io, &buf);
+    const waiting = bw.describe(root.io, root.session_name, &buf);
     yield_wakes = waiting.wakes;
     return try bw.yieldNotice(root.arena, waiting);
 }
@@ -97,17 +97,32 @@ pub fn rename(io: std.Io, old: []const u8, new: []const u8) void {
     }
 }
 
+fn ownedRunning(ctx: tools.ToolCtx, id: u32) bool {
+    const registry = &subagent.g_agent_jobs;
+    registry.mutex.lockUncancelable(ctx.io);
+    defer registry.mutex.unlock(ctx.io);
+    const job = registry.find(id) orelse return false;
+    return !job.done and job.owner != null and std.mem.eql(u8, job.owner.?, ctx.session_name);
+}
+
+fn hasSteerableTerminal(ctx: tools.ToolCtx) bool {
+    return ctx.interactive_children and !ctx.from_sub and @import("main.zig").use_color and @import("tool_pulse.zig").chromeGoesToStdout();
+}
+
+pub fn noteFirstReadyWait(ctx: tools.ToolCtx) void {
+    if (hasSteerableTerminal(ctx)) @import("tool_pulse.zig").emitNotice(ctx.io, "Waiting for a worker report — send a follow-up to keep working.", .{});
+}
+
 pub fn output(ctx: tools.ToolCtx, id: u32, wait_ms: u64) !tools.ToolOutput {
     // A positive wait is an explicit completion wait (ADR 0010), including
     // ACP/TUI roots. Only a zero-wait snapshot should park the interactive
     // parent and arrange a later wake; ignoring wait_ms spends model turns
     // polling a still-running child.
+    if (wait_ms > 0 and hasSteerableTerminal(ctx) and ownedRunning(ctx, id))
+        @import("tool_pulse.zig").emitNotice(ctx.io, "Waiting on agent {d} — send a follow-up to keep working.", .{id});
     if (!ctx.interactive_children or ctx.from_sub or wait_ms > 0) return subagent.agentOutput(ctx.gpa, ctx.io, id, wait_ms);
     const result = try subagent.agentOutput(ctx.gpa, ctx.io, id, 0);
-    const registry = &subagent.g_agent_jobs;
-    registry.mutex.lockUncancelable(ctx.io);
-    defer registry.mutex.unlock(ctx.io);
-    if (registry.find(id)) |job| if (!job.done) request(ctx);
+    if (ownedRunning(ctx, id)) request(ctx);
     return result;
 }
 
@@ -145,7 +160,7 @@ test "beforeRequest yields so parked shell jobs free the prompt" {
     requested.store(true, .release);
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
-    const Fake = struct { sub: bool = false, arena: std.mem.Allocator, io: std.Io = std.testing.io };
+    const Fake = struct { sub: bool = false, session_name: []const u8 = "owner", arena: std.mem.Allocator, io: std.Io = std.testing.io };
     const text = (try beforeRequest(Fake{ .arena = arena_state.allocator() })) orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.indexOf(u8, text, "graff continues") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "prompt is free") != null);

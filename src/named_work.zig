@@ -96,10 +96,54 @@ pub fn hasNamedSource(text: []const u8) bool {
     return false;
 }
 
+fn namesSuppliedMaterial(target: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, target, " \t:");
+    scan: while (words.next()) |word| {
+        for ([_][]const u8{ "the", "this", "these", "supplied", "provided", "attached", "captured", "following", "user-provided", "pasted", "source" }) |modifier| {
+            if (std.ascii.eqlIgnoreCase(word, modifier)) continue :scan;
+        }
+        for ([_][]const u8{ "snapshot", "excerpt", "excerpts", "snippet", "snippets", "evidence", "text", "material", "passage", "context" }) |noun| {
+            if (std.ascii.eqlIgnoreCase(word, noun)) return true;
+        }
+        break;
+    }
+    return false;
+}
+
+/// A path in supplied evidence is not a request to open it. Interpret only
+/// instruction clauses before the first pasted block, not the contents of a file.
+/// This skips an optional reminder; it never authorizes a tool or waives an eval.
+pub fn evidenceOnly(prompt: []const u8) bool {
+    const head = std.mem.trimStart(u8, prompt, " \r\n\t");
+    var lines = std.mem.splitScalar(u8, head[0..@min(head.len, 1024)], '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0 or std.mem.startsWith(u8, line, "```") or std.mem.startsWith(u8, line, ">")) break;
+        var clauses = std.mem.tokenizeAny(u8, line, ".;,!?");
+        while (clauses.next()) |part| {
+            var c = std.mem.trim(u8, part, " \t");
+            if (std.ascii.startsWithIgnoreCase(c, "please ")) c = c[7..];
+            for ([_][]const u8{ "do not use tools", "don't use tools", "do not call tools", "no tool calls", "no tools", "without using tools", "do not open files or use tools", "do not read from disk" }) |s| {
+                if (std.ascii.eqlIgnoreCase(c, s)) return true;
+            }
+            for ([_][]const u8{ "answer only from ", "answer solely from ", "use only " }) |intro| {
+                if (!std.ascii.startsWithIgnoreCase(c, intro)) continue;
+                if (std.mem.eql(u8, intro, "use only ") and task_intent.requestsAction(c)) continue;
+                if (namesSuppliedMaterial(c[intro.len..])) return true;
+            }
+        }
+    }
+    return false;
+}
+
 pub fn shouldNudge(tools_used: u64, nudges: u8, prompt: []const u8) bool {
-    if (nudges >= max_nudges) return false;
-    if (tools_used != 0) return false;
-    return hasNamedSource(prompt);
+    return nudges < max_nudges and tools_used == 0 and hasNamedSource(prompt) and !evidenceOnly(prompt);
+}
+
+/// The history marker stays set to prevent a second nudge; it is not a
+/// lifetime requirement to return a tool call on every subsequent request.
+pub fn requiresTool(nudges: u8, calls_this_turn: u64) bool {
+    return nudges > 0 and calls_this_turn == 0;
 }
 
 fn valueNamesSource(v: Value) bool {
@@ -170,7 +214,7 @@ pub fn handle(self: *Agent, _: []const u8) !bool {
     // Per unanswered mention (#714): this turn's user text only. Walking
     // all history re-fired after a successful read because SPEC.md stayed
     // in an earlier message.
-    if (!hasNamedSource(task)) return false;
+    if (self.text_only or !shouldNudge(0, self.named_work_nudges, task)) return false;
     if (std.mem.eql(u8, task, self.named_work_settled)) return false;
     const note = if (task_intent.classify(task) == .informational) task_intent.read_nudge else nudge_text;
     if (std.mem.eql(u8, lastUserText(self), note)) return false;
@@ -191,6 +235,21 @@ test "hasNamedSource sees source suffixes without confusing JSON for JavaScript"
     try std.testing.expect(!hasNamedSource("read task.transcript.jsonl"));
     try std.testing.expect(!hasNamedSource("Reply with exactly: pong"));
     try std.testing.expect(!hasNamedSource("Create hello.txt then rename it"));
+}
+
+test "named source does not force reads of supplied evidence or an abstention" {
+    try std.testing.expect(!shouldNudge(0, 0, "Answer only from the captured snapshot. What is the label in reader.zig?"));
+    try std.testing.expect(!shouldNudge(0, 0, "Summarize example.py; do not use tools. If missing, say unknown."));
+    try std.testing.expect(shouldNudge(0, 0, "Inspect the current example.py. Do not use tools other than read_file."));
+    try std.testing.expect(shouldNudge(0, 0, "Fix reader.zig.\n\n```\nDo not use tools.\n```"));
+    try std.testing.expect(shouldNudge(0, 0, "Read reader.zig and verify the current value."));
+    try std.testing.expect(shouldNudge(0, 0, "Use only the provided tools to edit reader.zig."));
+    try std.testing.expect(shouldNudge(0, 0, "Use only the supplied snippet to fix reader.zig."));
+    try std.testing.expect(shouldNudge(0, 0, "Answer only from the current repository; check reader.zig."));
+    try std.testing.expect(!shouldNudge(0, 0, "Use only the following user-provided excerpts: reader.zig."));
+    try std.testing.expect(requiresTool(1, 0));
+    try std.testing.expect(!requiresTool(1, 1));
+    try std.testing.expect(!requiresTool(0, 0));
 }
 
 test "shouldNudge is once, and only when no tools have run" {

@@ -81,6 +81,7 @@ pub const Watch = struct {
     stage: std.atomic.Value(Stage) = .init(.connect),
     stage_ms: std.atomic.Value(i64),
     last_ms: std.atomic.Value(i64),
+    child: ?@import("agent_interrupt.zig").ChildHandle = null,
 
     pub fn init(io: Io, budget: Budget) Watch {
         const now = nowMs(io);
@@ -109,7 +110,7 @@ pub const Watch = struct {
                 cancel_source.cancelFromStdin();
                 return .esc;
             }
-            if (Agent.esc_cancel.load(.acquire)) return .esc;
+            if (@import("agent_interrupt.zig").interrupted(self.io, self.child)) return .esc;
         }
     }
 };
@@ -132,26 +133,55 @@ pub fn sendBody(req: *std.http.Client.Request, body: []const u8, watch: *Watch) 
 /// HTTP/1.1 request state the task fills and the caller owns. `req` stays
 /// null until the connection is up, so the caller knows what to tear down.
 pub const H1 = struct {
+    timing: ?*@import("worker_transport_timing.zig").Timing = null,
     client: *std.http.Client,
     uri: std.Uri,
     options: std.http.Client.RequestOptions,
     body: []const u8,
+    capture_errors: bool = false,
+    openai_404: bool = false,
     req: ?std.http.Client.Request = null,
     response: std.http.Client.Response = undefined,
+    saved_head: ?[]u8 = null,
+
+    pub fn deinit(self: *H1) void {
+        if (self.req) |*req| req.deinit();
+        if (self.saved_head) |head| self.client.allocator.free(head);
+    }
 };
 
 fn h1Task(h: *H1, w: *Watch) anyerror!void {
     h.req = try h.client.request(.POST, h.uri, h.options);
+    if (h.timing) |t| t.mark(.ready);
     w.enter(.upload);
     try sendBody(&h.req.?, h.body, w);
+    if (h.timing) |t| t.mark(.sent);
     w.enter(.head);
     h.response = try h.req.?.receiveHead(&.{});
+    if (h.timing) |t| t.mark(.headers);
+    // Error snippets must also be cancellable when the peer sends a head and
+    // then holds its body open. HTTP/2 already reads these under its head arm.
+    const status = @backingInt(h.response.head.status);
+    if (h.capture_errors and (status == 429 or status >= 500 or (status == 404 and h.openai_404))) {
+        // Initializing the body reader invalidates every head string. Preserve
+        // the original bytes, then restore a parsed head for the caller's
+        // Retry-After and quota-header observers after the snippet is read.
+        const bytes = try h.client.allocator.dupe(u8, h.response.head.bytes);
+        h.saved_head = bytes;
+        http.capture5xxBodyStream(h.client.allocator, &h.response);
+        h.response.head = try std.http.Client.Response.Head.parse(bytes);
+    }
 }
 
 /// Connect, upload and receive the head against the staged watchdog. A
 /// deadline is HungRequest (retryable), Esc is Interrupted.
 pub fn raceH1(io: Io, h: *H1, poll_stdin: bool, budget: Budget) !void {
+    return raceH1Owned(io, h, poll_stdin, budget, null);
+}
+
+pub fn raceH1Owned(io: Io, h: *H1, poll_stdin: bool, budget: Budget, child: ?@import("agent_interrupt.zig").ChildHandle) !void {
     var w: Watch = .init(io, budget);
+    w.child = child;
     const Done = union(enum) { sent: anyerror!void, stall: http.WatchdogFired };
     var buf: [2]Done = undefined;
     var sel: Io.Select(Done) = .init(io, &buf);
@@ -159,6 +189,10 @@ pub fn raceH1(io: Io, h: *H1, poll_stdin: bool, budget: Budget) !void {
     // is on the wire, so fail retryable instead of blocking the turn.
     sel.concurrent(.sent, h1Task, .{ h, &w }) catch return error.HungRequest;
     sel.concurrent(.stall, Watch.watch, .{ &w, poll_stdin }) catch {
+        if (child != null) {
+            sel.cancelDiscard();
+            return error.HungRequest;
+        }
         const r = sel.await() catch |e| {
             sel.cancelDiscard();
             return e;

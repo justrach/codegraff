@@ -1,5 +1,4 @@
-//! One isolated subagent run: provider selection, failure classification,
-//! worktree lifecycle, usage emission, and trajectory recording.
+//! One isolated subagent run, including retries and trajectory recording.
 
 const std = @import("std");
 const Io = std.Io;
@@ -8,7 +7,6 @@ const Allocator = std.mem.Allocator;
 const main_mod = @import("main.zig");
 const Agent = @import("agent.zig").Agent;
 pub const Provider = @import("provider.zig").Provider;
-const route_policy = @import("route_policy.zig"); // #376 rung stratification
 const util = @import("util.zig");
 const goal_pacing = @import("goal_pacing.zig");
 const playbook = @import("playbook.zig"); // #381/#383: the constraint + learned block every brief carries
@@ -28,6 +26,7 @@ const trace = @import("trace.zig");
 const textMessage = @import("messages.zig").textMessage;
 const protocol_seq = @import("protocol_seq.zig"); // #330: monotonic `seq` on every --json event
 const subagent_retry = @import("subagent_retry.zig"); // bounded in-worker re-ask: the failover the root has and a worker did not
+const handback = @import("subagent_handback.zig"); // ADR 0372: report frame + worktree-at-HEAD notes
 
 fn guiEmit(io: Io, ev: anytype) void {
     if (!main_mod.json_mode) return;
@@ -41,182 +40,23 @@ fn guiEmit(io: Io, ev: anytype) void {
     w.flush() catch return;
 }
 
-pub const FailKind = enum {
-    quota,
-    transport,
-    model,
-    invalid,
-    auth,
-    /// The shared model-call pool is dry (run_budget.RunBudgetExhausted).
-    /// Distinct from `quota`, which is the PROVIDER refusing: this one is the
-    /// harness's own ceiling, it is GLOBAL to the run, and no amount of
-    /// waiting or retrying changes it — the next attempt is refused before it
-    /// reaches the network, and is still charged for trying.
-    budget_exhausted,
-    cancelled,
-    synthesis_limit,
-    unknown,
-
-    pub fn label(self: FailKind) []const u8 {
-        return switch (self) {
-            .quota => "quota/rate-limit",
-            .transport => "transport",
-            .model => "model-availability",
-            .invalid => "invalid-arguments",
-            .auth => "auth",
-            .budget_exhausted => "model-call-budget",
-            .cancelled => "cancelled",
-            .synthesis_limit => "synthesis-limit",
-            .unknown => "unknown",
-        };
-    }
-
-    pub fn retrySafe(self: FailKind) bool {
-        return switch (self) {
-            .quota, .transport, .unknown => true,
-            .model, .invalid, .auth, .budget_exhausted, .cancelled, .synthesis_limit => false,
-        };
-    }
-};
-
-/// The marker a budget-exhausted failure carries, so a workflow retry pass can
-/// tell it apart from any other unretryable failure and abort the WHOLE pass
-/// rather than skipping one task. Matches agent_request.zig's message text.
-pub const budget_exhausted_marker = "model-call budget exhausted";
-
-/// Did this failure come from the shared pool running dry? Read by the
-/// workflow retry sites: the first one of these ends the pass, because every
-/// sibling retry would be refused identically and each refusal still costs.
-pub fn isBudgetExhausted(text: []const u8) bool {
-    return util.indexOfIgnoreCase(text, budget_exhausted_marker) != null;
-}
-
-fn containsAnyCI(hay: []const u8, needles: []const []const u8) bool {
-    for (needles) |n| if (util.indexOfIgnoreCase(hay, n) != null) return true;
-    return false;
-}
-
-pub fn classifyFailure(err: anyerror, detail: ?[]const u8) FailKind {
-    switch (err) {
-        error.Interrupted, error.Canceled => return .cancelled,
-        error.WorkflowSynthesisLimit => return .synthesis_limit,
-        error.StreamStalled, error.StreamDropped => return .transport,
-        else => {},
-    }
-    if (err == error.RunBudgetExhausted) return .budget_exhausted;
-    const msg = detail orelse return .unknown;
-    // Before every other arm, including the 5xx one: the harness's OWN pool
-    // running dry says "budget" and "exhausted", and the words in that message
-    // ("quota"-adjacent, and it names a limit) would otherwise classify it as
-    // a provider rate limit and earn it a retry that cannot possibly succeed.
-    if (isBudgetExhausted(msg)) return .budget_exhausted;
-    if (containsAnyCI(msg, &.{ "model_unavailable", "model_not_found" })) return .model;
-    // 5xx before everything: a server-side outage is the most common transient
-    // failure there is, and "503 Service Unavailable" used to fall through to
-    // the .model arm on the bare word "unavailable". That was harmless while
-    // this classifier was advisory prose; once failureAllowsRetry made it
-    // control flow it meant a whole fan-out stopped retrying an outage.
-    if (containsAnyCI(msg, &.{ "500", "502", "503", "504", "service unavailable", "temporarily unavailable", "bad gateway", "gateway timeout", "internal server error", "overloaded_error" })) return .transport;
-    if (containsAnyCI(msg, &.{ "network error", "stream stalled", "stream dropped", "timed out", "connection reset", "connection closed" })) return .transport;
-    if (containsAnyCI(msg, &.{ "rate limit", "rate_limit", "quota", "429", "overloaded", "out of credits", "credits", "billing", "too many requests" })) return .quota;
-    if (containsAnyCI(msg, &.{ "api key", "unauthorized", "expired", "authentication", "invalid_api_key", "401", "sign-in was rejected" })) return .auth;
-    // "unavailable" must stay qualified: bare, it swallows every 5xx above.
-    if (containsAnyCI(msg, &.{ "does not exist", "not found", "no such model", "decommission", "no longer", "model_not_found", "model unavailable", "model is unavailable", "404" })) return .model;
-    if (containsAnyCI(msg, &.{ "context length", "context window", "invalid", "unsupported", "not supported", "must be", "too long", "400", "parameter", "max_tokens", "bad request", "cyber_policy", "cybersecurity", "policy_violation", "content_policy", "request_rejected", "compaction state was rejected", "assistant message prefill", "conversation must end with a user message" })) return .invalid;
-    return .unknown;
-}
-
-/// Advisory text appended to a subagentFailure message when the classified
-/// cause is transient (quota/transport/unknown) — the model sees this exact
-/// string, and failureAllowsRetry below keys off it, so keep them in sync.
-pub const retry_ok_note = "retry is likely safe — re-run the same task (after a short backoff for quota/transport)";
-/// Advisory text appended when the cause is NOT transient (model/invalid/
-/// auth) — retrying would just double the cost of a broken run for zero
-/// chance of success. failureAllowsRetry keys off this exact string.
-pub const retry_unsafe_note = "retry is NOT safe as-is — fix the cause first (switch model, correct arguments, or re-auth)";
-
-/// The one text the parent reads when a worker dies. `attempts` is how many
-/// asks this worker actually made (subagent_retry's bounded ladder), and it is
-/// in the string on purpose: "failed before producing a report" left the
-/// parent unable to tell a worker that was never really tried from one that
-/// was tried three times and refused every time. Naming the count is the
-/// honesty half of adding a retry at all.
-///
-/// It rides in the CLASS bracket, after the cause, not in the prefix. The
-/// prefix is scarce: workflow.zig head-slices this text at fail_excerpt_cap
-/// (200 chars) precisely because the cause sits immediately behind
-/// "…failed before producing a report: ", so every character spent before the
-/// colon is a character of real provider error deleted from the next phase's
-/// {{prev}}. "failed after 3 attempts before producing a report:" cost ~17 of
-/// them; this ordering keeps the count and the prefix.
-pub fn subagentFailure(gpa: Allocator, sub_id: []const u8, err: anyerror, detail: ?[]const u8, attempts: u8) ToolOutput {
-    const kind = classifyFailure(err, detail);
-    const cause = @import("subagent_reason.zig").cause(kind, err, detail); // the same cause a terminal ACP frame names (ADR 0358)
-    const retry = switch (kind) {
-        .cancelled, .synthesis_limit => "retry is NOT safe as-is — the worker stopped; use the completed evidence without restarting it",
-        else => if (kind.retrySafe()) retry_ok_note else retry_unsafe_note,
-    };
-    const text = std.fmt.allocPrint(
-        gpa,
-        "subagent {s} failed before producing a report: {s} [{s} failure, {d} {s}]. {s}",
-        .{ sub_id, cause, kind.label(), attempts, subagent_retry.attemptsWord(attempts), retry },
-    ) catch return .{ .is_error = true };
-    return .{ .text = text, .is_error = true, .cancelled = kind == .cancelled };
-}
-
-/// Whether a workflow retry site should re-run a failed task. Failures that
-/// went through subagentFailure carry retry_unsafe_note when the harness's
-/// own classification (FailKind.retrySafe) already ruled retrying out — auth
-/// or an invalid/unavailable model — so retrying the whole phase would only
-/// double the cost of a broken run for zero chance of success. Any failure
-/// text that did NOT come from subagentFailure (an empty report, an
-/// isolation-setup failure) carries no marker and keeps retrying, since those
-/// are exactly the transient cases retry exists for.
-pub fn failureAllowsRetry(text: []const u8) bool {
-    return std.mem.indexOf(u8, text, "retry is NOT safe as-is") == null;
-}
+const failure_mod = @import("subagent_failure.zig");
+pub const FailKind = failure_mod.FailKind;
+pub const budget_exhausted_marker = failure_mod.budget_exhausted_marker;
+pub const isBudgetExhausted = failure_mod.isBudgetExhausted;
+pub const classifyFailure = failure_mod.classifyFailure;
+pub const retry_ok_note = failure_mod.retry_ok_note;
+pub const retry_unsafe_note = failure_mod.retry_unsafe_note;
+pub const subagentFailure = failure_mod.subagentFailure;
+pub const failureAllowsRetry = failure_mod.failureAllowsRetry;
 
 pub fn childProvider(root: Provider, pinned: ?Provider, allow_cross_provider: bool) Provider {
     const child = pinned orelse return root;
     return if (std.mem.eql(u8, child.id, root.id) or allow_cross_provider) child else root;
 }
 
-/// Capability tier ("frontier" | "mid" | "small") of the model that ran variant
-/// `i` of a workflow phase — the provider-class axis of the MAP-Elites cell.
-///
-/// `seat` is the PHASE's resolved provider (#376). It used to be derived from
-/// `ctx` here, on the standing assumption that a phase always ran the session
-/// default; route_phase.forPhase may now re-seat a whole phase, so the model
-/// a variant actually ran on has to be passed in or every row this feeds would
-/// name a model that never ran.
-///
-/// It is still the same value for every `i`, and that is the #290 property,
-/// not an accident: a phase takes ONE seat for all of its workers, so
-/// scoreVariants keeps ranking prompt variants that shared a configuration.
-/// #292's per-spawn pins likewise still reach `subagent` only, never a phase
-/// task or a pipeline stage. The lookup stays per-variant so that whenever a
-/// finer grain does reach a phase, this pair of functions is the seam that has
-/// to learn about it instead of a phase-level constant going stale.
-pub fn variantProviderClass(seat: Provider, i: usize) []const u8 {
-    _ = i; // phase-uniform by construction — route_phase.forPhase
-    return scoring.providerClass(seat.model);
-}
-
-/// #376 — the routing STRATUM variant `i` was observed in: the resolved model
-/// itself, not its capability bucket.
-///
-/// providerClass once bucketed gpt-5.6-sol/-terra/-luna identically as
-/// "frontier" (the #291 gap, closed since), and a class stays coarser than a
-/// model regardless — "frontier" pools sol with bare gpt-5.6 — so a
-/// matched-tournament guard keyed on it was blind to a rung-only difference,
-/// which made phase routing unsafe. Keyed on this it is not: a phase whose
-/// variants somehow spanned two models is refused as unscoreable, and every
-/// fitness row records the same value so a cross-run comparison can stratify
-/// by it (fitness_strata.zig) rather than averaging over rungs.
-pub fn variantStratum(seat: Provider, i: usize) []const u8 {
-    _ = i;
-    return route_policy.stratumOf(seat.model);
-}
+pub const variantProviderClass = @import("subagent_stratum.zig").variantProviderClass;
+pub const variantStratum = @import("subagent_stratum.zig").variantStratum;
 
 pub const AgentUsage = struct {
     duration_ms: u64 = 0,
@@ -246,10 +86,9 @@ pub fn agentUsageEvent(sub_id: []const u8, ok: bool, usage: AgentUsage) AgentUsa
     };
 }
 
-pub const SubRun = struct { output: ToolOutput, usage: AgentUsage };
+pub const SubRun = struct { output: ToolOutput, usage: AgentUsage, handoff_stamp: ?@import("worker_handoff.zig").Stamp = null };
 
-/// `pin` (#292) is an already-resolved, provider-local per-spawn model
-/// override — subagent_pin.forSpawn's answer for this one call. It replaces
+/// `pin` (#292) is the resolved provider-local override for this spawn. It replaces
 /// the session-level worker choice for this child only; null keeps it. It is
 /// deliberately a resolved Provider rather than a name: resolution (catalog
 /// lookup, graceful fallback, provider locality) happens once at the call
@@ -259,20 +98,38 @@ pub const SubRun = struct { output: ToolOutput, usage: AgentUsage };
 /// forSpawn's resolved per-spawn/per-persona depth; null keeps the worker
 /// default (medium — a child never inherits the root's /effort implicitly).
 pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort) !SubRun {
+    var live = @import("subagent_acp_lifecycle.zig").Lifecycle.init(ctx, kind, label, prompt, if (isolation == .shared_cwd) ctx.agent_cwd else null);
+    var result = runWithLifecycle(ctx, kind, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, &live) catch |err| {
+        live.fail(err);
+        return if (live.finish(ctx)) error.Interrupted else err;
+    };
+    if (live.finish(ctx) and !result.output.cancelled) {
+        ctx.gpa.free(result.output.text);
+        result.output = subagentFailure(ctx.gpa, live.id(), error.Interrupted, null, 0);
+        result.handoff_stamp = null;
+    }
+    return result;
+}
+
+fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, live: *@import("subagent_acp_lifecycle.zig").Lifecycle) !SubRun {
     const gpa = ctx.gpa;
     defer if (ctx.retained_worker) |state| state.release(ctx.io);
-    if (ctx.run_budget) |budget| if (ctx.depth >= budget.max_depth) return .{
-        .output = .{
-            .text = try gpa.dupe(u8, "agent depth limit reached (max depth 1) — do this work in the current agent"),
-            .is_error = true,
-        },
-        .usage = .{},
-    };
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     var scratch_state = std.heap.ArenaAllocator.init(gpa);
     defer scratch_state.deinit();
     const arena = arena_state.allocator();
+    if (live.interrupted(ctx)) return error.Interrupted;
+    if (ctx.run_budget) |budget| if (ctx.depth >= budget.max_depth) {
+        live.reason.fromText("agent depth limit reached");
+        return .{
+            .output = .{
+                .text = try gpa.dupe(u8, "agent depth limit reached (max depth 1) — do this work in the current agent"),
+                .is_error = true,
+            },
+            .usage = .{},
+        };
+    };
     // #292: a resolved per-spawn/per-persona pin replaces the session-level
     // worker choice for this child. Already provider-local (see
     // subagent_pin), so the cross-provider consent check childProvider
@@ -281,7 +138,10 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     const child_provider = pin orelse base_provider;
     const service_tier = @import("service_tier.zig");
     const worker_tier: service_tier.Tier = if (std.mem.eql(u8, kind, "judge_task")) .standard else ctx.worker_service_tier;
-    if (!service_tier.supportsRoute(child_provider, worker_tier)) return error.WorkerServiceTierUnavailable;
+    if (!service_tier.supportsRoute(child_provider, worker_tier)) {
+        live.fail(error.WorkerServiceTierUnavailable);
+        return error.WorkerServiceTierUnavailable;
+    }
 
     var agent: Agent = .{
         .gpa = gpa,
@@ -319,11 +179,13 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         .synthesis = .{ .enabled = ctx.synthesis and !std.mem.eql(u8, kind, "judge_task") },
         // #1360: an informational child still needs its read tools; it is
         // read-only, not tool-less. #1813: a child isolated in a worktree is
-        // seated there specifically to produce changes, never read-only.
-        .read_only = isolation != .worktree and @import("task_intent.zig").classify(prompt) == .informational,
+        // seated there specifically to produce changes, never read-only —
+        // unless its persona is (ADR 0372), whatever the spawn overrode.
+        .read_only = @import("subagent_readonly.zig").decide(niche, isolation, prompt),
         .service_tier = worker_tier,
         .reasoning = effort orelse .medium, // #292 follow-up: effort pin; unpinned workers keep the default depth, not the root's /effort
     };
+    defer @import("worker_transport_timing.zig").retire(&agent); // Checkpoints own history, not sockets.
     const sub_start = Io.Timestamp.now(ctx.io, .awake);
     if (sys_override) |so| if (telemetry.g_telem) |t| {
         if (fleet.promptIsPublic(so)) _ = learning_privacy.approveTemplate(ctx.io, so);
@@ -339,11 +201,8 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
             t.fleetEvent("propose", niche, &child_fp, parent_sha, providerClass(agent.provider.model), "", 0, so)
         else if (ctx.tracer) |tr| tr.note("fleet", "propose skipped: genome > 64KB");
     };
-
-    const preset = if (ctx.subagent_feedback) |fb| (if (fb.subId().len > 0) fb else null) else null;
-    const ordinal = if (preset) |fb| fb.ordinal else cards.g_subagent_seq.fetchAdd(1, .monotonic);
-    var id_buf: [40]u8 = undefined;
-    const sub_id = if (preset) |fb| fb.subId() else cards.subagentId(&id_buf, ordinal, label, prompt);
+    const ordinal = live.ordinal;
+    const sub_id = live.id();
     var local_feedback: @import("subagent_feedback.zig").Inbox = .{};
     defer if (ctx.subagent_feedback == null) local_feedback.deinit(gpa);
     if (ctx.subagent_feedback == null) {
@@ -363,12 +222,14 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         recorder.setModel(agent.provider.id, agent.provider.model);
         if (@import("subagent_activity.zig").interruptRequested(ctx.io, recorder.dir, sub_id)) {
             recorder.finish(false, "Interrupted.");
+            live.fail(error.Interrupted);
             return .{ .output = subagentFailure(gpa, sub_id, error.Interrupted, null, 0), .usage = .{} };
         }
         agent.sink = recorder.engineSink();
     }
 
     var wt: ?jobs.AgentWorktree = null;
+    var missing_count: usize = 0; // ADR 0372: the parent's uncommitted paths a fresh worktree lacks
     var isolation_note: []const u8 = "";
     var pool_seat = false;
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -387,11 +248,16 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     } else if (isolation == .worktree) {
         if (@import("agent_worktree.zig").agentWorktreeCreateAt(gpa, ctx.io, arena, sub_id, inherited_cwd orelse ".")) |created| {
             wt = created;
+            // A background parent already read this on its receipt.
+            if (ctx.subagent_feedback == null) missing_count = handback.uncommitted(gpa, ctx.io, inherited_cwd orelse ".");
         } else |err| {
-            if (!isolation_fallback) return .{
-                .output = .{ .text = try gpa.dupe(u8, jobs.isolationFailureText(err)), .is_error = true },
-                .usage = .{},
-            };
+            if (!isolation_fallback) {
+                live.fail(err);
+                return .{
+                    .output = .{ .text = try gpa.dupe(u8, jobs.isolationFailureText(err)), .is_error = true },
+                    .usage = .{},
+                };
+            }
             isolation_note = "\n\n[note: isolation:\"worktree\" failed and fell back to the shared working tree — isolation_fallback:true allowed it]";
         }
         agent.agent_cwd = if (wt) |w| w.path else inherited_cwd;
@@ -399,30 +265,37 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         agent.agent_cwd = inherited_cwd;
     }
 
-    // ACP v1's draft child-session scope is one foreground prompt. Detached
-    // workers use a separate opted-in Graff notification and retain the
-    // graff/agents inspection path after session/prompt returns.
+    // V2 owns the child association; never fall back to a mutable v1 owner.
     const acp_children = @import("acp_subagent_live.zig");
     const detached = ctx.subagent_feedback != null;
-    const announce_child = acp_children.eligible(kind, ctx.depth, detached);
+    const legacy = live.handle == null and !@import("acp_v2.zig").on();
+    const announce_child = legacy and acp_children.eligible(kind, ctx.depth, detached);
     const announced = announce_child and acp_children.announce(ctx.io, sub_id, label, prompt, ctx.parent_tool_call_id, agent.provider.id, agent.provider.model);
-    const background_handle: ?acp_children.BackgroundHandle = if (detached and std.mem.eql(u8, kind, "subagent") and ctx.depth == 0 and ctx.parent_tool_call_id.len > 0)
+    const background_handle: ?acp_children.BackgroundHandle = if (legacy and detached and std.mem.eql(u8, kind, "subagent") and ctx.depth == 0 and ctx.parent_tool_call_id.len > 0)
         acp_children.announceBackground(arena, ctx.io, sub_id, label, prompt, ctx.parent_tool_call_id, agent.provider.id, agent.provider.model)
     else
         null;
     const background_announced = background_handle != null;
-    const progress_on = !announced and !background_announced and acp_children.progressFor(ctx.io, kind, ctx.depth, ctx.parent_tool_call_id);
+    const progress_on = legacy and !announced and !background_announced and acp_children.progressFor(ctx.io, kind, ctx.depth, ctx.parent_tool_call_id);
     var child_stream: acp_children.ChildSink = .{
         .id = sub_id,
         .io = ctx.io,
         .recorder = agent.sink,
+        .v2_handle = live.handle,
+        .child_stream = .{ .cwd = agent.agent_cwd orelse "" },
         .background_handle = background_handle,
         .progress = if (progress_on) .{ .parent_call_id = ctx.parent_tool_call_id, .child_id = sub_id, .name = label, .provider = agent.provider.id, .model = agent.provider.model } else null,
     };
-    if (announced or background_announced or progress_on) agent.sink = child_stream.engineSink();
+    if (live.handle != null or announced or background_announced or progress_on) agent.sink = child_stream.engineSink();
+    if (live.interrupted(ctx)) return error.Interrupted;
+    live.start(ctx, prompt, &local_feedback);
     if (progress_on) child_stream.startProgress();
     var child_state: []const u8 = "failed";
     var child_why = @import("subagent_reason.zig").Reason.unfinished(); // ADR 0358: why a failed/cancelled child ended
+    defer {
+        live.state = child_state;
+        live.reason = child_why;
+    }
     var attempts: u8 = 0;
     defer if (announced) acp_children.finish(ctx.io, sub_id, child_state, child_why.why(), ctx.parent_tool_call_id);
     defer if (background_handle) |handle| acp_children.finishBackground(ctx.io, handle, sub_id, child_stream.seq, child_state, child_why.why());
@@ -431,13 +304,15 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     const wf_task = std.mem.eql(u8, kind, "workflow_task");
     if (wf_task) guiEmit(ctx.io, .{ .type = "tool_call", .name = "subagent", .input = .{ .description = label }, .id = sub_id });
     const tasked = try @import("subagent_brief.zig").prepare(arena, ctx.io, kind, prompt, agent.agent_cwd, main_mod.g_hooks.pre_tool);
-    const task_prompt = playbook.rideBrief(ctx.io, arena, try goal_pacing.childTaskPrompt(arena, tasked, ctx.loop_deadline_ms, util.unixMs(ctx.io)));
+    const ridden = playbook.rideBrief(ctx.io, arena, try goal_pacing.childTaskPrompt(arena, tasked, ctx.loop_deadline_ms, util.unixMs(ctx.io)));
+    const task_prompt = if (wt != null) try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ handback.child_worktree_note, ridden }) else ridden;
     try @import("subagent_retained.zig").restore(&agent, ctx);
+    if (fleet.personaReadOnly(niche)) agent.read_only = true; // a restored record must not lift the persona's limit
     if (!std.mem.eql(u8, kind, "judge_task") and agent.messages.items.len == 0) {
         if (ctx.fork_source) |snapshot| try snapshot.seed(&agent);
     }
-    @import("worker_mcp.zig").inherit(&agent); // ADR 0227
-    @import("worker_jev.zig").offer(&agent); // ADR 0232: a child asks Jev for its own effort mid-run
+    agent.worker_early_findings = @import("worker_finding_tool.zig").eligible(&agent, ctx, kind);
+    @import("agent_catalog.zig").rebuildWorkerTools(&agent);
     // ADR 0232: a fresh child starts from the user's request; a resumed one already has it.
     const first = if (ctx.fork_source != null and !std.mem.eql(u8, kind, "judge_task"))
         try std.fmt.allocPrint(arena, "The preceding conversation is forked context, not a request to repeat earlier work. Do only this new task:\n\n{s}", .{task_prompt})
@@ -446,9 +321,9 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     else
         task_prompt;
     @import("named_work.zig").rememberOn(&agent, prompt);
-    try agent.messages.append(try textMessage(arena, "user", first));
     defer agent.tools_used.deinit(gpa);
-    // Retry transient failures against the same child history.
+    try @import("worker_resume_reads.zig").start(&agent, ctx, try @import("worker_handoff.zig").attach(arena, first, ctx.worker_handoff), prompt);
+    @import("worker_handoff.zig").acpDelivered(ctx, live.handle);
     const report: anyerror![]const u8 = ask: {
         while (true) {
             attempts += 1;
@@ -456,12 +331,14 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
             const r = agent.runTurn();
             const err = if (r) |_| break :ask r else |e| e;
             const fail_kind = classifyFailure(err, agent.last_api_error);
-            if (agent.tools_used.count() == 0 and
+            if (ctx.worker_handoff == null and agent.tools_used.count() == 0 and
                 service_tier.supportsRoute(base_provider, service_tier.effective(&agent)) and
                 subagent_retry.shouldFallbackPinnedSeat(err, fail_kind, attempts, pin != null, agent.provider.id, agent.provider.model, base_provider.id, base_provider.model, agent.last_api_error))
             {
                 subagent_retry.traceSeatFallback(ctx.tracer, sub_id, agent.provider.model, base_provider.model, fail_kind, agent.last_api_error);
+                @import("worker_transport_timing.zig").retire(&agent);
                 agent.provider = base_provider;
+                @import("agent_catalog.zig").rebuildWorkerTools(&agent);
                 if (activity) |*recorder| recorder.setModel(agent.provider.id, agent.provider.model);
                 continue;
             }
@@ -482,6 +359,7 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     const interrupted = if (activity) |*recorder| @import("subagent_activity.zig").interruptRequested(ctx.io, recorder.dir, sub_id) else false;
     child_state = if (interrupted) "cancelled" else if (report) |_| (if (run_ok) "completed" else "failed") else |err| (if (err == error.Interrupted or err == error.Canceled) "cancelled" else "failed");
     child_why.record(child_state, report, agent.last_api_error, attempts);
+    if (run_ok and !interrupted and retained_failure == null) if (ctx.retained_worker) |state| @import("worker_roster.zig").completed(ctx.io, state);
     if (activity) |*recorder| recorder.finish(run_ok, if (report) |r| r else |_| (agent.last_api_error orelse "Sub-agent failed"));
     if (wf_task) {
         // The sa- id (shared with agent_usage) pairs parallel workflow rows;
@@ -545,6 +423,7 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
         }
         return .{ .output = out, .usage = usage };
     };
+    if (std.mem.eql(u8, child_state, "completed")) live.setReport(ctx, text);
     const empty = text.len == 0;
     const report_body = if (empty) "subagent finished without a report" else text;
     // task_prompt, not the raw `prompt`: the detail file is the record of what
@@ -574,16 +453,26 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     }
     defer if (extra_owned) gpa.free(extra);
     const unsaved = if (retained_failure) |e| try retainedFailureNote(arena, e) else "";
+    var missing_buf: [256]u8 = undefined;
+    const missing = handback.missingLine(&missing_buf, missing_count);
+    const workspace = if (missing.len > 0) try std.fmt.allocPrint(arena, "{s}\n\n[{s}]", .{ extra, missing }) else extra;
 
     if (empty) return .{
-        .output = .{ .text = try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ report_body, extra, unsaved }), .is_error = true },
+        .output = .{ .text = try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ report_body, workspace, unsaved }), .is_error = true },
         .usage = usage,
     };
-    if (detail) |p| return .{
-        .output = .{ .text = try std.fmt.allocPrint(gpa, "{s}\n\n[subagent {s} · inspect: {s}]{s}{s}", .{ text, sub_id, p, extra, unsaved }) },
-        .usage = usage,
-    };
-    return .{ .output = .{ .text = try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ text, extra, unsaved }) }, .usage = usage };
+    // ADR 0372: a direct spawn's report reaches the parent framed as the
+    // worker's unverified claims. Workflow, judge and joined-resume reports
+    // keep the bare text their parsers read.
+    const framed = std.mem.eql(u8, kind, "subagent") and !ctx.joined_resume;
+    const shown = if (framed) try handback.frame(arena, text) else text;
+    const result = if (ctx.joined_resume) try @import("subagent_resume.zig").joinedReport(gpa, text, sub_id, detail, workspace, unsaved) else if (detail) |p|
+        try std.fmt.allocPrint(gpa, "{s}\n\n[subagent {s} · inspect: {s}]{s}{s}", .{ shown, sub_id, p, workspace, unsaved })
+    else
+        try std.fmt.allocPrint(gpa, "{s}{s}{s}", .{ shown, workspace, unsaved });
+    var stamp = @import("worker_handoff.zig").stamp(agent.provider, text, ctx.joined_resume);
+    if (stamp) |*s| s.start = if (framed) handback.report_open.len else 0;
+    return .{ .output = .{ .text = result }, .usage = usage, .handoff_stamp = stamp };
 }
 
 /// The report still stands; only continuing this worker is lost.

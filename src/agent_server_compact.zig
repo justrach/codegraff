@@ -112,8 +112,11 @@ pub fn directive(self: anytype) ?u64 {
     // with steering_not_supported (probed on Codex). It is inert below its
     // threshold, so a root turn that can steer leaves it off until the
     // context comes within a quarter of the threshold; from there compaction
-    // wins and a follow-up supersedes the reply instead (agent_ws_steer).
-    if (@import("agent_ws_steer.zig").rootTurnOnSteeringRoute(self) and self.last_context_tokens +| threshold / 4 < threshold) return null;
+    // wins and a follow-up supersedes the reply instead (agent_ws_steer). The
+    // context is the request being sent: the previous response's count missed
+    // a tool batch appended since, so the directive went out a request late.
+    const context = @max(self.last_context_tokens, self.presend_context_tokens);
+    if (@import("agent_ws_steer.zig").rootTurnOnSteeringRoute(self) and context +| threshold / 4 < threshold) return null;
     return threshold;
 }
 
@@ -184,7 +187,7 @@ fn installItems(self: *Agent, items: []const std.json.Value) !void {
     self.context_local_tokens = 0;
     self.last_usage_includes_output = false;
     self.goal_note_fp = 0;
-    self.history_rewrites +%= 1;
+    @import("history_gen.zig").note(self, .compaction);
     session_prunes +|= 1; // manual compaction is not an A/B treatment exposure
     @import("hot_context.zig").afterCompact(self); // #1333: the opaque item replaced history; fold latest keys
     self.reclaimMessages();
@@ -419,6 +422,8 @@ pub fn pruneIf(self: *Agent, server_arm: bool) bool {
         } else return false; // orphaned output — not safe to prune
     }
     const dropped = k;
+    // Decide before reclaimMessages below frees the arena `items` lives in.
+    const report_cut = @import("compaction_notice.zig").cutNeedsReport(items[k]);
     var fresh = std.json.Array.init(self.historyAlloc());
     fresh.appendSlice(items[k..]) catch return false;
     @import("compaction_checkpoint.zig").preserve(self, items[0..k], fresh.items[0..1]) catch return false;
@@ -430,9 +435,10 @@ pub fn pruneIf(self: *Agent, server_arm: bool) bool {
     self.last_context_tokens = 0;
     self.context_local_tokens = 0;
     self.goal_note_fp = 0;
-    self.history_rewrites +%= 1; // breaks the codex chain → next request re-anchors
+    @import("history_gen.zig").note(self, .compaction); // breaks the codex chain → next request re-anchors
     notePrune(dropped);
-    @import("acp_compaction.zig").completedNow(!self.sub and self.call_kind != .title);
+    if (report_cut) @import("acp_compaction.zig").completedNow(!self.sub and self.call_kind != .title);
+    if (self.tracer) |tr| tr.note("compact", "cut local history to the server's compaction item");
     if (!main_mod.json_mode) {
         if (@import("repl.zig").g_debug)
             self.say("[server compacted context: {d} earlier item(s) now carried by the model's compaction state]\n", .{dropped}) catch {}
@@ -557,7 +563,7 @@ pub fn installCompactionItem(self: *Agent, resp: []const u8) bool {
     self.last_context_tokens = 0;
     self.context_local_tokens = 0;
     self.goal_note_fp = 0;
-    self.history_rewrites +%= 1;
+    @import("history_gen.zig").note(self, .compaction);
     if (self.pending_goal_note == null)
         self.pending_goal_note = goal_flow.compactionSnapshot(self.arena, self) catch null;
     notePrune(dropped);

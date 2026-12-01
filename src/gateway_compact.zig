@@ -293,7 +293,7 @@ fn install(self: *Agent, a: Allocator, msgs: []const wire.Msg, reply: *const wir
     self.last_context_tokens = 0;
     self.context_local_tokens = 0;
     if (reply.summarized) self.goal_note_fp = 0; // the injected goal note may be in the summarized middle (#318)
-    self.history_rewrites +%= 1; // trimmed results may hold pasted state, e.g. a todo_write render (#318)
+    @import("history_gen.zig").note(self, .compaction); // trimmed results may hold pasted state, e.g. a todo_write render (#318)
     @import("prompts.zig").noteSessionCompacted(self, self.arena);
     @import("hot_context.zig").afterCompact(self);
     const counters = @import("agent_server_compact.zig");

@@ -1,8 +1,8 @@
-//! Build-time source for --help and --version.
+//! Build-time source for --help and `graff changelog`.
 
 pub const changelog_text = @import("cli_changelog_source.zig").changelog_text;
 
-/// Release builds leave `graff learn` out (build option `learn`).
+/// Release builds omit the full learning engine, but retain the standalone grid.
 const learn_usage = if (@import("build_options").learn)
     "  graff learn [help]                local mutate/evaluate/promote/rollback engine\n"
 else
@@ -15,7 +15,10 @@ pub const usage_text =
     \\  graff [flags]                    start the line REPL
     \\  graff repl                       line REPL (scripted when stdin is piped)
     \\  graff tui [--yes] [args...]         launch graff-tui; installs it from the Harness release on first use
-    \\  graff [-p] "prompt"              one-shot: run the prompt, print the answer, exit
+    \\  graff [-p] "prompt"              one-shot: run the prompt, print the answer, exit; skips approval
+    \\                                   prompts (implies --yolo) unless --safe is given
+    \\                                   (one bare word that looks like a command, e.g. `graff status`,
+    \\                                   is refused as an unknown command; `graff -p status` sends it)
     \\  graff login                      get a codegraff key (device-code OAuth)
     \\  graff login chatgpt              ChatGPT sign-in (also: codex, openai)
     \\  graff login anthropic            Claude subscription browser sign-in (also: ant)
@@ -24,10 +27,11 @@ pub const usage_text =
     \\  graff login kimi                 Kimi Code OAuth login (kimi.ai; kimi.com for China)
     \\  graff login xai                  Grok/SuperGrok OAuth login (device-code)
     \\  graff login zai                  Z.AI Coding Plan OAuth login
+    \\  graff logout chatgpt|claude-agent  sign out of the ChatGPT plan or the Claude Code login
     \\  graff key set <provider> <key>   store a key (Keychain; POSIX 0600 file; Windows home ACL)
     \\  graff key list                   show which providers have keys
     \\  graff refresh                    pull live catalogs (same as `graff models refresh`)
-    \\  graff models [refresh]           list the live catalog; refresh Codex + provider lists + models.dev
+    \\  graff models [refresh|--refresh] list the live catalog; refresh Codex + provider lists + models.dev
     \\  graff route <model>…             dry-run which provider/billing a model lands on (no API call)
     \\  graff mcp add <name> -- <cmd>     add a stdio MCP server to .mcp.json
     \\  graff mcp add <name> --url <url>  add a Streamable HTTP MCP server
@@ -42,7 +46,7 @@ pub const usage_text =
     \\  graff extensions invoke ID ACTION  invoke a declared native panel action
     \\  graff computer [status|install|stop|off|allow|grant|open]  nanocua's switches (macOS)
     \\
-++ learn_usage ++
+++ learn_usage ++ (if (@import("build_options").minimal) "" else "  graff learn roster-grid           compare worker reuse offline or replay saved attempts\n") ++
     \\  graff worktree list              list -w tabs and experiment-pool trees (tagged)
     \\  graff worktree create <name> [base]  mint a task workspace from the remote base (origin/main after fetch; optional base)
     \\  graff worktree run <name>        run the workspace run script from that checkout
@@ -55,6 +59,9 @@ pub const usage_text =
     \\  graff worktree prune             drop git registrations for worktrees whose dirs were deleted
     \\  graff servers                    background servers graff started (this session's or older): pid, port, age
     \\  graff servers stop <pid>         end one (its whole process tree); `prune` drops records of dead ones
+    \\  graff doctor [--json]            check background jobs, worktree leases and listeners
+    \\  graff keys status|enable|push|pull|…  end-to-end encrypted login vault (graff keys help)
+    \\  graff harness-tree show|digest|check|apply|diff  instructions, skills, agents and hooks as one value
     \\  graff peer list|send|inbox       talk with other agents on this device (Claude Code, Codex, graff)
     \\  graff bot create|run|routine     experimental, off until `graff bot enable`: standing roles with their own memory, log and routines
     \\  graff bot tick                   run every routine that is due, once (for cron, launchd or a client's timer)
@@ -73,6 +80,7 @@ pub const usage_text =
     \\  graff update [--force|--check]   update graff to the latest stable release
     \\  graff update --beta [--check]   install the newest beta for the next launch
     \\  graff title <prompt>            print the AI tab-title for a prompt (test title styles)
+    \\  graff changelog                  release history (what's new in each version)
     \\
     \\flags:
     \\  --model <name>   start on this model (same fuzzy resolution as /model)
@@ -90,6 +98,7 @@ pub const usage_text =
     \\  --no-resume      ignore --resume and start fresh
     \\  --system-prompt <text>          replace the built-in system prompt
     \\  --append-system-prompt <text>   append extra text to the system prompt
+    \\  --output-schema <json|@file>    JSON schema the one-shot's final answer must satisfy
     \\  --goal <text>                   seed a standing objective (tracked as a todo checklist) for every turn; persists across completions
     \\  --eval <cmd>                    scoring command for an eval-driven loop (the `eval` tool runs it)
     \\  --until <0-100>                 eval-loop target score; stop when reached (default 90)
@@ -99,6 +108,7 @@ pub const usage_text =
     \\  --add-dir <path>                extra file-tool root (repeatable, max 16). Not a cwd switch; no skills/sessions from it
     \\  --context-limit name=N          cap a named prefix: skill_catalog_bytes|mcp_schema_bytes|agents_md_bytes
     \\  --no-autocommit                 with -w, don't auto-commit each turn (default on; land work with `graff worktree merge`)
+    \\  --clock-sleep                   advertise the root-only clock_sleep tool (GRAFF_CLOCK_SLEEP=1)
     \\  --yolo           skip all permission prompts for the session
     \\  --rlm            advertise the rlm REPL (default; persistent binds, subagent(), llm_query, mid-stream spec-ptc; GRAFF_RLM=1)
     \\  --old, --no-rlm  restore the pre-rlm structured-only catalog (GRAFF_OLD=1 or GRAFF_RLM=0)
@@ -109,7 +119,8 @@ pub const usage_text =
     \\  --lean           slim tool surface (8 core tools) + MCP schemas folded behind load_tool_schemas — the DEFAULT for -p one-shots (GRAFF_LEAN=1). `.mcp.json` still connects.
     \\  --no-lean        opt a one-shot out of the implied --lean: full tool surface + eager MCP schemas, the pre-default -p behavior
     \\  --no-local-tools embedder mode: hard-disable the built-in bash/bash_output/bash_kill/read_file/edit_file/write_file/codedb tools for the whole process (subagents included), so graff can run outside the sandbox and get its coding tools from an MCP server instead; webfetch, orchestration and MCP tools still work (GRAFF_NO_LOCAL_TOOLS=1)
-    \\  -p, --print      one-shot print mode (answer on stdout, progress on stderr)
+    \\  -p, --print      one-shot print mode (answer on stdout, progress on stderr); implies --yolo
+    \\  --safe           with -p: keep approval prompts instead of the implied --yolo
     \\  --output-format text|stream-json  one-shot output; stream-json emits run_started and result
     \\  --timing         show per-tool wall-clock on result lines
     \\  --cost           show running session spend in the prompt
@@ -124,7 +135,7 @@ pub const usage_text =
     \\  --no-telemetry   disable anonymous usage telemetry for this run
     \\  --learning-privacy <mode>       learning egress ceiling: local|aggregate|templates|examples (default aggregate)
     \\  -h, --help       this help
-    \\  -V, --version    print version
+    \\  -V, --version    print one line, `graff <version>` (history: graff changelog)
     \\
     \\keys: <PROVIDER>_API_KEY env vars, `graff key set`, or `graff login`;
     \\a Codex CLI login is picked up automatically.

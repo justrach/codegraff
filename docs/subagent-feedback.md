@@ -1,10 +1,64 @@
-# Feedback to a running child
+# Working with subagents
+
+## Parallel work and a known follow-on
+
+In a terminal or an ACP client, you can ask in ordinary language, for example:
+
+> Review the terminal and ACP session handlers independently. As soon as
+> either handler is identified, have another worker verify that handler. Keep
+> checking the rest yourself and combine everyone's findings.
+
+The lead can launch the independent workers and predeclare the known consumer
+in **one** `subagent` call. The following is the model's tool-call input, not
+an ACP request a client needs to make:
+
+```json
+{
+  "tasks": [
+    {
+      "description": "Find terminal handler",
+      "prompt": "Find the terminal session handler and explain where it is registered."
+    },
+    {
+      "description": "Find ACP handler",
+      "prompt": "Find the ACP session handler and explain where it is registered."
+    }
+  ],
+  "then_first": {
+    "field": "symbol",
+    "description": "Verify first handler",
+    "prompt": "Verify the handler named by the upstream symbol data and report the result."
+  },
+  "run_in_background": true
+}
+```
+
+Each `tasks` entry has its own `description` and `prompt`; a batch has two to
+eight independent briefs and shares routing and isolation. `then_first` names
+the one identifier field and the complete follow-on brief. Graff adds the JSON
+format instructions to each source task. The first final must contain the named
+identifier in a bounded JSON object. Only that value reaches the consumer as
+untrusted data, not the rest of the report. The consumer must use the same
+model and credential route as the supplying producer. If no suitable final is
+available or the handoff is refused or interrupted, no consumer starts; inspect
+the started workers' reports and decide what to do next.
+
+Use `then_first` only when the downstream task is already known and needs that
+one field. Otherwise use the ordinary batch join, or opt a worker into early
+findings when an actionable result can help sooner. The combined call waits
+until it can launch the consumer (or the wait ends); it does not wait for all
+three reports. After the receipt, keep working and collect the worker IDs with one
+`agent_output` join and synthesize the finals; do not poll. The ordinary
+`session/prompt` path works for ACP: clients do not call private RPCs.
+
+## Feedback to a running child
 
 The parent can send a correction to a background subagent with `agent_message`.
-Interactive direct subagents run in the background by default: the parent
-releases the prompt after launching them, so you can ask for other work or
-send feedback while they continue. Completion wakes the parent to collect
-the report. Drafts and queued user input take priority over automatic wakes.
+Interactive direct subagents run in the background by default, but an implicit
+launch yields the lead to the prompt. Set `run_in_background: true` to leave
+the lead active after the launch receipt. You can ask for other work or send
+feedback while the child continues. Completion can wake the parent to collect
+the report; drafts and queued user input take priority over automatic wakes.
 
 Use the numeric `id` returned by `subagent` with `run_in_background: true`:
 

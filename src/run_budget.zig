@@ -134,10 +134,11 @@ pub const RunBudget = struct {
         return null;
     }
 
-    fn acquireConcurrency(self: *RunBudget, io: Io) !void {
+    fn acquireConcurrency(self: *RunBudget, io: Io, child: ?@import("agent_interrupt.zig").ChildHandle) !void {
         _ = self.waiting.fetchAdd(1, .acq_rel);
         defer _ = self.waiting.fetchSub(1, .release);
         while (true) {
+            if (child != null and @import("agent_interrupt.zig").interrupted(io, child)) return error.Interrupted;
             if (self.tool_exhausted.load(.acquire)) return error.ToolBudgetExhausted;
             var current = self.active.load(.acquire);
             if (current < self.max_concurrency) {
@@ -174,6 +175,10 @@ pub const RunBudget = struct {
     /// constructs a new Agent and therefore takes a new call from the same
     /// shared ceiling.
     pub fn acquire(self: *RunBudget, io: Io, depth: u8, kind: CallKind) !Permit {
+        return self.acquireForChild(io, depth, kind, null);
+    }
+
+    pub fn acquireForChild(self: *RunBudget, io: Io, depth: u8, kind: CallKind, child: ?@import("agent_interrupt.zig").ChildHandle) !Permit {
         if (self.tool_exhausted.load(.acquire)) return error.ToolBudgetExhausted;
         if (depth > self.max_depth) return error.AgentDepthExceeded;
         // #390 — the landing reserve's hard half: a CHILD may not take the
@@ -184,7 +189,7 @@ pub const RunBudget = struct {
         // queued siblings cannot take the root's final reservation.
         if (depth > 0 and self.max_model_calls != 0 and self.remaining() <= 1)
             return error.RunBudgetExhausted;
-        try self.acquireConcurrency(io);
+        try self.acquireConcurrency(io, child);
         errdefer {
             const before = self.active.fetchSub(1, .release);
             std.debug.assert(before > 0);

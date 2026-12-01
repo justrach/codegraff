@@ -25,10 +25,10 @@ pub const landing_note =
     "results beat dying mid-tool-call.";
 
 /// One logical call's permit from the shared pool, or null without a budget.
-pub fn acquire(self: *Agent) !?run_budget.Permit {
+pub fn acquire(self: *Agent, child: ?@import("agent_interrupt.zig").ChildHandle) !?run_budget.Permit {
     const budget = self.run_budget orelse return null;
     const kind: run_budget.CallKind = if (self.compaction_request) .compaction else self.call_kind;
-    return budget.acquire(self.io, self.depth, kind) catch |err| {
+    return budget.acquireForChild(self.io, self.depth, kind, child) catch |err| {
         self.last_api_error = switch (err) {
             error.RunBudgetExhausted => "model-call budget exhausted for this graff run — restart or raise --max-model-calls",
             error.AgentDepthExceeded => "agent depth limit reached (max depth 1)",

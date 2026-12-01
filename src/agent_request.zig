@@ -71,7 +71,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
     self.last_api_reauth = null;
     self.last_api_error_detail = null;
     // Pool-thread Jev results become session state only on this owner thread.
-    if (Agent.esc_cancel.load(.acquire) or @import("acp_engine.zig").cancel_flag.load(.acquire))
+    if (@import("agent_interrupt.zig").turnInterrupted(self))
         self.jev_effort_pending.invalidate(self.io)
     else
         @import("jev_effort_state.zig").apply(self);
@@ -81,8 +81,8 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
         if (@import("agent_async_tools.zig").started(self)) self.closeCodexWs();
         @import("agent_async_tools.zig").reset(self);
     }
-    // Root and title requests rendezvous after launch-time CA loading.
-    http.waitForClientReady(self.io);
+    const child = @import("agent_interrupt.zig").childHandle(self);
+    try @import("http_client.zig").waitForReadyOwned(self.io, child);
     if (http.takeCaWarmFailure()) if (self.tracer) |tr| tr.note("ca_prewarm_failed", "CA bundle rescan failed; request will use lazy TLS initialization");
     var tools_now = tools_in;
     const stale = self.toolsJson();
@@ -98,7 +98,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
             tools_now = self.toolsJson();
         };
     }
-    var budget_permit = try budget_gate.acquire(self); // one logical call (--max-model-calls)
+    var budget_permit = try budget_gate.acquire(self, child); // one logical call (--max-model-calls)
     defer if (budget_permit) |*permit| permit.release();
     var tools = try @import("jev_tool.zig").refreshCatalogForRequest(self, tools_now);
     if (self.tracer) |tr| {
@@ -110,15 +110,11 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
     self.last_request_write_failed = false;
     self.last_request_ladder_spent = false;
     self.last_usage_includes_output = false;
-    var force = !self.review_mode and !self.compaction_request and !self.synthesis.keepsCatalogOrLanded(self) and (self.strict or self.eval_cmd != null or self.named_work_nudges > 0) and tools != null;
+    var force = !self.review_mode and !self.compaction_request and !self.synthesis.keepsCatalogOrLanded(self) and (self.strict or self.eval_cmd != null or @import("named_work.zig").requiresTool(self.named_work_nudges, if (self.sub) self.tools_used.count() else self.tool_calls_this_turn)) and tools != null;
     var stream_usage = true; // openai stream_options; dropped if rejected
     const allow_resend = !RetryPlan.no_model_resends;
     var auth_refreshed = false; // #148: at most one forced token refresh + retry
-    // #124: reclaim last request's transient parse garbage FIRST, so everything
-    // below (per-event parse trees, tool-arg parses) can use the scratch arena
-    // for this request. Safe: all scratch data is
-    // consumed before the next request(); messages/todos/prompts live on the
-    // session arena.
+    // Reset transient parse garbage; session data has its own arena.
     if (self.scratch_arena) |sa| scratch.reset(sa);
     // #148/#402: a login-sourced OAuth token expires mid-session and is minted
     // only at startup; pick up whatever is currently on disk before the call, so
@@ -130,7 +126,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
     // #95: scrub any malformed function_call_output before it hits the wire.
     const message_arena = self.messageMutationAlloc();
     @import("history_wire.zig").prepare(message_arena, self.provider.kind, &self.messages);
-    if (self.sub or !@import("orchestrator_mode.zig").handoff_active) @import("orchestrator_turn.zig").retireDirectives(self);
+    @import("orchestrator_turn.zig").retireBeforeRequest(self);
     if (@import("codex_tool_search.zig").sanitizeForProvider(self)) self.closeCodexWs();
     // ADR 0221: on the ChatGPT plan route loaded tools ride additional_tools items, so `tools` never changes.
     if (!self.compaction_request or self.server_compaction_request) @import("additional_tools.zig").sync(self);
@@ -172,7 +168,9 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
     var extensions: @import("extension_runtime.zig").RequestState = .{};
     errdefer call.fail(self, false);
     rebuild: while (true) {
+        if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
         if (@import("agent_async_tools.zig").started(self)) return error.AsyncToolStreamFailed;
+        @import("worker_transport_timing.zig").beforeBuild(self, main_mod.g_codex_ws);
         const live = self.usesLiveTransport();
         self.streamed_text = false;
         self.streamed_args = .none;
@@ -206,6 +204,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
             var ordinary_attempts: usize = 0;
             var retry_limit: ?usize = null;
             while (true) {
+                if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
                 ordinary_attempts += 1;
                 var conv_buf: [96]u8 = undefined;
                 const conv = http_headers.requestCacheKey(self.io, self.label, self, self.provider, &conv_buf);
@@ -222,6 +221,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                 else
                     postWatched(self.gpa, self.io, self.client, self.provider, body, conv);
                 if (attempt_body) |ok| break :blk ok else |err| {
+                    if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
                     if (err == error.RunBudgetExhausted) return err; // a send inside this attempt was refused (agent_ws fallback)
                     attempts.failed(err);
                     if (@import("agent_async_tools.zig").started(self)) return err;

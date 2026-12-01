@@ -29,8 +29,12 @@ with tempfile.TemporaryDirectory(prefix="graff-workspace-lifecycle-") as tempora
 
     def graff(*args, code=0):
         # Exit status contract: 0 done, 1 refused or failed, 2 nothing done (kept).
+        # A status-1 refusal is an error: stderr only (ADR 0374).
         result = subprocess.run([binary, "worktree", *args], cwd=root, env=env, text=True, capture_output=True, timeout=30)
         assert result.returncode == code, (result.returncode, result.stdout, result.stderr)
+        if code == 1:
+            assert result.stdout == "", result.stdout
+            return result.stderr
         return result.stdout
 
     git("init", "-q", "-b", "main")

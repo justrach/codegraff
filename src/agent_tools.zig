@@ -228,8 +228,9 @@ pub fn rejectToolCall(self: *Agent, call: ToolCall) !?ExecResult {
         return denied;
     };
     if (std.mem.eql(u8, call.name, "attempt_completion")) return null;
+    const tool_cost = @import("subagent_batch.zig").cost(call);
     if (main_mod.max_tool_calls) |max| {
-        if (self.tool_calls_this_turn >= max) {
+        if (tool_cost > max -| self.tool_calls_this_turn) {
             const message = try std.fmt.allocPrint(msg_alloc, "tool call budget exhausted ({d}/{d}) — answer with what you have or ask for a higher --max-tool-calls", .{ self.tool_calls_this_turn, max });
             self.emitToolRejected(call, "budget", message);
             return .{ .text = message, .is_error = true };
@@ -246,7 +247,7 @@ pub fn rejectToolCall(self: *Agent, call: ToolCall) !?ExecResult {
         }
         try self.seen_tool_keys.append(self.arena, key);
     }
-    self.tool_calls_this_turn += 1;
+    self.tool_calls_this_turn += tool_cost;
     return null;
 }
 

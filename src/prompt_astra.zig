@@ -1,7 +1,7 @@
-//! GPT-6 Astra/Sol and GPT-6.1 Sol behavioral guidance, selected at request
-//! time so model switches cannot leave it on another model's prompt. API
-//! features belong in the wire layer, not in instructions claiming tools we
-//! do not expose.
+//! Behavioral guidance for the GPT-6 generation's Astra and Sol tiers (every
+//! `gpt-6` / `gpt-6.N` release), selected at request time so model switches
+//! cannot leave it on another model's prompt. API features belong in the wire
+//! layer, not in instructions claiming tools we do not expose.
 const std = @import("std");
 const Agent = @import("agent.zig").Agent;
 const prompts = @import("prompts.zig");
@@ -39,18 +39,67 @@ const delegation =
     \\results. Do not create recursive delegation chains.
 ;
 
-fn heading(model: []const u8) ?[]const u8 {
+/// Guided tiers (ADR 0172). Luna, mini and any other tier stay on the base
+/// prompt on purpose, so the match is by tier name, never by "gpt-6" alone.
+const tiers = [_]struct { name: []const u8, label: []const u8 }{
+    .{ .name = "astra", .label = "Astra" },
+    .{ .name = "sol", .label = "Sol" },
+};
+
+const Match = struct { version: []const u8, label: []const u8 };
+
+/// `[vendor/]gpt-6[.N]-<tier>[-snapshot]`: a dotted successor of a guided tier
+/// matches without a code change, so a new release cannot silently miss it.
+fn match(model: []const u8) ?Match {
     const bare = model[if (std.mem.lastIndexOfScalar(u8, model, '/')) |i| i + 1 else 0..];
-    for ([_][]const u8{ "gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol" }, [_][]const u8{ "# Astra working guidance", "# GPT-6 Sol working guidance", "# GPT-6.1 Sol working guidance" }) |name, title| {
-        if (std.mem.eql(u8, bare, name) or (std.mem.startsWith(u8, bare, name) and bare.len > name.len and bare[name.len] == '-')) return title;
+    if (!std.mem.startsWith(u8, bare, "gpt-6")) return null;
+    var end: usize = "gpt-6".len;
+    if (end < bare.len and bare[end] == '.') {
+        const minor = end + 1;
+        end = minor;
+        while (end < bare.len and std.ascii.isDigit(bare[end])) end += 1;
+        if (end == minor) return null;
+    }
+    if (end >= bare.len or bare[end] != '-') return null;
+    const rest = bare[end + 1 ..];
+    for (tiers) |tier| {
+        if (std.mem.startsWith(u8, rest, tier.name) and (rest.len == tier.name.len or rest[tier.name.len] == '-'))
+            return .{ .version = bare["gpt-".len..end], .label = tier.label };
     }
     return null;
 }
 
+fn heading(alloc: std.mem.Allocator, model: []const u8) !?[]const u8 {
+    const m = match(model) orelse return null;
+    // GPT-6 Astra keeps its original heading, so its prompt (and cache prefix) is unchanged.
+    if (std.mem.eql(u8, m.version, "6") and std.mem.eql(u8, m.label, "Astra")) return "# Astra working guidance";
+    return try std.fmt.allocPrint(alloc, "# GPT-{s} {s} working guidance", .{ m.version, m.label });
+}
+
 pub fn append(self: *Agent, base: []const u8) ![]const u8 {
-    const title = heading(self.provider.model) orelse return base;
+    const title = try heading(self.scratchAlloc(), self.provider.model) orelse return base;
     const fanout = !self.sub and prompts.detectCaps().subagents;
     return std.mem.concat(self.scratchAlloc(), u8, &.{ base, "\n", title, "\n", guidance, if (fanout) delegation else "" });
+}
+
+test "guidance headings follow the Astra and Sol tiers across GPT-6 versions" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    for ([_][2][]const u8{
+        .{ "gpt-6-astra", "# Astra working guidance" },
+        .{ "gpt-6-astra-2026-09-03", "# Astra working guidance" },
+        .{ "gpt-6-sol", "# GPT-6 Sol working guidance" },
+        .{ "gpt-6.1-sol", "# GPT-6.1 Sol working guidance" },
+        .{ "gpt-6.2-sol", "# GPT-6.2 Sol working guidance" },
+        .{ "openai/gpt-6.2-astra", "# GPT-6.2 Astra working guidance" },
+        // A release that is not in the catalog yet still gets its tier's guidance.
+        .{ "gpt-6.3-sol", "# GPT-6.3 Sol working guidance" },
+        .{ "gpt-6.10-astra-2027-01-15", "# GPT-6.10 Astra working guidance" },
+    }) |case| try std.testing.expectEqualStrings(case[1], (try heading(a, case[0])).?);
+    // Luna and mini are deliberately unguided; near-miss names and other generations are not this family.
+    for ([_][]const u8{ "gpt-6-luna", "gpt-6.2-luna", "gpt-6.1-mini", "gpt-6.1", "gpt-6", "gpt-6.2-solish", "gpt-6.-sol", "gpt-6x-sol", "gpt-60-sol", "gpt-7-sol", "gpt-5.6-sol", "my-gpt-6-sol" }) |model|
+        try std.testing.expect(try heading(a, model) == null);
 }
 
 test "Astra guidance follows model switches, child limits and output schemas" {
@@ -99,26 +148,24 @@ test "GPT6 emitted requests keep one stable guidance block and refresh on model 
     for ([_][]const u8{ "openai", "codex", "codegraff" }) |provider| {
         var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, provider, .responses, "gpt-6-astra");
         agent.reasoning = .medium;
-        for ([_][]const u8{ "gpt-6-astra", "gpt-6-sol", "openai/gpt-6-sol", "gpt-6-sol-2026-09-22", "gpt-6.1-sol", "openai/gpt-6.1-sol", "mimo-v2.6-flash", "gpt-5.6-terra", "grok-4.6", "grok-4.7", "gpt-6-solish", "gpt-6-luna", "gpt-6-astra" }) |model| {
+        for ([_][]const u8{ "gpt-6-astra", "gpt-6-sol", "openai/gpt-6-sol", "gpt-6-sol-2026-09-22", "gpt-6.1-sol", "openai/gpt-6.1-sol", "gpt-6.2-sol", "openai/gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.2-astra-2026-11-20", "gpt-6.3-sol", "gpt-6.2-luna", "mimo-v2.6-flash", "gpt-5.6-terra", "grok-4.6", "grok-4.7", "gpt-6-solish", "gpt-6-luna", "gpt-6-astra" }) |model| {
             agent.provider.model = model;
             const before = try agent.buildBody("[]", false, true, true);
             defer testing.allocator.free(before);
             const parsed = try std.json.parseFromSlice(std.json.Value, a, before, .{});
             const instructions = parsed.value.object.get("instructions").?.string;
-            if (heading(model)) |title| {
+            if (try heading(a, model)) |title| {
                 try testing.expectEqual(@as(usize, 1), std.mem.count(u8, instructions, title));
                 try testing.expectEqual(@as(usize, 1), std.mem.count(u8, instructions, "Explicit user instructions outrank skill guidelines"));
                 try testing.expectEqual(prompts.detectCaps().subagents, std.mem.indexOf(u8, instructions, "Delegate only bounded") != null);
             } else {
-                try testing.expect(std.mem.indexOf(u8, instructions, "# Astra working guidance") == null);
-                try testing.expect(std.mem.indexOf(u8, instructions, "# GPT-6 Sol working guidance") == null);
-                try testing.expect(std.mem.indexOf(u8, instructions, "# GPT-6.1 Sol working guidance") == null);
+                try testing.expect(std.mem.indexOf(u8, instructions, "Explicit user instructions outrank skill guidelines") == null);
             }
-            // ADR 0226: on codex the default medium is the catalog's level (low for gpt-6.1-sol).
+            // ADR 0226: on codex the default medium is the catalog's level (low for gpt-6.1-sol and gpt-6.2-*).
             // ADR 0235: MiMo on the gateway thinks only at high, so the default is none.
             const effort: []const u8 = if (std.mem.eql(u8, model, "mimo-v2.6-flash"))
                 (if (std.mem.eql(u8, provider, "codegraff")) "none" else "low")
-            else if (std.mem.eql(u8, provider, "codex") and std.mem.eql(u8, model, "gpt-6.1-sol"))
+            else if (std.mem.eql(u8, provider, "codex") and (std.mem.eql(u8, model, "gpt-6.1-sol") or std.mem.eql(u8, model, "gpt-6.2-sol") or std.mem.eql(u8, model, "gpt-6.2-astra")))
                 "low"
             else
                 "medium";

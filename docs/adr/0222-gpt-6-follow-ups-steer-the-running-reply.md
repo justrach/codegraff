@@ -58,3 +58,12 @@ protocol no further:
 - The Codex mock (`scripts/codex_ws_mock.py`) plays the server side of
   steering, and `scripts/test-tui-steer-gpt6.py` covers the continuation,
   pending and failure paths end to end.
+
+## Addendum (2026-11-30): the directive's meter is the request being sent
+
+"Within a quarter of the compaction threshold" is measured on the request
+about to go out: the larger of the last response's count and the pre-send
+gate's estimate (that count plus what was appended since). Measured on the
+last response alone, one large tool batch could carry a request past the
+threshold without the directive, and server compaction ran one request late.
+Requests below the quarter line still leave it off and steer.

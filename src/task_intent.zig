@@ -54,7 +54,11 @@ fn oneOf(word: []const u8, choices: []const []const u8) bool {
 pub fn classify(text: []const u8) Intent {
     var informational = false;
     var saw_interrogative = false;
-    if (requestsAction(text)) return .general;
+    const found = scanActions(text);
+    if (found.action) return .general;
+    // "do not edit anything, just review" names no action to take: the only
+    // action words in it are ones the request rules out (ADR 0372).
+    if (found.ruled_out) return .informational;
     var words = std.mem.tokenizeAny(u8, text, word_delimiters);
     while (words.next()) |raw| {
         const word = std.mem.trim(u8, raw, ".");
@@ -103,23 +107,71 @@ fn actionWord(word: []const u8, previous: []const u8) bool {
 /// first answer is unfinished only for such a request (#1518); a question
 /// with no action verb is answered by its text.
 pub fn requestsAction(text: []const u8) bool {
+    return scanActions(text).action;
+}
+
+const Actions = struct { action: bool = false, ruled_out: bool = false };
+
+/// Words that rule out the action words right after them: "do not edit",
+/// "never write", "without changing", "no edits".
+const negators = [_][]const u8{ "not", "don't", "dont", "don’t", "never", "no", "without", "avoid", "nor", "won't", "shouldn't", "mustn't", "cannot", "can't" };
+/// Words that start a new instruction, so a negation stops there.
+const negation_breaks = [_][]const u8{ "and", "but", "then", "just", "only", "instead", "rather", "also" };
+/// How many following words a negator governs. Three covers "do not make any
+/// changes" while "without changing the API, fix X" still leaves "fix" live.
+const negation_reach = 3;
+
+/// A clause ends at a sentence or list mark right after the word.
+fn clauseEnds(text: []const u8, raw: []const u8) bool {
+    if (raw.len > 0 and std.mem.indexOfScalar(u8, ".!?;:", raw[raw.len - 1]) != null) return true;
+    const end = @intFromPtr(raw.ptr) - @intFromPtr(text.ptr) + raw.len;
+    return end < text.len and std.mem.indexOfScalar(u8, ",;:!?\n", text[end]) != null;
+}
+
+/// One pass over the request: is there an action word it asks for, and is
+/// there one it rules out? A ruled-out action is not a request (ADR 0372).
+fn scanActions(text: []const u8) Actions {
+    var out: Actions = .{};
     var previous: []const u8 = "";
+    var previous_ruled_out = false;
     // "File an issue", "open a GitHub issue", and "report it" are actions
     // for both routing and completion checks (#1581).
     var publish_window: u8 = 0;
+    var publish_ruled_out = false;
+    var negation: u8 = 0;
     var words = std.mem.tokenizeAny(u8, text, word_delimiters);
     while (words.next()) |raw| {
         const word = std.mem.trim(u8, raw, ".");
-        if (std.ascii.eqlIgnoreCase(previous, "report") and oneOf(word, &.{ "it", "this", "that", "them" })) return true;
+        if (oneOf(word, &negation_breaks)) negation = 0;
+        const ruled_out = negation > 0;
+        if (negation > 0) negation -= 1;
+        // "do not edit or delete": a coordinated list stays ruled out.
+        if (ruled_out and oneOf(word, &.{ "or", "nor" })) negation = @max(negation, 2);
+        if (std.ascii.eqlIgnoreCase(previous, "report") and oneOf(word, &.{ "it", "this", "that", "them" })) {
+            if (!previous_ruled_out) return .{ .action = true };
+            out.ruled_out = true;
+        }
         if (publish_window > 0) {
-            if (oneOf(word, &.{ "issue", "issues", "ticket", "bug", "pr" })) return true;
+            if (oneOf(word, &.{ "issue", "issues", "ticket", "bug", "pr" })) {
+                if (!publish_ruled_out) return .{ .action = true };
+                out.ruled_out = true;
+            }
             publish_window -= 1;
         }
-        if (oneOf(word, &.{ "file", "open", "raise", "post", "submit", "publish", "report" })) publish_window = 3;
-        if (actionWord(word, previous)) return true;
+        if (oneOf(word, &.{ "file", "open", "raise", "post", "submit", "publish", "report" })) {
+            publish_window = 3;
+            publish_ruled_out = ruled_out;
+        }
+        if (actionWord(word, previous)) {
+            if (!ruled_out) return .{ .action = true };
+            out.ruled_out = true;
+        }
+        if (oneOf(word, &negators)) negation = negation_reach;
+        if (clauseEnds(text, raw)) negation = 0;
         previous = word;
+        previous_ruled_out = ruled_out;
     }
-    return false;
+    return out;
 }
 
 pub fn current(self: *const Agent) Intent {
@@ -258,6 +310,32 @@ test "only a request naming an action counts as one (#1518)" {
         try std.testing.expect(requestsAction(text));
     for ([_][]const u8{ "What does parse() return for an empty string?", "Which module owns retries?", "what is 2+2", "Explain the bug report format", "Describe the file format" }) |text|
         try std.testing.expect(!requestsAction(text));
+}
+
+test "ADR 0372: a ruled-out action is not a request" {
+    for ([_][]const u8{
+        "do not edit anything, just review",
+        "Don't modify or delete any files; summarize the parser",
+        "Review the diff without changing any code",
+        "Never write files. Look at the cache",
+        "No edits please, only read src/a.zig",
+        "do not make any changes to the repo",
+        "Do not open an issue, describe the crash",
+    }) |text| {
+        try std.testing.expectEqual(Intent.informational, classify(text));
+        try std.testing.expect(!requestsAction(text));
+    }
+    for ([_][]const u8{
+        "Do not edit the tests, fix the parser",
+        "Without changing the API, refactor the lexer",
+        "Don't just explain it, fix it",
+        "Do not edit the tests and run them",
+        "Make `python3 test.py` print OK. Do not edit the tests.",
+        "never touch main; then push the branch",
+    }) |text| {
+        try std.testing.expectEqual(Intent.general, classify(text));
+        try std.testing.expect(requestsAction(text));
+    }
 }
 
 test "#1581 an explanation that also asks to publish stays actionable" {

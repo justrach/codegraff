@@ -396,6 +396,10 @@ pub fn nulRejection(gpa: Allocator, cmd: []const u8) !?ToolOutput {
 pub fn exec(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
     const cmd = strField(call.input, "command") orelse return missingArg(ctx.gpa, "command");
     if (try nulRejection(ctx.gpa, cmd)) |refused| return refused;
+    if (ctx.subagent_feedback) |fb| if (fb.acp_child) |handle| {
+        if (@import("acp_v2_activity.zig").interrupted(ctx.io, handle, @import("agent.zig").Agent.esc_cancel.load(.acquire)))
+            return .{ .text = try ctx.gpa.dupe(u8, "Child cancelled before command dispatch."), .is_error = true, .cancelled = true };
+    };
     if (try @import("publish_gate.zig").beforeExec(ctx, cmd)) |denied| return denied;
     // Respect the subagent gate before running even a read-only probe.
     const approved = if (ctx.from_sub) (if (ctx.approvals) |ap| ap.allowed(ctx.io, cmd) else true) else true;
@@ -503,6 +507,7 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
     const argv: []const []const u8 = if (!ctx.read_only_shell) sh else ro.build(io, ctx.agent_cwd, cmd, &sandboxed) orelse
         if (ro.allowlisted(cmd)) sh else return .{ .text = try gpa.dupe(u8, ro.refusal), .is_error = true };
     var opts = jobs.toolRunOptions(ctx.agent_cwd);
+    if (ctx.subagent_feedback) |fb| opts.acp_child = fb.acp_child;
     var live = exec_bash_stream.Ctx{ .io = io };
     exec_bash_stream.attach(&opts, false, &live); // subagents stay quiet (#93)
     opts.keep_tail = true; // #1271: the ending is where failures land
