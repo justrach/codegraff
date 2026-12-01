@@ -328,7 +328,7 @@ pub fn build(b: *std.Build) void {
     const transport_test = b.addSystemCommand(&.{ "python3", "scripts/test-worker-transport.py" });
     transport_test.addArtifactArg(exe);
     test_step.dependOn(&transport_test.step);
-    for ([_][]const u8{ "scripts/test-subagent-batch.py", "scripts/test-worker-events.py", "scripts/test-worker-handoff.py", "scripts/test-worker-multitask.py" }) |script| {
+    for ([_][]const u8{ "scripts/test-subagent-batch.py", "scripts/test-swarm.py", "scripts/test-worker-events.py", "scripts/test-worker-handoff.py", "scripts/test-worker-multitask.py" }) |script| {
         const fleet_test = b.addSystemCommand(&.{ "python3", script, "--graff" });
         fleet_test.addArtifactArg(exe);
         test_step.dependOn(&fleet_test.step);

@@ -70,7 +70,7 @@ pub fn refuse(from_sub: bool, description: []const u8, prompt: []const u8, live:
         return "finish is not archive — do not spawn a child to clean up a worktree; keep dirty or unique-commit trees, and only remove an empty clean tree";
     if (live >= max_live)
         return "too many agents already running — finish or collect existing children before spawning more";
-    return null;
+    return @import("swarm_cmd.zig").liveRefusal(live); // ADR 0380: a swarm turn's own cap
 }
 
 fn hasAny(text: []const u8, needles: []const []const u8) bool {

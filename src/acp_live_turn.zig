@@ -144,6 +144,19 @@ pub const LiveTurn = struct {
         return .{ .source = @tagName(source), .message = cancel_source.marker(source) };
     }
 
+    /// One visible info line for the client: a v2 notice, else plain session
+    /// text followed by `v1_tail` so the reply that follows starts apart.
+    fn writeNotice(self: *LiveTurn, arena: Allocator, output_lock: *Io.Mutex, text: []const u8, v1_tail: []const u8) !void {
+        const visible = std.mem.trim(u8, try @import("acp_engine.zig").stripSgr(arena, text), " \t\r\n");
+        if (visible.len == 0) return;
+        output_lock.lockUncancelable(self.root.io);
+        defer output_lock.unlock(self.root.io);
+        if (@import("acp_v2.zig").on()) {
+            try proto.writeNotification(self.out, "session/update", .{ .sessionId = self.session_id, .update = .{ .sessionUpdate = "notice", .severity = "info", .title = visible } });
+        } else try proto.writeSessionUpdate(self.out, self.session_id, try std.mem.concat(arena, u8, &.{ visible, v1_tail }));
+        try self.out.flush();
+    }
+
     pub fn run(ctx: *anyopaque, arena: Allocator, text: []const u8) anyerror![]const u8 {
         const self: *LiveTurn = @ptrCast(@alignCast(ctx));
         self.cancelled_source = null;
@@ -188,7 +201,9 @@ pub const LiveTurn = struct {
             try self.out.flush();
         }
         const review_prompt = if (commands) review.promptFromLine(text) else null;
-        const issue_report = if (commands) @import("issue_cmd.zig").promptFromLine(text) else null;
+        // /issue and /swarm expand to their briefs (ADR 0380); a non-command prompt disarms any swarm cap.
+        const slash_turn = try @import("slash_turns.zig").expand(arena, if (commands) text else "", null);
+        if (slash_turn) |st| if (st.swarm) |req| try self.writeNotice(arena, &output_lock, try @import("swarm_cmd.zig").notice(arena, req, false), "\n\n");
         const parent_override = self.root.sys_override;
         const parent_review_mode = self.root.review_mode;
         self.root.review_mode = review_prompt != null;
@@ -205,24 +220,15 @@ pub const LiveTurn = struct {
         if (commands and @import("subagent_steer.zig").isSubagentSteer(text))
             return @import("subagent_steer.zig").handleSteerLine(self.root, arena, null, text);
         // Match REPL expansion order: review, issue brief, then goal pacing.
-        const base_prompt = review_prompt orelse if (issue_report) |report| try @import("issue_cmd.zig").userText(arena, report) else if (auto) |invocation| invocation.prompt else text;
+        const base_prompt = review_prompt orelse if (slash_turn) |st| st.text else if (auto) |invocation| invocation.prompt else text;
         const prompt = try @import("goal_state.zig").applyGoalSteering(arena, self.root, base_prompt);
         // The shared enqueue path can print line-REPL notices. A worker waking
         // the root must never put that bare text on the JSON-RPC transport.
         var notices: Io.Writer.Allocating = .init(arena);
         defer notices.deinit();
         const enqueued = try @import("turn_dedup.zig").enqueue(self.root, arena, &notices.writer, prompt);
-        if (enqueued != .stuck and notices.written().len != 0) {
-            const visible = std.mem.trim(u8, try @import("acp_engine.zig").stripSgr(arena, notices.written()), " \t\r\n");
-            if (visible.len != 0) {
-                output_lock.lockUncancelable(self.root.io);
-                defer output_lock.unlock(self.root.io);
-                if (@import("acp_v2.zig").on()) {
-                    try proto.writeNotification(self.out, "session/update", .{ .sessionId = self.session_id, .update = .{ .sessionUpdate = "notice", .severity = "info", .title = visible } });
-                } else try proto.writeSessionUpdate(self.out, self.session_id, visible);
-                try self.out.flush();
-            }
-        }
+        if (enqueued != .stuck and notices.written().len != 0)
+            try self.writeNotice(arena, &output_lock, notices.written(), "");
         switch (enqueued) {
             .started => {},
             .skipped => return "",
