@@ -40,7 +40,7 @@ pub var max_tool_calls: ?u64 = null; // --max-tool-calls: hard per-turn root too
 pub var max_model_calls: u64 = run_budget_mod.default_max_model_calls; // invocation-wide, shared by root/children/title/judges; 0 = unlimited (default)
 pub var dedupe_tool_calls = false; // --dedupe-tool-calls: reject duplicate root calls in a turn
 pub var plan_mode = false; // /plan: read-only — mutating tools are denied, the model proposes
-pub var unattended = false; // -p one-shot: no human to prompt; unapproved tool calls are denied
+pub var unattended = false; // -p one-shot and `graff acp`: no terminal (no line prompt, paint or yield); approvals go to root.permission when bound (ADR 0375)
 const pricing = @import("pricing.zig"); // model pricing/catalog + session cost tally
 const models_cache = @import("models_cache.zig"); // graff models [refresh]: models.dev metadata cache + runtime overlay
 const command_catalog = @import("command_catalog.zig");
@@ -51,7 +51,7 @@ const learn_cli = @import("learn_cli.zig");
 test {
     _ = .{ @import("http2_buffered.zig"), @import("clipboard_native.zig"), @import("clipboard_edge_tests.zig"), @import("clipboard_failure_tests.zig"), @import("process_runner_clipboard_tests.zig") };
     _ = .{ @import("server_orphan.zig"), @import("term_sender.zig"), @import("linux_landlock.zig") };
-    _ = @import("repo_transaction.zig");
+    _ = .{ @import("repo_transaction.zig"), @import("compact_send_gate.zig"), @import("agent_request_budget.zig") };
     _ = .{ @import("pr_command.zig"), @import("pr_evidence.zig"), @import("artifact_repository.zig"), @import("artifact_claim_ledger.zig"), @import("artifact_claim_store.zig"), @import("artifact_claim_stale.zig"), @import("artifact_claim_unresolved.zig"), @import("artifact_claim_inventory.zig") };
     _ = .{ @import("argstream_citation_tests.zig"), @import("acp_reauth_tests.zig"), @import("auth_recovery.zig") }; // unit_tests' root is main.zig only, so reference every split-out module or its tests silently never run
     _ = pricing;
@@ -276,7 +276,7 @@ pub fn main(init: std.process.Init) !void {
     // CLI flags: the Flags struct + parsing loop live in args.zig; downstream code reads flags.<name> in place of ~27 locals this block used to declare.
     var flags = try args.parse(init);
     learning_privacy.init(flags.learning_privacy_flag, init.environ_map.get("GRAFF_LEARNING_PRIVACY"));
-    var invocation_budget: run_budget_mod.RunBudget = .{ .max_model_calls = max_model_calls, .max_tool_calls = run_budget_mod.cli_max_tool_calls };
+    var invocation_budget: run_budget_mod.RunBudget = .{ .max_model_calls = max_model_calls, .max_model_attempts = run_budget_mod.cli_max_model_attempts, .max_tool_calls = run_budget_mod.cli_max_tool_calls };
     boot.mark(init.io, "args");
     // GRAFF_CODEX_URL: set before subcommands and resolveKeys; env slices are process-lifetime.
     if (init.environ_map.get("GRAFF_CODEX_URL")) |cu| {
@@ -399,7 +399,7 @@ pub fn main(init: std.process.Init) !void {
         approvals.plan_read_roots.deinit(gpa);
     }
     @import("ask_user.zig").g_no_human = @import("ask_user.zig").detectNoHuman(io, flags.oneshot_prompt != null, json_mode, @import("mcp_boot.zig").isAcp(flags.positionals.items)); // before the prompt composes (ADR 0232)
-    const sys_normal = try startup.buildSystemPrompt(io, arena, out, flags.system_prompt_flag, flags.append_system_flag, json_mode or flags.oneshot_prompt != null or init.environ_map.get("GRAFF_REPL_DEBUG") == null, (flags.oneshot_prompt != null or !(Io.File.stdin().isTty(io) catch true)) and !flags.effectiveYolo(), mcp_tools, g_codedbpro_licensed, init.environ_map.get("GRAFF_LEARNED_PROMPT"), init.environ_map);
+    const sys_normal = try startup.buildSystemPrompt(io, arena, out, flags.system_prompt_flag, flags.append_system_flag, json_mode or flags.oneshot_prompt != null or init.environ_map.get("GRAFF_REPL_DEBUG") == null, prompts.unattendedNoteWanted(.{ .oneshot = flags.oneshot_prompt != null, .stdin_tty = Io.File.stdin().isTty(io) catch true, .yolo = flags.effectiveYolo(), .acp = @import("mcp_boot.zig").isAcp(flags.positionals.items) }), mcp_tools, g_codedbpro_licensed, init.environ_map.get("GRAFF_LEARNED_PROMPT"), init.environ_map);
     boot.mark(io, "system prompt");
     session_run.learningNotice(io, arena, init.environ_map, out, json_mode or flags.oneshot_prompt != null);
     var snaps: Snapshots = .{ .gpa = gpa, .io = io };

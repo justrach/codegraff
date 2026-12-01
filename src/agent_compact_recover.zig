@@ -121,7 +121,7 @@ pub fn pinLatched(self: *Agent, trim_on_fail: bool) bool {
 
 /// Propagate terminal resolver failures from server compaction to the pending
 /// provider request. DNS failure is independent of history size.
-pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ApiError}!void {
+pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ ApiError, RunBudgetExhausted }!void {
     if (pinLatched(self, trim_on_fail)) return;
     const has_opaque = @import("compaction_window.zig").latestBlob(self.messages.items) != null;
     if (!has_opaque and !server_compact.serverOnly(self.provider)) {
@@ -142,6 +142,7 @@ pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ApiError}!vo
         self.compact_transport_failures = 0;
         return;
     } else |err| {
+        if (err == error.RunBudgetExhausted) return error.RunBudgetExhausted;
         if (@import("http.zig").dnsFailure(err)) return error.ApiError;
         switch (err) {
             error.Interrupted => {

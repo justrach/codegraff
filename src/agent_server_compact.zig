@@ -236,6 +236,7 @@ fn postCompaction(self: *Agent, provider: Provider, body: []const u8, conv: ?[]c
     else
         null;
     defer if (permit) |*p| p.release();
+    try @import("agent_request_budget.zig").admitSend(self, null);
     return http.postWatched(self.gpa, self.io, self.client, provider, body, conv);
 }
 
@@ -302,7 +303,7 @@ fn compactInStream(self: *Agent) !usize {
 }
 
 fn fallbackLocal(self: *Agent, err: anyerror) anyerror!usize {
-    if (err == error.Interrupted or err == error.OutOfMemory) return err;
+    if (err == error.Interrupted or err == error.OutOfMemory or err == error.RunBudgetExhausted or http.dnsFailure(err)) return err;
     if (@import("compaction_window.zig").latestBlob(self.messages.items) != null) {
         if (self.tracer) |tr| tr.note("server_compact_failed", @errorName(err));
         return err; // local summaries cannot replace opaque state; caller reports the failure
@@ -462,7 +463,7 @@ pub fn autocompactIf(self: *Agent, recovery_meter: u64, server_arm: bool) void {
     autocompactForRequest(self, recovery_meter, server_arm) catch {};
 }
 
-pub fn autocompactForRequest(self: *Agent, recovery_meter: u64, server_arm: bool) error{ApiError}!void {
+pub fn autocompactForRequest(self: *Agent, recovery_meter: u64, server_arm: bool) error{ ApiError, RunBudgetExhausted }!void {
     const compactBeforeRequest = @import("agent_compact_recover.zig").compactBeforeRequest;
     // An explicit-compact provider (not xAI — client summary won) gets
     // first-party compaction: one POST folds history into an opaque blob.

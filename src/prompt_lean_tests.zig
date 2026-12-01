@@ -59,6 +59,19 @@ test "unattended one-shots are told the REAL approval map up front; attended ses
     try std.testing.expect(std.mem.indexOf(u8, unattended, ".harness/settings.json") != null);
 }
 
+test "ADR 0375: an ACP root is never told its approval-gated tools are auto-denied" {
+    const want = prompts.unattendedNoteWanted;
+    // `graff acp` reads JSON-RPC from a pipe, but the bridge asks the client.
+    try std.testing.expect(!want(.{ .oneshot = false, .stdin_tty = false, .yolo = false, .acp = true }));
+    try std.testing.expect(!want(.{ .oneshot = false, .stdin_tty = true, .yolo = false, .acp = true }));
+    // Nobody to ask: `-p`, or a piped stdin outside ACP.
+    try std.testing.expect(want(.{ .oneshot = true, .stdin_tty = true, .yolo = false, .acp = false }));
+    try std.testing.expect(want(.{ .oneshot = false, .stdin_tty = false, .yolo = false, .acp = false }));
+    // A terminal REPL asks on the line; --yolo pre-approves everything.
+    try std.testing.expect(!want(.{ .oneshot = false, .stdin_tty = true, .yolo = false, .acp = false }));
+    try std.testing.expect(!want(.{ .oneshot = true, .stdin_tty = false, .yolo = true, .acp = false }));
+}
+
 test "lean prefix hash is stable and does not name a sandbox path" {
     // Second bust vector: even with a shared cache key, a prefix that
     // interpolates the cwd is a miss on every eval sandbox. Offline.

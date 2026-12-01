@@ -129,6 +129,7 @@ pub const usage_text =
     \\  --max-tool-calls N  reject root tool calls after N per turn (JSON-safe budget)
     \\  --compact-at PCT    start automatic compaction at PCT% of the context window (10-95, default 80)
     \\  --max-model-calls N logical model calls across this run (0 = unlimited; transport retries share a call)
+    \\  --max-model-attempts N  strict ceiling on provider requests sent, every retry and reconnect included (default 0 = unlimited)
     \\  --no-model-resends   disable automatic resends within each model request
     \\  --dedupe-tool-calls reject duplicate root tool name+input calls per turn
     \\  --no-telemetry   disable anonymous usage telemetry for this run

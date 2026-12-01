@@ -53,6 +53,7 @@ pub const table = [_]Flag{
     .{ .name = "--compact-at", .arg = .value },
     .{ .name = "--max-run-tool-calls", .arg = .value },
     .{ .name = "--max-model-calls", .arg = .value },
+    .{ .name = "--max-model-attempts", .arg = .value },
     .{ .name = "--no-model-resends" },
     .{ .name = "--dedupe-tool-calls" },
     .{ .name = "--no-local-tools" },
