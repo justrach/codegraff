@@ -57,16 +57,56 @@ def last_output(body):
     return text(next(m for m in reversed(body['messages']) if m.get('role') == 'tool'))
 
 
+def plain(content):
+    if isinstance(content, str):
+        return content
+    return ''.join(part.get('text', '') for part in content or [] if isinstance(part, dict))
+
+
+# A headless root (--json, -p) gets a finished background child's report as a
+# user-role wake at its next step boundary when nothing has read it yet
+# (run_idle.deliver): "[agent N: completed ...] ... Continue the task from this
+# result." Whether that lands before the root's own agent_output call depends on
+# which finishes first, so the fixture must accept it as the root continuing.
+REPORT_WAKE = re.compile(r'^\[agent \d+: .*Continue the task from this result\.$', re.S)
+
+
+def report_wake(message):
+    return message.get('role') == 'user' and bool(REPORT_WAKE.match(plain(message.get('content')).strip()))
+
+
+def batch_output(body):
+    """The tool results of the latest assistant turn (one call, or a forced-wake batch)."""
+    messages = body['messages']
+    last_assistant = max(i for i, m in enumerate(messages) if m.get('role') == 'assistant')
+    return text([m for m in messages[last_assistant + 1:] if m.get('role') == 'tool'])
+
+
 def worker_id(body):
-    match = re.search(r'task_id ([a-f0-9]{32})', last_output(body))
-    assert match, 'missing retained task_id: ' + last_output(body)
+    match = re.search(r'task_id ([a-f0-9]{32})', batch_output(body))
+    assert match, 'missing retained task_id: ' + batch_output(body)
     return match[1]
 
 
 def wait_reply(body):
-    match = re.search(r'agent (\d+) started', last_output(body))
-    assert match, 'missing background handle: ' + last_output(body)
+    match = re.search(r'agent (\d+) started', batch_output(body))
+    assert match, 'missing background handle: ' + batch_output(body)
     return tool('agent_output', id=int(match[1]), wait_ms=10000)
+
+
+# Holds the parent's spawn batch until the background child has answered, so the
+# child is finished before the parent's next step boundary (the deterministic race).
+WAIT_FOR_CHILD = """import pathlib, sys, time
+flag = pathlib.Path(__file__).with_name('background.done')
+deadline = time.monotonic() + 30
+while not flag.exists():
+    if time.monotonic() > deadline:
+        print('CHILD_NOT_SEEN')
+        sys.exit(1)
+    time.sleep(0.05)
+time.sleep(1.5)  # the worker records its finished report after the reply
+print('CHILD_SETTLED')
+"""
 
 
 def wait_file(path, needle):
@@ -121,9 +161,11 @@ def native_evidence(body):
 
 
 class ForkModel(ScriptedModel):
-    def __init__(self, root, saved, workflows):
+    def __init__(self, root, saved, workflows, force_wake=False):
         super().__init__([])
         self.root, self.saved, self.workflows = root, saved, workflows
+        self.force_wake = force_wake
+        self.wake_requests = 0
         self.route_lock = threading.Lock()
         self.seen = {}
         self.errors = []
@@ -140,11 +182,17 @@ class ForkModel(ScriptedModel):
         markers = re.findall(r'FORK_TASK:([A-Z0-9_]+)', text(latest.get('content', '')))
         with self.route_lock:
             try:
-                assert markers, 'request has no task marker'
-                # Lightweight workers prepend the parent's request as context.
-                name = markers[-1]
+                if markers:
+                    # Lightweight workers prepend the parent's request as context.
+                    name = markers[-1]
+                else:
+                    assert report_wake(latest), 'request has no task marker'
+                    self.wake_requests += 1
+                    name = 'ROOT'
                 if name != 'ROOT':
                     self.seen.setdefault(name, []).append(body)
+                    if self.force_wake and name == 'BACKGROUND':
+                        (self.root / 'fixture_wait' / 'background.done').write_text('answered\n', encoding='utf-8')
                     return {'text': 'ANSWER_' + name}
                 if not self.started:
                     self.started = True
@@ -167,7 +215,14 @@ class ForkModel(ScriptedModel):
         native_evidence(self.request_for('CURRENT'))
         assert 'ANSWER_CURRENT' in last_output(body)
         # Background execution must still return an owned handle and durable id.
-        body = yield spawn('BACKGROUND', 'current', retained=True, background=True)
+        background = spawn('BACKGROUND', 'current', retained=True, background=True)
+        if self.force_wake:
+            # The child finishes before the parent's next request, so that request
+            # carries the child's report wake as its latest user message.
+            background = {'tools': [background, tool('bash', command='python3 fixture_wait/wait.py')]}
+        body = yield background
+        if self.force_wake:
+            assert 'CHILD_SETTLED' in batch_output(body), batch_output(body)
         background_id = worker_id(body)
         body = yield wait_reply(body)
         assert 'ANSWER_BACKGROUND' in last_output(body)
@@ -308,11 +363,14 @@ class ForeignModel(ScriptedModel):
         assert any(code in result for code in ('FileNotFound', 'WorkerOwnershipMismatch')), result
 
 
-def check(binary, surface):
+def check(binary, surface, force_wake=False):
     with tempfile.TemporaryDirectory(prefix='graff-subagent-fork-') as temporary:
         root = Path(temporary).resolve()
         home = root / 'home'
         home.mkdir()
+        if force_wake:
+            (root / 'fixture_wait').mkdir()
+            (root / 'fixture_wait' / 'wait.py').write_text(WAIT_FOR_CHILD, encoding='utf-8')
         # Real independent fixture inputs admit a fleet through the normal R2 gate.
         for name in ('alpha.txt', 'beta.txt', 'gamma.txt'):
             (root / name).write_text('Synthetic fork fixture evidence.\n')
@@ -325,12 +383,14 @@ def check(binary, surface):
         finally:
             source_model.stop()
         runner = acp_turn if surface == 'acp' else legacy_turn
-        model = ForkModel(root, saved, workflows=surface == 'acp')
+        model = ForkModel(root, saved, workflows=surface == 'acp', force_wake=force_wake)
         port = model.start(0)
         try:
             runner(binary, root, home, port, 'FORK_TASK:ROOT Execute the supplied fork fixture tools.')
             assert not model.errors, model.errors
             assert model.finished, 'parent did not complete the assertions'
+            if force_wake:
+                assert model.wake_requests >= 1, 'the forced child report never reached the parent as a wake'
             # Ephemeral current/saved forks must not accidentally retain checkpoints.
             records = list(root.glob('.graff/sessions/*/workers/*.json'))
             assert len(records) == (11 if surface == 'acp' else 4), len(records)
@@ -348,10 +408,18 @@ def check(binary, surface):
         finally:
             foreign.stop()
     print('PASS ' + surface + ': fork requests, owned background worker, immutable sources, original resume'
-          + (', retained phase/pipeline fan-out' if surface == 'acp' else ''))
+          + (', retained phase/pipeline fan-out' if surface == 'acp' else '')
+          + (f', root continued from a background report wake ({model.wake_requests} requests)' if force_wake else ''))
 
 
 if __name__ == '__main__':
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else REPO / 'zig-out/bin/graff').resolve()
     for surface in ('acp', 'json'):
         check(binary, surface)
+    # The report wake only exists on headless roots, so the forced race runs on
+    # --json. Its helper is started through the shell tool as `python3 ...`,
+    # which the Windows shell does not guarantee, so it stays off Windows.
+    if sys.platform == 'win32':
+        print('SKIP json forced report wake: fixture helper runs through a POSIX shell')
+    else:
+        check(binary, 'json', force_wake=True)
