@@ -135,6 +135,9 @@ fn nudgeAcp() void {
 pub fn runAcpCommand(gpa: Allocator, io: Io, environ_map: anytype, root: *agent_mod.Agent, keys: *provider_mod.Keys, client: *std.http.Client, in: *Io.Reader, out: *Io.Writer, arena: Allocator, flags: args.Flags) !bool {
     if (!(flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "acp"))) return false;
     _ = client;
+    // ADR 0375: no terminal (no line prompt, stdout paint or yield), but not
+    // "nobody to ask": the bridge below answers the root's approval gate, so
+    // the system prompt does not carry `unattended_note`.
     main_mod.unattended = true;
     // GUI is an interactive root (ADR 0154): park long shells and resume on exit.
     @import("subagent_interactive.zig").configure(true);
