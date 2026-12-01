@@ -10,6 +10,33 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.87
+
+### Subagents
+
+- New `/swarm [-n N] <goal>` splits a goal into independent pieces, launches them as one parallel subagent batch, then checks the reports against the diff and tests and integrates them. A goal that does not split is done directly. N defaults to 6 and is clamped to 2..8; a bare `/swarm` or a malformed option prints usage and the limits (#1959).
+- The swarm's N is enforced for its turn: a spawn past N live agents is refused, and a batch that would pass N is refused whole before any member starts. Members share the run's `--max-model-calls` and `--max-model-attempts` budgets, and approvals are unchanged (#1959).
+- The line REPL and ACP run the same command, and ACP lists it with its usage hint. `--json` accepts `{"type":"swarm","text":"<goal>","agents":N}` (#1959).
+
+### ACP
+
+- The root of a `graff acp` session is no longer told that shell commands, file edits and unapproved MCP calls are auto-denied. It makes those calls and asks the client through `session/request_permission`, instead of handing the work to a subagent whose shell refuses commands that are not pre-approved. `--yolo` sessions are unchanged, and subagents keep their allowlist gate (#1956, fixes #1954).
+
+Changes a client could notice: permission requests now arrive for the root's gated calls, and a client that never answers one holds the turn at that call until `session/cancel`.
+
+### Model requests
+
+- New `--max-model-attempts N` (default 0, unlimited) is a strict ceiling on provider requests sent across the whole run: first sends, transport retries, stream reconnects, the transport fallback, direct compaction requests and nested queries, for the root, subagents, titles and judges. When none is left nothing is sent, and the run ends with the existing budget-exhausted outcome (exit 3 in one-shot mode) naming the flag and the last provider error. `--max-model-calls` keeps its meaning; its help now says that an admitted call's retries share its permit (#1941, fixes #1932).
+- When the compaction before a send gives up after its full retry budget and history is unchanged, the turn ends with an error instead of resending the uncompacted conversation under a fresh retry budget. The error says what to do next and carries the compaction's own error. The line REPL no longer starts another compaction after such a failure, so it sends the same requests as ACP (#1941, fixes #1930).
+
+### Shell
+
+- Lower per-call overhead for shell commands: a foreground wait notices a finished command sooner on every platform, shell ids are reserved in durable blocks instead of syncing a counter on every spawn (an id is still never reused), `.graff/.gitignore` is not rewritten when it exists, and a session snapshot write drops a redundant directory sync (#1958).
+
+### Previews
+
+- A managed preview whose last in-app tab closed is stopped once the grace period passes. The grace now runs from the zero time the desktop app records in `preview-consumers.json`, so a single write when the tab closes is enough. Publishers that keep rewriting the file still use the existing grace, and pinned previews are kept (#1957, refs #941).
+
 ## v0.302.74.86
 
 ### Command line
