@@ -50,7 +50,7 @@ pub fn cancelIfIdle(s: Source) void {
 /// A cancel that came off raw stdin: a double Enter with a queued steer
 /// line is the force path, anything else is a real Esc.
 pub fn cancelFromStdin() void {
-    cancel(if (main_mod.g_force_interrupt) .force_steer else .esc_key);
+    cancel(if (main_mod.g_force_interrupt.load(.monotonic)) .force_steer else .esc_key);
 }
 
 /// Fresh turn: the flag and the source clear together.
@@ -142,12 +142,12 @@ test "cancel raises the flag with its source; take consumes; clear drops both" {
 }
 
 test "cancelFromStdin is force after a double Enter, else Esc" {
-    const saved = main_mod.g_force_interrupt;
-    defer main_mod.g_force_interrupt = saved;
-    main_mod.g_force_interrupt = true;
+    const saved = main_mod.g_force_interrupt.load(.monotonic);
+    defer main_mod.g_force_interrupt.store(saved, .monotonic);
+    main_mod.g_force_interrupt.store(true, .monotonic);
     cancelFromStdin();
     try std.testing.expectEqual(Source.force_steer, take(null));
-    main_mod.g_force_interrupt = false;
+    main_mod.g_force_interrupt.store(false, .monotonic);
     cancelFromStdin();
     try std.testing.expectEqual(Source.esc_key, take(null));
     clear();

@@ -16,20 +16,20 @@ fn isolate() void {
 }
 
 test "rlm joins the fold only while available (off under --old)" {
-    const saved_avail = rlm_spec.available;
+    const saved_avail = rlm_spec.available.load(.monotonic);
     const saved_enabled = fold.enabled;
     defer {
-        rlm_spec.available = saved_avail;
+        rlm_spec.available.store(saved_avail, .monotonic);
         fold.enabled = saved_enabled;
         fold.resetRlmDiscovery();
     }
     isolate();
-    rlm_spec.available = false;
+    rlm_spec.available.store(false, .monotonic);
     try std.testing.expect(!fold.isFolded("rlm"));
     try std.testing.expect(!fold.blocked("rlm"));
     try std.testing.expect(!fold.listed());
 
-    rlm_spec.available = true;
+    rlm_spec.available.store(true, .monotonic);
     try std.testing.expect(fold.isFolded("rlm"));
     try std.testing.expect(fold.listed());
     try std.testing.expect(fold.blocked("rlm"));
@@ -40,11 +40,11 @@ test "rlm joins the fold only while available (off under --old)" {
 
 test "folded rlm stays off the catalog when rlm is off; on lists it" {
     const saved_avail = rlm.available;
-    const saved_spec = rlm_spec.available;
+    const saved_spec = rlm_spec.available.load(.monotonic);
     const saved_enabled = fold.enabled;
     defer {
         rlm.available = saved_avail;
-        rlm_spec.available = saved_spec;
+        rlm_spec.available.store(saved_spec, .monotonic);
         rlm.sync();
         fold.enabled = saved_enabled;
         fold.resetRlmDiscovery();
@@ -82,12 +82,12 @@ test "folded rlm stays off the catalog when rlm is off; on lists it" {
 
 test "lean still lists rlm when it is available" {
     const saved_avail = rlm.available;
-    const saved_spec = rlm_spec.available;
+    const saved_spec = rlm_spec.available.load(.monotonic);
     const saved_enabled = fold.enabled;
     const saved_lean = no_local.lean;
     defer {
         rlm.available = saved_avail;
-        rlm_spec.available = saved_spec;
+        rlm_spec.available.store(saved_spec, .monotonic);
         rlm.sync();
         fold.enabled = saved_enabled;
         no_local.lean = saved_lean;
@@ -113,13 +113,13 @@ test "lean still lists rlm when it is available" {
 }
 
 test "a four-wide native batch is not required to list rlm" {
-    const saved_spec = rlm_spec.available;
+    const saved_spec = rlm_spec.available.load(.monotonic);
     defer {
-        rlm_spec.available = saved_spec;
+        rlm_spec.available.store(saved_spec, .monotonic);
         fold.resetRlmDiscovery();
     }
     isolate();
-    rlm_spec.available = true;
+    rlm_spec.available.store(true, .monotonic);
     try std.testing.expect(fold.listed());
     try std.testing.expect(!fold.noticeWideNative(&.{ "read_file", "codedb", "bash" }));
     try std.testing.expect(!fold.noticeWideNative(&.{ "read_file", "codedb", "bash", "webfetch" }));
@@ -127,13 +127,13 @@ test "a four-wide native batch is not required to list rlm" {
 }
 
 test "MCP fan-out does not hide an available rlm" {
-    const saved_spec = rlm_spec.available;
+    const saved_spec = rlm_spec.available.load(.monotonic);
     defer {
-        rlm_spec.available = saved_spec;
+        rlm_spec.available.store(saved_spec, .monotonic);
         fold.resetRlmDiscovery();
     }
     isolate();
-    rlm_spec.available = true;
+    rlm_spec.available.store(true, .monotonic);
     try std.testing.expect(fold.listed());
     try std.testing.expect(!fold.noticeWideNative(&.{
         "mcp__linear__list_comments",
@@ -145,14 +145,14 @@ test "MCP fan-out does not hide an available rlm" {
 }
 
 test "crossing 50% of compactAt does not change listing" {
-    const saved_spec = rlm_spec.available;
+    const saved_spec = rlm_spec.available.load(.monotonic);
     defer {
-        rlm_spec.available = saved_spec;
+        rlm_spec.available.store(saved_spec, .monotonic);
         fold.resetRlmDiscovery();
         fold.resetContextKnob();
     }
     isolate();
-    rlm_spec.available = true;
+    rlm_spec.available.store(true, .monotonic);
     try std.testing.expect(fold.listed());
     try std.testing.expect(!fold.noticeContext(0, 8000));
     try std.testing.expect(!fold.noticeContext(4000, 8000));
@@ -161,11 +161,11 @@ test "crossing 50% of compactAt does not change listing" {
 
 test "available rlm stays in the catalog head without a late tail append" {
     const saved_avail = rlm.available;
-    const saved_spec = rlm_spec.available;
+    const saved_spec = rlm_spec.available.load(.monotonic);
     const saved_stable = mcp_schema_gate.g_stable_catalog;
     defer {
         rlm.available = saved_avail;
-        rlm_spec.available = saved_spec;
+        rlm_spec.available.store(saved_spec, .monotonic);
         rlm.sync();
         mcp_schema_gate.g_stable_catalog = saved_stable;
         fold.resetRlmDiscovery();

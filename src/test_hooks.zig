@@ -235,6 +235,7 @@ const commands_sandbox = @import("commands_sandbox.zig");
 const sandbox_tests = @import("sandbox_tests.zig");
 
 test {
+    _ = @import("checked.zig"); // ADR 0383: checked handles, owning locks, send checks
     _ = learn_checkpoint;
     _ = learn_holdout;
     _ = learn_receipt;

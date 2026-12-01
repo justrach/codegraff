@@ -14,7 +14,7 @@
     "src/main.zig",
     "src/repl.zig"
   ],
-  "test_count_baseline": 4264,
+  "test_count_baseline": 4314,
   "test_count_slack": 25,
   "required_invariants": [
     {

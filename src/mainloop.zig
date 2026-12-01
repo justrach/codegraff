@@ -445,7 +445,7 @@ pub fn run(ctx: *Ctx) !void {
                 else
                     cancel_source.marker(src);
                 try ctx.root.messages.append(try messages.textMessage(msg_alloc, "assistant", marker));
-                main_mod.g_force_interrupt = false;
+                main_mod.g_force_interrupt.store(false, .monotonic);
                 if (main_mod.json_mode) {
                     ctx.root.emit(.{ .type = "error", .message = cancel_source.jsonMessage(src) });
                 } else {
