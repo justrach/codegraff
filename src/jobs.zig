@@ -111,6 +111,8 @@ const posix_groups = builtin.os.tag != .windows and builtin.os.tag != .wasi;
 const Jobs = struct {
     mutex: Io.Mutex = .init,
     list: std.ArrayList(*Job) = .empty,
+    /// Broadcast when any job's pump sets `done`; wakes foreground waiters.
+    progress: Io.Condition = .init,
 
     /// Caller holds the mutex.
     pub fn find(self: *Jobs, id: u64) ?*Job {
@@ -245,6 +247,7 @@ pub fn finish(job: *Job, io: Io, code: ?u8, killed: bool, detached: bool, pid: i
     job.exit_code = code;
     job.killed = killed and !detached;
     job.done = true;
+    g_jobs.progress.broadcast(io);
     const id = job.id;
     const quiet = job.quiet;
     const idle = job.stopped_idle;

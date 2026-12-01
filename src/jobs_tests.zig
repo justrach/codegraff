@@ -299,6 +299,15 @@ test "#199: a spawn writes an ownership record with the leader's identity; reapi
     try std.testing.expectEqual(job_registry.State.running, job_registry.state(io, recs[0]));
     jobs.jobsReap(gpa, io);
     try std.testing.expectEqual(@as(usize, 0), job_registry.list(io, arena, job_registry.home).len);
+
+    // A quiet foreground command is recorded as well: a graff killed during
+    // the wait must leave a tree `graff servers` can still find and stop.
+    const quiet = try jobs.spawnJobOpts(gpa, io, "sleep 5", .{ .quiet = true });
+    const quiet_recs = job_registry.list(io, arena, job_registry.home);
+    try std.testing.expectEqual(@as(usize, 1), quiet_recs.len);
+    try std.testing.expectEqual(quiet.child.id.?, quiet_recs[0].pid);
+    jobs.jobsReap(gpa, io);
+    try std.testing.expectEqual(@as(usize, 0), job_registry.list(io, arena, job_registry.home).len);
 }
 
 test "#199: a pinned job is retained at session end — record kept, tree alive, then stoppable by pid" {

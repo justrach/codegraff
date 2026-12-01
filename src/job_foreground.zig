@@ -79,11 +79,13 @@ pub fn waitForeground(gpa: Allocator, io: Io, id: u64, wait_ms: u64) !FgWait {
             return .{ .cancelled = .{ .id = id, .output = try gpa.dupe(u8, ""), .dropped = false } };
         }
         const step = pollStepMs(waited, deadline);
-        io.sleep(.fromMilliseconds(@intCast(step)), .awake) catch {
-            waited = deadline;
+        const t0 = nowMs(io);
+        waitJobDone(io, job, step) catch {
+            waited = deadline; // canceled: promote now, as the old sleep did
             continue;
         };
-        waited += step;
+        const dt = nowMs(io) - t0;
+        waited += if (dt <= 0) 1 else @intCast(dt);
         if (still.due(waited)) {
             var ebuf: [16]u8 = undefined;
             tool_pulse.emitNotice(io, "· bash still running · {s}", .{tool_pulse.formatElapsed(&ebuf, waited)});
@@ -91,12 +93,13 @@ pub fn waitForeground(gpa: Allocator, io: Io, id: u64, wait_ms: u64) !FgWait {
     }
 }
 
-/// Adaptive foreground poll ramp: 5ms + 10ms + 20ms + 65ms = 100ms, then 100ms
-/// ticks so fast commands (<35ms) return without a 100ms floor while 100ms
-/// deadlines and pulse boundaries stay aligned.
+/// Adaptive foreground poll ramp: five 1ms ticks + 10ms + 20ms + 65ms = 100ms,
+/// then 100ms ticks. Fast commands return without a 100ms floor; 100ms
+/// deadlines and pulse boundaries stay aligned. Waiters also wake as soon as
+/// the job's pump marks it done.
 pub fn pollStepMs(waited: u64, deadline: u64) u64 {
     const base: u64 = if (waited < 5)
-        5
+        1
     else if (waited < 15)
         10
     else if (waited < 35)
@@ -105,18 +108,38 @@ pub fn pollStepMs(waited: u64, deadline: u64) u64 {
         100 - waited
     else
         100;
-    const rem = deadline -| waited;
-    return if (rem > 0 and rem < base) rem else base;
+    const rel = deadline -| waited;
+    return if (rel > 0 and rel < base) rel else base;
 }
 
-test "pollStepMs ramps 5 -> 10 -> 20 -> 65 to 100ms and respects shorter deadlines" {
+/// Sleep up to `cap_ms`, waking early when any job's pump sets `done`
+/// (`finish` broadcasts `progress` under the same mutex, so a completion
+/// between the check and the wait cannot be missed). Portable: no pidfd, which
+/// would stay readable while a zombie leader's pipes are still held open.
+fn waitJobDone(io: Io, job: *Job, cap_ms: u64) error{Canceled}!void {
+    g_jobs.mutex.lockUncancelable(io);
+    defer g_jobs.mutex.unlock(io);
+    if (job.done) return;
+    const timeout: Io.Timeout = .{
+        .duration = .{ .raw = .fromMilliseconds(@intCast(@max(cap_ms, 1))), .clock = .awake },
+    };
+    g_jobs.progress.waitTimeout(io, &g_jobs.mutex, timeout) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        else => {},
+    };
+}
+
+test "pollStepMs ramps 1 -> 10 -> 20 -> 65 to 100ms and respects shorter deadlines" {
     var w: u64 = 0;
-    const steps = [_]u64{ 5, 10, 20, 65, 100, 100 };
+    const steps = [_]u64{ 1, 1, 1, 1, 1, 10, 20, 65, 100, 100 };
     for (steps) |expected| {
         const s = pollStepMs(w, 1_000);
         try std.testing.expectEqual(expected, s);
         w += s;
     }
     try std.testing.expectEqual(@as(u64, 300), w);
+    try std.testing.expectEqual(@as(u64, 1), pollStepMs(0, 1_000));
+    try std.testing.expectEqual(@as(u64, 1), pollStepMs(4, 1_000));
+    try std.testing.expectEqual(@as(u64, 10), pollStepMs(5, 1_000));
     try std.testing.expectEqual(@as(u64, 12), pollStepMs(200, 212));
 }
