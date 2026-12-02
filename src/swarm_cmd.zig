@@ -126,8 +126,11 @@ pub fn command(line: []const u8, out: *Io.Writer) !bool {
 }
 
 // ── The live cap for the current swarm turn ─────────────────────────────
-// Armed when a turn's input is read (every turn re-arms it, so it never
-// outlives its swarm) and read by the spawn admission gates.
+// Armed by a `/swarm` turn and disarmed by the next genuine user turn
+// (slash_turns.userTurn); idle wakes, side requests and steers keep it, so a
+// parked swarm's wake turn still runs under its cap (ADR 0383). Read by the
+// spawn admission gates. One value per process: a `graff acp` process runs
+// one root and one turn at a time, and the line REPL has one root.
 
 var g_cap = std.atomic.Value(u32).init(0);
 
@@ -140,37 +143,49 @@ pub fn armed() ?u32 {
     return if (cap == 0) null else cap;
 }
 
-const live_refusals = blk: {
-    var arr: [max_agents + 1][]const u8 = undefined;
-    for (&arr, 0..) |*slot, n| slot.* = std.fmt.comptimePrint("swarm limit: at most {d} agents at a time this turn, counting ones still running; collect their reports before spawning more", .{n});
-    break :blk arr;
-};
+/// One trace line per armed swarm, so swarm turns can be found in a trace.
+pub fn traceArm(tracer: ?*@import("trace.zig").Tracer, req: Request) void {
+    const tr = tracer orelse return;
+    var buf: [64]u8 = undefined;
+    tr.note("swarm", std.fmt.bufPrint(&buf, "agents={d} requested={d}", .{ req.agents, req.asked orelse req.agents }) catch return);
+}
 
-const batch_refusals = blk: {
-    var arr: [max_agents + 1][]const u8 = undefined;
-    for (&arr, 0..) |*slot, n| slot.* = std.fmt.comptimePrint("swarm limit: this batch would put more than {d} agents live at once, counting ones still running; no agents started. Merge pieces so the batch fits", .{n});
+/// [cap][live]: live is at most max_agents - 1 here, because the global
+/// live cap refuses first.
+const live_refusals = blk: {
+    @setEvalBranchQuota(200_000);
+    var arr: [max_agents + 1][max_agents + 1][]const u8 = undefined;
+    for (&arr, 0..) |*row, cap| for (row, 0..) |*slot, live| {
+        slot.* = std.fmt.comptimePrint("swarm limit: {d} agent{s} already running and this turn allows {d} at a time; collect their reports before spawning more", .{ live, if (live == 1) " is" else "s are", cap });
+    };
     break :blk arr;
 };
 
 /// One more live agent would pass the swarm cap.
 pub fn liveRefusal(live: u32) ?[]const u8 {
     const cap = armed() orelse return null;
-    return if (live >= cap) live_refusals[cap] else null;
+    return if (live >= cap) live_refusals[cap][@min(live, max_agents)] else null;
 }
 
 /// A batch of `n` on top of `live` would pass the swarm cap: refuse it whole
-/// rather than start some members and drop the rest.
-pub fn batchRefusal(live: u32, n: usize) ?[]const u8 {
+/// rather than start some members and drop the rest. The text says how many
+/// agents are already running, so the root collects them instead of cutting
+/// the pieces when the batch itself fits.
+pub fn batchRefusal(buf: []u8, live: u32, n: usize) ?[]const u8 {
     const cap = armed() orelse return null;
-    return if (@as(u64, live) + n > cap) batch_refusals[cap] else null;
+    if (@as(u64, live) + n <= cap) return null;
+    if (live == 0) return std.fmt.bufPrint(buf, "swarm limit: a batch of {d} is over this turn's cap of {d} agents; no agents started. Merge pieces so the batch has at most {d}", .{ n, cap, cap }) catch "swarm limit: no agents started";
+    if (live >= cap) return std.fmt.bufPrint(buf, "swarm limit: {d} agents from earlier launches are still running and this turn allows {d} at a time; no agents started. Collect them with agent_output first", .{ live, cap }) catch "swarm limit: no agents started";
+    return std.fmt.bufPrint(buf, "swarm limit: {d} agent{s} still running, so a batch of {d} would put {d} live over this turn's cap of {d}; no agents started. Collect the running ones with agent_output first, or launch at most {d} now", .{ live, if (live == 1) " is" else "s are", n, live + n, cap, cap - live }) catch "swarm limit: no agents started";
 }
 
 /// `{"type":"swarm","text":"<goal>","agents":N}` on --json: the same turn as
-/// the slash command. Any other request type disarms the cap and keeps its text.
-pub fn fromJson(arena: Allocator, rtype: []const u8, obj: std.json.ObjectMap, text: []const u8) ![]const u8 {
+/// the slash command. Any other new user request disarms the cap and keeps
+/// its text; a `&` side request or `@agent` steer leaves the cap as it is.
+pub fn fromJson(arena: Allocator, rtype: []const u8, obj: std.json.ObjectMap, text: []const u8, tracer: ?*@import("trace.zig").Tracer) !@import("slash_turns.zig").Turn {
     if (!std.mem.eql(u8, rtype, "swarm")) {
-        arm(null);
-        return text;
+        if (@import("slash_turns.zig").userTurn(text)) arm(null);
+        return .{ .text = text };
     }
     var req: Request = .{ .agents = default_agents, .goal = trim(text) };
     if (obj.get("agents")) |v| if (v == .integer) {
@@ -179,8 +194,9 @@ pub fn fromJson(arena: Allocator, rtype: []const u8, obj: std.json.ObjectMap, te
         if (n != req.agents) req.asked = n;
     };
     arm(req);
+    traceArm(tracer, req);
     preload();
-    return userText(arena, req);
+    return .{ .text = try userText(arena, req), .swarm = req };
 }
 
 /// The launch and collect tools are on the folded list; a swarm turn uses

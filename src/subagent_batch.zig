@@ -94,7 +94,8 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
         error.PlanMode => return refusal(ctx.gpa, "subagent batch: plan mode allows only read-only briefs with shared_cwd; no agents started"),
         error.OutOfMemory => return err,
     };
-    if (@import("swarm_cmd.zig").batchRefusal(liveAgents(ctx.io), inputs.len)) |why| return refusal(ctx.gpa, why);
+    var swarm_buf: [320]u8 = undefined;
+    if (@import("swarm_cmd.zig").batchRefusal(&swarm_buf, liveAgents(ctx.io), inputs.len)) |why| return refusal(ctx.gpa, why);
     const recipe = recipe_mod.Recipe.parse(arena.allocator(), obj, inputs, @import("main.zig").plan_mode) catch |err| switch (err) {
         error.InvalidRecipe => return refusal(ctx.gpa, "subagent then_first: use {field,description,prompt,wait_ms?} with final-only source tasks, without fork_from; no workers started"),
         error.PlanMode => return refusal(ctx.gpa, "subagent then_first: unavailable in plan mode; no workers started"),

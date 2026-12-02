@@ -109,16 +109,17 @@ test "the swarm cap bounds live agents and whole batches only while armed" {
     const spawn = @import("subagent_spawn.zig");
     swarm.arm(null);
     try testing.expect(swarm.liveRefusal(7) == null);
-    try testing.expect(swarm.batchRefusal(0, 8) == null);
+    var buf: [320]u8 = undefined;
+    try testing.expect(swarm.batchRefusal(&buf, 0, 8) == null);
     try testing.expect(spawn.refuse(false, "a", "build it", 5) == null);
     swarm.arm(.{ .agents = 4, .goal = "g" });
     try testing.expectEqual(@as(?u32, 4), swarm.armed());
     try testing.expect(swarm.liveRefusal(3) == null);
-    try testing.expect(std.mem.indexOf(u8, swarm.liveRefusal(4).?, "at most 4 agents") != null);
-    try testing.expect(swarm.batchRefusal(0, 4) == null);
-    try testing.expect(swarm.batchRefusal(1, 3) == null);
-    try testing.expect(std.mem.indexOf(u8, swarm.batchRefusal(0, 5).?, "more than 4 agents") != null);
-    try testing.expect(swarm.batchRefusal(2, 3) != null);
+    try testing.expectEqualStrings("swarm limit: 4 agents are already running and this turn allows 4 at a time; collect their reports before spawning more", swarm.liveRefusal(4).?);
+    try testing.expect(swarm.batchRefusal(&buf, 0, 4) == null);
+    try testing.expect(swarm.batchRefusal(&buf, 1, 3) == null);
+    try testing.expect(std.mem.indexOf(u8, swarm.batchRefusal(&buf, 0, 5).?, "a batch of 5 is over this turn's cap of 4 agents; no agents started") != null);
+    try testing.expect(swarm.batchRefusal(&buf, 2, 3) != null);
     // Scalar spawns pass through the same admission gate.
     try testing.expect(spawn.refuse(false, "a", "build it", 3) == null);
     try testing.expect(std.mem.startsWith(u8, spawn.refuse(false, "a", "build it", 4).?, "swarm limit"));
@@ -152,7 +153,7 @@ test "slash_turns: /swarm and /issue expand once per turn; anything else disarms
     defer arena.deinit();
     const a = arena.allocator();
     var aw: std.Io.Writer.Allocating = .init(a);
-    const turn = (try slash_turns.expand(a, "/swarm -n 3 split the docs", &aw.writer)).?;
+    const turn = (try slash_turns.expand(a, "/swarm -n 3 split the docs", .{ .notices = &aw.writer })).?;
     try testing.expectEqual(@as(u32, 3), turn.swarm.?.agents);
     try testing.expect(std.mem.startsWith(u8, turn.text, "split the docs\n\n" ++ swarm.marker));
     try testing.expectEqualStrings("⚡ swarm: up to 3 parallel agents; /workers shows them\n", aw.writer.buffered());
@@ -161,15 +162,15 @@ test "slash_turns: /swarm and /issue expand once per turn; anything else disarms
     if (fold.enabled) try testing.expect(fold.isLoaded("subagent") and fold.isLoaded("agent_output"));
     try testing.expect(slash_turns.startsTurn("/swarm split the docs"));
     try testing.expect(!slash_turns.startsTurn("/swarm"));
-    const issue = (try slash_turns.expand(a, "/issue the stream stalled", null)).?;
+    const issue = (try slash_turns.expand(a, "/issue the stream stalled", .{})).?;
     try testing.expect(issue.swarm == null);
     try testing.expect(std.mem.endsWith(u8, issue.text, "Report: the stream stalled"));
     try testing.expect(swarm.armed() == null);
     swarm.arm(.{ .agents = 5, .goal = "g" });
-    try testing.expect((try slash_turns.expand(a, "/swarm", null)) == null);
+    try testing.expect((try slash_turns.expand(a, "/swarm", .{})) == null);
     try testing.expect(swarm.armed() == null);
     swarm.arm(.{ .agents = 5, .goal = "g" });
-    try testing.expect((try slash_turns.expand(a, "just a prompt", null)) == null);
+    try testing.expect((try slash_turns.expand(a, "just a prompt", .{})) == null);
     try testing.expect(swarm.armed() == null);
 }
 
@@ -181,12 +182,19 @@ test "--json swarm request runs the same brief; other requests disarm" {
     defer arena.deinit();
     const a = arena.allocator();
     const obj = (try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"type\":\"swarm\",\"text\":\"split the docs\",\"agents\":30}", .{})).object;
-    const text = try swarm.fromJson(a, "swarm", obj, "  split the docs ");
-    try testing.expectEqualStrings(try swarm.userText(a, .{ .agents = 8, .goal = "split the docs" }), text);
+    const turn = try swarm.fromJson(a, "swarm", obj, "  split the docs ", null);
+    try testing.expectEqualStrings(try swarm.userText(a, .{ .agents = 8, .goal = "split the docs" }), turn.text);
+    try testing.expectEqual(@as(?u64, 30), turn.swarm.?.asked);
     try testing.expectEqual(@as(?u32, 8), swarm.armed());
     const plain = (try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"type\":\"swarm\",\"text\":\"g\"}", .{})).object;
-    try testing.expect(std.mem.indexOf(u8, try swarm.fromJson(a, "swarm", plain, "g"), "at most 6 parallel") != null);
-    try testing.expectEqualStrings("hello", try swarm.fromJson(a, "user", plain, "hello"));
+    try testing.expect(std.mem.indexOf(u8, (try swarm.fromJson(a, "swarm", plain, "g", null)).text, "at most 6 parallel") != null);
+    swarm.arm(.{ .agents = 3, .goal = "g" });
+    // A side request or an @agent steer on --json keeps the cap; a new ask ends it.
+    try testing.expectEqualStrings("& check the logs", (try swarm.fromJson(a, "user", plain, "& check the logs", null)).text);
+    try testing.expectEqual(@as(?u32, 3), swarm.armed());
+    _ = try swarm.fromJson(a, "user", plain, "@agent-1 also check b", null);
+    try testing.expectEqual(@as(?u32, 3), swarm.armed());
+    try testing.expectEqualStrings("hello", (try swarm.fromJson(a, "user", plain, "hello", null)).text);
     try testing.expect(swarm.armed() == null);
 }
 
@@ -209,4 +217,84 @@ test "/swarm is one catalog entry, in /help, advertised over ACP with its usage 
         try testing.expectEqualStrings("[-n N] <goal>", cmd.input.hint);
     };
     try testing.expectEqual(@as(usize, 1), advertised);
+}
+
+test "ADR 0383: a parked swarm's wake, a side request and a steer keep the cap; a new ask ends it" {
+    const folds = Folds.save();
+    defer folds.restore();
+    defer swarm.arm(null);
+    const interactive = @import("subagent_interactive.zig");
+    const was_notice = interactive.line_notice;
+    defer interactive.line_notice = was_notice;
+    interactive.line_notice = false;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = (try slash_turns.expand(a, "/swarm -n 3 split the docs", .{})).?;
+    try testing.expectEqual(@as(?u32, 3), swarm.armed());
+    // The idle wake both surfaces synthesise when a parked worker finishes.
+    interactive.line_notice = true;
+    try testing.expect(!slash_turns.userTurn("[agent 2 completed] Read its report with agent_output (no wait)."));
+    try testing.expect((try slash_turns.expand(a, "[agent 2 completed] Read its report with agent_output (no wait).", .{})) == null);
+    try testing.expectEqual(@as(?u32, 3), swarm.armed());
+    // Wake text is not the user's: even a slash line in it never expands or re-arms.
+    try testing.expect((try slash_turns.expand(a, "/swarm -n 8 peer mail", .{})) == null);
+    try testing.expectEqual(@as(?u32, 3), swarm.armed());
+    interactive.line_notice = false;
+    for ([_][]const u8{ "& check the logs meanwhile", "@agent-2 also cover the README" }) |line| {
+        try testing.expect(!slash_turns.userTurn(line));
+        try testing.expect((try slash_turns.expand(a, line, .{})) == null);
+        try testing.expectEqual(@as(?u32, 3), swarm.armed());
+    }
+    // The line REPL's queued follow-up continues the turn it was typed into.
+    try testing.expect((try slash_turns.expand(a, "also handle the changelog", .{ .steer = true })) == null);
+    try testing.expectEqual(@as(?u32, 3), swarm.armed());
+    // An explicit /swarm is always a new swarm, steer or not.
+    _ = (try slash_turns.expand(a, "/swarm -n 5 again", .{ .steer = true })).?;
+    try testing.expectEqual(@as(?u32, 5), swarm.armed());
+    try testing.expect(slash_turns.userTurn("thanks, now write the release notes"));
+    try testing.expect((try slash_turns.expand(a, "thanks, now write the release notes", .{})) == null);
+    try testing.expect(swarm.armed() == null);
+}
+
+test "ADR 0383: a batch refusal names the agents already running" {
+    defer swarm.arm(null);
+    var buf: [320]u8 = undefined;
+    swarm.arm(.{ .agents = 4, .goal = "g" });
+    try testing.expectEqualStrings("swarm limit: 2 agents are still running, so a batch of 3 would put 5 live over this turn's cap of 4; no agents started. Collect the running ones with agent_output first, or launch at most 2 now", swarm.batchRefusal(&buf, 2, 3).?);
+    try testing.expect(std.mem.startsWith(u8, swarm.batchRefusal(&buf, 1, 4).?, "swarm limit: 1 agent is still running"));
+    try testing.expectEqualStrings("swarm limit: 4 agents from earlier launches are still running and this turn allows 4 at a time; no agents started. Collect them with agent_output first", swarm.batchRefusal(&buf, 4, 2).?);
+    try testing.expect(std.mem.indexOf(u8, swarm.batchRefusal(&buf, 0, 5).?, "Merge pieces") != null);
+    swarm.arm(.{ .agents = 2, .goal = "g" });
+    try testing.expect(swarm.liveRefusal(1) == null);
+    try testing.expectEqualStrings("swarm limit: 3 agents are already running and this turn allows 2 at a time; collect their reports before spawning more", swarm.liveRefusal(3).?);
+}
+
+test "ADR 0383: arming a swarm leaves one trace note with requested and effective N" {
+    defer swarm.arm(null);
+    const folds = Folds.save();
+    defer folds.restore();
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    var tracer: @import("trace.zig").Tracer = .{ .io = testing.io, .gpa = testing.allocator, .out = &aw.writer, .start = std.Io.Timestamp.now(testing.io, .awake) };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    _ = (try slash_turns.expand(arena.allocator(), "/swarm -n 20 go", .{ .tracer = &tracer })).?;
+    const logged = aw.writer.buffered();
+    try testing.expect(std.mem.indexOf(u8, logged, "\"swarm\"") != null);
+    try testing.expect(std.mem.indexOf(u8, logged, "agents=8 requested=20") != null);
+}
+
+test "one-level fan-out: a child cannot launch a batch, a scalar spawn or a swarm" {
+    defer swarm.arm(null);
+    swarm.arm(.{ .agents = 4, .goal = "g" });
+    const gpa = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const obj = (try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"read a\"},{\"description\":\"b\",\"prompt\":\"read b\"}]}", .{})).object;
+    const ctx: @import("tools.zig").ToolCtx = .{ .gpa = gpa, .io = testing.io, .client = undefined, .provider = undefined, .registry = null, .tracer = null, .approvals = null, .from_sub = true };
+    const out = try @import("subagent_batch.zig").exec(ctx, obj);
+    defer gpa.free(out.text);
+    try testing.expect(out.is_error and std.mem.startsWith(u8, out.text, "subagents cannot spawn"));
+    try testing.expect(std.mem.startsWith(u8, @import("subagent_spawn.zig").refuse(true, "a", "build it", 0).?, "subagents cannot"));
 }
