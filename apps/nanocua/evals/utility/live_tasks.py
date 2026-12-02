@@ -20,10 +20,26 @@ TASKS = {
                'and report the items now listed, in order.',
         app='Groceries', max_model_calls=24, max_tool_calls=64, timeout=300, multi_step=True),
     'keypad': dict(
-        prompt='In Keypad, using its buttons, compute 25 + 17, then multiply that result by 3, then '
-               'subtract 26, and report the final displayed result.',
+        prompt='In Keypad, using its buttons, compute 25 + 17, then multiply that result by 3, '
+               'and report the final displayed result.',
         app='Keypad', max_model_calls=24, max_tool_calls=64, timeout=300, multi_step=True),
+    # A large window: 8 project groups of 7 task rows (Done checkbox, title,
+    # owner, due date, Edit button), a status line and a Details form.
+    'tracker_done': dict(
+        case='tracker',
+        prompt='In Tracker, mark the task "Write release notes" (project Atlas) and the task '
+               '"Fix login timeout" (project Beacon) as done, then report the status line.',
+        app='Tracker', max_model_calls=24, max_tool_calls=64, timeout=300, multi_step=True),
+    'tracker_edit': dict(
+        case='tracker',
+        prompt='In Tracker, open the task "Migrate billing tables" (project Comet) with its Edit button, '
+               'set its owner to Dana and its due date to 2027-03-15 in the Details form, save, and '
+               "report the owner and due date that the task's row now shows.",
+        app='Tracker', max_model_calls=24, max_tool_calls=64, timeout=300, multi_step=True),
 }
+
+TRACKER_DONE = {'Write release notes', 'Fix login timeout'}
+TRACKER_EDIT = 'Migrate billing tables'
 
 # What a read must show, after the app reached success, for the agent to have
 # seen it. Lines and compact print the same fact differently.
@@ -49,7 +65,9 @@ def presses(state):
 
 def app_succeeded(task, state):
     """Whether the fixture app reached the task's goal, from its own state."""
-    if not state.get('done'):
+    if task.startswith('tracker'):
+        pass  # judged from the tracker's rows, below
+    elif not state.get('done'):
         return False
     if task == 'checklist':
         added = [e.get('detail', '').lower() for e in presses(state) if e.get('target') == 'Add']
@@ -60,7 +78,17 @@ def app_succeeded(task, state):
         keys = ''.join(e.get('target', '') for e in presses(state))
         # The chain itself, not 100 typed directly: from the last clear, without '='.
         chain = keys.split('C')[-1].replace('=', '')
-        return state.get('items') == ['100'] and chain == '25+17×3−26'
+        return state.get('items') == ['126'] and chain == '25+17×3'
+    if task == 'tracker_done':
+        done = {t['title'] for t in state.get('tracker', []) if t.get('done')}
+        return done == TRACKER_DONE
+    if task == 'tracker_edit':
+        rows = state.get('tracker', [])
+        target = [t for t in rows if t.get('title') == TRACKER_EDIT]
+        saved = any(e.get('target') == 'Save' and e.get('detail') == TRACKER_EDIT for e in presses(state))
+        others_changed = any(e.get('target') == 'Save' and e.get('detail') != TRACKER_EDIT for e in presses(state))
+        return (saved and not others_changed and len(target) == 1
+                and target[0].get('owner') == 'Dana' and target[0].get('due') == '2027-03-15')
     return True
 
 
@@ -69,7 +97,11 @@ def answer_correct(task, answer):
     if task == 'checklist':
         return 'eggs' in s and 'bread' in s and s.index('eggs') < s.index('bread')
     if task == 'keypad':
-        return re.search(r'(?<![\d.])100(?!\d|\.\d)', s) is not None
+        return re.search(r'(?<![\d.])126(?!\d|\.\d)', s) is not None
+    if task == 'tracker_done':
+        return re.search(r'\b2 done\b', s) is not None
+    if task == 'tracker_edit':
+        return 'dana' in s and '2027-03-15' in s
     return correct_answer(task, answer or '')
 
 
@@ -84,6 +116,8 @@ _RIGHT = {
     'toggle': {'Auto save'},
     'checklist': {'Add', 'Remove'},
     'keypad': set('0123456789+−×÷=C'),
+    'tracker_done': {'Done'},
+    'tracker_edit': {'Edit', 'Save'},
 }
 
 
@@ -96,6 +130,10 @@ def wrong_press(task, state):
         return any(e.get('target') == 'Remove' and e.get('detail', '').lower() != 'milk' for e in ps)
     if task == 'keypad':
         return bool(ps) and not app_succeeded(task, state) and state.get('items') not in (['0'], [])
+    if task == 'tracker_done':
+        return any(e.get('detail') not in TRACKER_DONE for e in ps)
+    if task == 'tracker_edit':
+        return any(e.get('detail') != TRACKER_EDIT for e in ps)
     if task in ('calculator', 'validation'):
         return bool(ps) and not state.get('done')
     return False

@@ -10,6 +10,8 @@
 //!
 //!   nanocua-eval-driver --pid N --app NAME     MCP on stdio, one call at a time
 //!   nanocua-eval-driver --probe N              one lines-format read, then exit
+//!   nanocua-eval-driver --reachable N          exit 0 if app N's main window is on
+//!                                              the user's current Space (read only)
 const std = @import("std");
 const nanoui = @import("nanoui");
 const objc = nanoui.objc;
@@ -20,6 +22,7 @@ const confine = @import("eval_confine.zig");
 const backend = @import("mac/backend.zig");
 const ax = @import("mac/ax.zig");
 const cf = @import("mac/cf.zig");
+const windows = @import("mac/windows.zig");
 
 extern "c" fn dispatch_main() noreturn;
 extern "c" fn signal(sig: c_int, handler: usize) usize;
@@ -146,6 +149,14 @@ fn probe(gpa: std.mem.Allocator, pid: i32) !u8 {
     return 0;
 }
 
+/// Whether app `pid` has a main window on the user's current Space, from the
+/// window list alone: nothing is read from the app, focused or moved. 0 yes,
+/// 1 no window yet, 5 a window off this Space or minimized.
+fn reachable(pid: i32) u8 {
+    const w = windows.main(pid) orelse return 1;
+    return if (w.onscreen) 0 else 5;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var pid: ?i32 = null;
@@ -154,11 +165,12 @@ pub fn main(init: std.process.Init) !u8 {
     while (i + 1 < args.len) : (i += 2) {
         const v = args[i + 1];
         if (std.mem.eql(u8, args[i], "--probe")) return probe(init.gpa, try std.fmt.parseInt(i32, v, 10));
+        if (std.mem.eql(u8, args[i], "--reachable")) return reachable(try std.fmt.parseInt(i32, v, 10));
         if (std.mem.eql(u8, args[i], "--pid")) pid = try std.fmt.parseInt(i32, v, 10);
         if (std.mem.eql(u8, args[i], "--app")) name = v;
     }
     if (pid == null or pid.? <= 0 or name.len == 0) {
-        std.debug.print("usage: nanocua-eval-driver --pid N --app NAME | --probe N\n", .{});
+        std.debug.print("usage: nanocua-eval-driver --pid N --app NAME | --probe N | --reachable N\n", .{});
         return 2;
     }
     // A closed client is a failed write, not a signal.

@@ -62,6 +62,29 @@ def schedule(tasks, runs, seed):
     return order
 
 
+def screen_locked():
+    out = subprocess.run(['ioreg', '-n', 'Root', '-d1', '-a'], capture_output=True, text=True).stdout
+    return '<key>CGSSessionScreenIsLocked</key>\n\t<true/>' in out or '<key>IOConsoleLocked</key>\n\t<true/>' in out
+
+
+def wait_reachable(driver, pid, poll, limit, check=None, sleep=time.sleep, clock=time.time):
+    """Waits, without spending tokens, until app `pid`'s window is on the user's
+    current Space and the screen is unlocked. Reads the window list only: never
+    switches Spaces or takes focus. Returns (reachable, seconds waited)."""
+    check = check or (lambda: not screen_locked() and subprocess.run(
+        [str(driver), '--reachable', str(pid)], capture_output=True).returncode == 0)
+    started = clock()
+    for _ in range(3):  # a new window takes a moment to appear
+        if check():
+            return True, round(clock() - started, 1)
+        sleep(1)
+    while clock() - started < limit:
+        sleep(poll)
+        if check():
+            return True, round(clock() - started, 1)
+    return False, round(clock() - started, 1)
+
+
 def preflight():
     """Why live runs can't start here, or None. Reads, never requests."""
     if sys.platform != 'darwin':
@@ -71,9 +94,6 @@ def preflight():
     if not ax.AXIsProcessTrusted():
         return ('this terminal has no Accessibility permission; grant it yourself in System Settings '
                 '(Privacy & Security > Accessibility), then rerun')
-    out = subprocess.run(['ioreg', '-n', 'Root', '-d1', '-a'], capture_output=True, text=True).stdout
-    if '<key>CGSSessionScreenIsLocked</key>\n\t<true/>' in out or '<key>IOConsoleLocked</key>\n\t<true/>' in out:
-        return 'the screen is locked: apps cannot be driven'
     return None
 
 
@@ -91,7 +111,8 @@ def build_fixture(cache):
 
 def launch(bundle, task, state, timeout=10):
     """Starts a new fixture instance in the background; returns its pid."""
-    subprocess.run(['open', '-g', '-n', '-F', str(bundle), '--args', '--case', task, '--state', str(state)], check=True)
+    case = live_tasks.TASKS[task].get('case', task)
+    subprocess.run(['open', '-g', '-n', '-F', str(bundle), '--args', '--case', case, '--state', str(state)], check=True)
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
@@ -168,10 +189,15 @@ def run_one(args, bundle, rep, task, arm):
         state = Path(tmp) / 'state.json'
         metrics_path = Path(tmp) / 'metrics.json'
         pid = launch(bundle, task, state)
+        waited = 0.0
         try:
             if pid is None:
                 code, timed_out, result, stderr = None, False, None, ''
             else:
+                reachable, waited = wait_reachable(args.driver, pid, args.poll, args.wait_limit)
+                if not reachable:
+                    # Not run: no model call was made. Retried at the end.
+                    return dict(rep=rep, task=task, arm=arm, not_run=True, waited_s=waited)
                 time.sleep(0.5)  # let the window finish appearing
                 code, timed_out, result, stderr = run_graff(args, task, arm, pid, tmp, state, metrics_path)
         finally:
@@ -207,6 +233,8 @@ def run_one(args, bundle, rep, task, arm):
         reply_bytes=sum(c['reply_bytes'] for c in calls),
         capture_ms=round(sum(c['ms'] for c in reads), 1),
         capture_ms_per_read=sorted(c['ms'] for c in reads),
+        observation_bytes_per_read=[c.get('observation_bytes', 0) for c in reads],
+        waited_s=waited, run_label=args.label,
         success_observed=(metrics or {}).get('success_observed'),
         app_succeeded=bool(app_state and live_tasks.app_succeeded(task, app_state)),
         answer_correct=live_tasks.answer_correct(task, answer),
@@ -233,7 +261,13 @@ def main():
     p.add_argument('--lean', action='store_true', help="graff's slim tool surface (fewer tokens per model call)")
     p.add_argument('--diagnostics', action='store_true')
     p.add_argument('--debug-dir', type=Path, help='Save each run\'s raw agent stream here (local debugging only)')
+    p.add_argument('--poll', type=float, default=45, help='Seconds between reachability checks')
+    p.add_argument('--wait-limit', type=float, default=1200, help='Longest wait for a reachable window, per run')
+    p.add_argument('--stop-at', type=int, default=0,
+                   help='Start no run that could take reported input tokens in --output past this')
+    p.add_argument('--label', default='', help='Stored with each row, to tell runs apart when merging')
     args = p.parse_args()
+    args.not_run_log = lambda: args.output.with_suffix('.not-run.jsonl')
     why = preflight()
     if why:
         print(f'live eval not run: {why}', file=sys.stderr)
@@ -250,16 +284,57 @@ def main():
             done.add((r['rep'], r['task'], r['arm']))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     plan = [x for x in schedule(args.tasks, args.runs, args.seed) if x[2] in args.arms and x not in done]
+    retry = []
     for i, (rep, task, arm) in enumerate(plan, 1):
-        row = run_one(args, bundle, rep, task, arm)
-        with args.output.open('a') as f:
-            f.write(json.dumps(row) + '\n')
-        print(f'[{i}/{len(plan)}] rep {rep} {task}/{arm}: {row["status"]}'
-              f'{" (" + row["failure_reason"] + ")" if row["failure_reason"] else ""}; '
-              f'{row["tool_calls"]} calls, {row["tree_reads"]} reads ({row["diff_reads"]} diffs), '
-              f'{row["observation_bytes"]} obs bytes, in {row["input_tokens"]} out {row["output_tokens"]} tokens, '
-              f'{row["wall_s"]}s', flush=True)
+        if over_budget(args):
+            return 0
+        if not record(args, run_one(args, bundle, rep, task, arm), f'{i}/{len(plan)}'):
+            retry.append((rep, task, arm))
+    # Runs the Space kept from starting, or that lost the window mid-run, once more.
+    for i, (rep, task, arm) in enumerate(retry, 1):
+        if over_budget(args):
+            return 0
+        record(args, run_one(args, bundle, rep, task, arm), f'retry {i}/{len(retry)}')
     return 0
+
+
+def spent(path):
+    """Input tokens the provider reported for every run in `path`."""
+    if not path.exists():
+        return 0
+    return sum(json.loads(l).get('input_tokens') or 0 for l in path.read_text().splitlines() if l.strip())
+
+
+def over_budget(args):
+    """Whether the next run could pass --stop-at (the costliest run so far as its estimate)."""
+    if not args.stop_at:
+        return False
+    rows = [json.loads(l) for l in args.output.read_text().splitlines() if l.strip()] if args.output.exists() else []
+    worst = max((r.get('input_tokens') or 0 for r in rows), default=0)
+    total = spent(args.output)
+    if total + worst > args.stop_at:
+        print(f'stopping: {total} input tokens spent, next run could pass {args.stop_at}', flush=True)
+        return True
+    return False
+
+
+def record(args, row, where):
+    """Logs a run; False if it should be retried at the end."""
+    if row.get('not_run'):
+        with args.not_run_log().open('a') as f:
+            f.write(json.dumps(row) + '\n')
+        print(f'[{where}] rep {row["rep"]} {row["task"]}/{row["arm"]}: not run, window unreachable for '
+              f'{row["waited_s"]}s (no tokens spent)', flush=True)
+        return False
+    with args.output.open('a') as f:
+        f.write(json.dumps(row) + '\n')
+    print(f'[{where}] rep {row["rep"]} {row["task"]}/{row["arm"]}: {row["status"]}'
+          f'{" (" + row["failure_reason"] + ")" if row["failure_reason"] else ""}; '
+          f'{row["tool_calls"]} calls, {row["tree_reads"]} reads ({row["diff_reads"]} diffs), '
+          f'{row["observation_bytes"]} obs bytes, in {row["input_tokens"]} out {row["output_tokens"]} tokens, '
+          f'{row["wall_s"]}s (waited {row["waited_s"]}s)', flush=True)
+    return row['failure_reason'] != 'window_off_space'
+
 
 
 if __name__ == '__main__':
