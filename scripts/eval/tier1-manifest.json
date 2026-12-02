@@ -14,7 +14,7 @@
     "src/main.zig",
     "src/repl.zig"
   ],
-  "test_count_baseline": 4349,
+  "test_count_baseline": 4365,
   "test_count_slack": 25,
   "boot_baseline_comment": "ADR 0381: per-case counts from scripts/check-boot-plan.py (boot marks = blocking phases, and security/git spawns before ready). A ratchet like test_count_baseline, pointing the other way: a count may go down, never up. Lower it when the check notes a drop.",
   "boot_baseline": {
