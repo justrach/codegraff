@@ -1,6 +1,6 @@
 // The live utility eval's fixture app (LIVE.md): the five synthetic tasks of
-// fixture.py, plus two multi-step tasks (a checklist and a keypad
-// calculator), as real AppKit controls that
+// fixture.py, plus multi-step tasks (a checklist, a keypad calculator, and a
+// large task tracker of a few hundred elements), as real AppKit controls that
 // nanocua reads through Accessibility. Only made-up content; no files, network
 // or documents. Every change is written to --state as JSON, which the eval's
 // checks read instead of the agent's own claim.
@@ -22,6 +22,7 @@ final class State {
     var doneAt: Double? = nil
     var events: [[String: Any]] = []
     var items: [String] = []
+    var tracker: [[String: Any]] = []
 
     func record(_ kind: String, _ target: String, _ detail: String = "") {
         events.append(["t": Date().timeIntervalSince1970, "kind": kind, "target": target, "detail": detail])
@@ -38,6 +39,7 @@ final class State {
     func save() {
         guard !statePath.isEmpty else { return }
         var out: [String: Any] = ["case": caseName, "done": done, "events": events, "items": items, "pid": getpid()]
+        if !tracker.isEmpty { out["tracker"] = tracker }
         if let t = doneAt { out["done_at"] = t }
         if let data = try? JSONSerialization.data(withJSONObject: out) {
             let tmp = statePath + ".tmp"
@@ -93,6 +95,10 @@ final class LabeledButton: NSView {
     override func mouseDown(with event: NSEvent) { onPress(text) }
 }
 
+final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 final class Controller: NSObject {
     let stack = NSStackView()
     var input: NSTextField? = nil
@@ -109,6 +115,7 @@ final class Controller: NSObject {
         case "toggle": return "Preferences"
         case "checklist": return "Groceries"
         case "keypad": return "Keypad"
+        case "tracker": return "Tracker"
         default: return "Fixture"
         }
     }
@@ -166,6 +173,8 @@ final class Controller: NSObject {
                 for key in row { line.addArrangedSubview(NSButton(title: key, target: self, action: #selector(key(_:)))) }
                 stack.addArrangedSubview(line)
             }
+        case "tracker":
+            buildTracker()
         default:
             stack.addArrangedSubview(label("Unknown case"))
         }
@@ -269,7 +278,131 @@ final class Controller: NSObject {
         }
         result?.stringValue = entry
         state.items = [entry]
-        state.finish(entry == "100")
+        state.finish(entry == "126")
+    }
+
+    // The tracker: 8 projects of 7 made-up tasks, each row a Done checkbox,
+    // title, owner, due date and Edit button, and a Details form below.
+    static let projects = ["Atlas", "Beacon", "Comet", "Delta", "Ember", "Fjord", "Grove", "Harbor"]
+    static let titles = [
+        ["Write release notes", "Plan sprint review", "Update style guide", "Audit icons", "Review onboarding", "Draft roadmap", "Clean backlog"],
+        ["Fix login timeout", "Rotate test keys", "Profile startup", "Triage crash reports", "Update help pages", "Tune cache sizes", "Prune feature flags"],
+        ["Migrate billing tables", "Archive old invoices", "Add export button", "Index search terms", "Review data retention", "Split payments module", "Write schema docs"],
+        ["Order demo hardware", "Book venue", "Print badges", "Send invitations", "Plan catering", "Record keynote", "Collect feedback"],
+        ["Refresh logo", "Shoot product photos", "Edit launch video", "Write blog post", "Prepare press kit", "Translate captions", "Update banners"],
+        ["Hire QA lead", "Interview designers", "Plan offsite", "Update handbook", "Run survey", "Review benefits", "Schedule training"],
+        ["Renew certificates", "Patch build agents", "Move backups", "Test failover", "Upgrade database", "Review alerts", "Document runbooks"],
+        ["Close Q1 books", "Reconcile accounts", "Prepare budget", "Review vendors", "File expenses", "Plan audit", "Update forecasts"],
+    ]
+    static let owners = ["Ari", "Bo", "Cy", "Eli", "Fay", "Gus", "Hal"]
+    var rowViews: [(done: NSButton, owner: NSTextField, due: NSTextField)] = []
+    var status: NSTextField? = nil
+    var editing: Int? = nil
+    var editingLabel: NSTextField? = nil
+    var ownerField: NSTextField? = nil
+    var dueField: NSTextField? = nil
+
+    func buildTracker() {
+        stack.addArrangedSubview(label("Team tracker: projects and their tasks."))
+        let st = label(""); status = st
+        stack.addArrangedSubview(st)
+        let doc = NSStackView()
+        doc.orientation = .vertical
+        doc.alignment = .leading
+        doc.spacing = 6
+        var i = 0
+        for (p, project) in Controller.projects.enumerated() {
+            let box = NSBox()
+            box.title = project
+            let rows = NSStackView()
+            rows.orientation = .vertical
+            rows.alignment = .leading
+            for (t, title) in Controller.titles[p].enumerated() {
+                let owner = Controller.owners[(p + t) % Controller.owners.count]
+                let due = String(format: "2027-%02d-%02d", 1 + p % 6, 3 + t * 3)
+                state.tracker.append(["project": project, "title": title, "owner": owner, "due": due, "done": false])
+                let row = NSStackView()
+                row.orientation = .horizontal
+                let done = NSButton(checkboxWithTitle: "Done", target: self, action: #selector(markDone(_:)))
+                done.tag = i
+                let ownerLabel = label(owner)
+                let dueLabel = label(due)
+                let edit = NSButton(title: "Edit", target: self, action: #selector(edit(_:)))
+                edit.tag = i
+                for v in [done, label(title), ownerLabel, dueLabel, edit] as [NSView] { row.addArrangedSubview(v) }
+                rows.addArrangedSubview(row)
+                rowViews.append((done, ownerLabel, dueLabel))
+                i += 1
+            }
+            box.contentView = rows
+            doc.addArrangedSubview(box)
+        }
+        let flipped = FlippedView()
+        flipped.translatesAutoresizingMaskIntoConstraints = false
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        flipped.addSubview(doc)
+        NSLayoutConstraint.activate([
+            doc.leadingAnchor.constraint(equalTo: flipped.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: flipped.trailingAnchor),
+            doc.topAnchor.constraint(equalTo: flipped.topAnchor),
+            doc.bottomAnchor.constraint(equalTo: flipped.bottomAnchor),
+        ])
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.documentView = flipped
+        flipped.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 360).isActive = true
+        scroll.widthAnchor.constraint(equalToConstant: 620).isActive = true
+        stack.addArrangedSubview(scroll)
+        let details = NSBox()
+        details.title = "Details"
+        let form = NSStackView()
+        form.orientation = .vertical
+        form.alignment = .leading
+        let el = label("Editing: none"); editingLabel = el
+        let of = field("Owner"); ownerField = of
+        let df = field("Due date"); dueField = df
+        form.addArrangedSubview(el)
+        form.addArrangedSubview(of)
+        form.addArrangedSubview(df)
+        form.addArrangedSubview(NSButton(title: "Save", target: self, action: #selector(save)))
+        details.contentView = form
+        stack.addArrangedSubview(details)
+        renderStatus()
+    }
+
+    func renderStatus() {
+        let done = state.tracker.filter { ($0["done"] as? Bool) == true }.count
+        status?.stringValue = "\(state.tracker.count) tasks, \(done) done"
+    }
+
+    func trackerTitle(_ i: Int) -> String { state.tracker[i]["title"] as? String ?? "" }
+
+    @objc func markDone(_ sender: NSButton) {
+        let i = sender.tag
+        state.tracker[i]["done"] = sender.state == .on
+        renderStatus()
+        state.record("press", "Done", trackerTitle(i))
+    }
+
+    @objc func edit(_ sender: NSButton) {
+        let i = sender.tag
+        editing = i
+        editingLabel?.stringValue = "Editing: " + trackerTitle(i)
+        ownerField?.stringValue = state.tracker[i]["owner"] as? String ?? ""
+        dueField?.stringValue = state.tracker[i]["due"] as? String ?? ""
+        state.record("press", "Edit", trackerTitle(i))
+    }
+
+    @objc func save() {
+        guard let i = editing else { state.record("press", "Save", ""); return }
+        let owner = (ownerField?.stringValue ?? "").trimmingCharacters(in: .whitespaces)
+        let due = (dueField?.stringValue ?? "").trimmingCharacters(in: .whitespaces)
+        state.tracker[i]["owner"] = owner
+        state.tracker[i]["due"] = due
+        rowViews[i].owner.stringValue = owner
+        rowViews[i].due.stringValue = due
+        state.record("press", "Save", trackerTitle(i))
     }
 
     func render() {

@@ -172,16 +172,44 @@ class SuccessTest(unittest.TestCase):
 
     def test_keypad_needs_the_chain_not_the_number(self):
         def st(keys, shown):
-            return {'done': shown == '100', 'items': [shown], 'events': [{'kind': 'press', 'target': k} for k in keys]}
-        self.assertTrue(lt.app_succeeded('keypad', st(list('25+17=×3=−26='), '100')))
-        self.assertTrue(lt.app_succeeded('keypad', st(list('9C25+17×3−26='), '100')))
-        self.assertFalse(lt.app_succeeded('keypad', st(list('100'), '100')))
+            return {'done': shown == '126', 'items': [shown], 'events': [{'kind': 'press', 'target': k} for k in keys]}
+        self.assertTrue(lt.app_succeeded('keypad', st(list('25+17=×3='), '126')))
+        self.assertTrue(lt.app_succeeded('keypad', st(list('9C25+17×3='), '126')))
+        self.assertFalse(lt.app_succeeded('keypad', st(list('126'), '126')))
+
+    def test_tracker_tasks_read_the_rows(self):
+        rows = [dict(title=t, owner='Bo', due='2027-01-03', done=False)
+                for t in ('Write release notes', 'Fix login timeout', 'Migrate billing tables', 'Audit icons')]
+
+        def st(changes, presses):
+            r = [dict(x) for x in rows]
+            for i, k, v in changes:
+                r[i][k] = v
+            return {'done': False, 'tracker': r, 'events': [{'kind': 'press', 'target': t, 'detail': d} for t, d in presses]}
+        good = st([(0, 'done', True), (1, 'done', True)], [('Done', 'Write release notes'), ('Done', 'Fix login timeout')])
+        self.assertTrue(lt.app_succeeded('tracker_done', good))
+        self.assertFalse(lt.wrong_press('tracker_done', good))
+        extra = st([(0, 'done', True), (1, 'done', True), (3, 'done', True)],
+                   [('Done', 'Write release notes'), ('Done', 'Fix login timeout'), ('Done', 'Audit icons')])
+        self.assertFalse(lt.app_succeeded('tracker_done', extra))
+        self.assertTrue(lt.wrong_press('tracker_done', extra))
+        edited = st([(2, 'owner', 'Dana'), (2, 'due', '2027-03-15')],
+                    [('Edit', 'Migrate billing tables'), ('Save', 'Migrate billing tables')])
+        self.assertTrue(lt.app_succeeded('tracker_edit', edited))
+        unsaved = st([(2, 'owner', 'Dana'), (2, 'due', '2027-03-15')], [('Edit', 'Migrate billing tables')])
+        self.assertFalse(lt.app_succeeded('tracker_edit', unsaved))
+        wrong = st([(3, 'owner', 'Dana')], [('Edit', 'Audit icons'), ('Save', 'Audit icons')])
+        self.assertFalse(lt.app_succeeded('tracker_edit', wrong))
+        self.assertTrue(lt.wrong_press('tracker_edit', wrong))
 
     def test_answers(self):
         self.assertTrue(lt.answer_correct('checklist', '1. eggs\n2. bread'))
         self.assertFalse(lt.answer_correct('checklist', 'bread, eggs'))
-        self.assertTrue(lt.answer_correct('keypad', 'The display shows 100.'))
-        self.assertFalse(lt.answer_correct('keypad', '1000'))
+        self.assertTrue(lt.answer_correct('keypad', 'The display shows 126.'))
+        self.assertFalse(lt.answer_correct('keypad', '1260'))
+        self.assertTrue(lt.answer_correct('tracker_done', 'Status: 56 tasks, 2 done'))
+        self.assertFalse(lt.answer_correct('tracker_done', '56 tasks, 12 done'))
+        self.assertTrue(lt.answer_correct('tracker_edit', 'Owner Dana, due 2027-03-15.'))
         self.assertTrue(lt.answer_correct('toggle', 'Auto save is on.'))
 
 
@@ -233,6 +261,36 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(plan, live.schedule(['a', 'b', 'c'], 4, seed=1))
 
 
+class WaitTest(unittest.TestCase):
+    def test_waits_without_spending_and_gives_up_at_the_limit(self):
+        t = [0.0]
+        sleep = lambda s: t.__setitem__(0, t[0] + s)
+        clock = lambda: t[0]
+        answers = iter([False] * 3 + [False, True])
+        self.assertEqual(live.wait_reachable(None, 1, 45, 1200, check=lambda: next(answers), sleep=sleep, clock=clock),
+                         (True, 93.0))
+        t[0] = 0.0
+        ok, waited = live.wait_reachable(None, 1, 45, 1200, check=lambda: False, sleep=sleep, clock=clock)
+        self.assertFalse(ok)
+        self.assertGreaterEqual(waited, 1200)
+        t[0] = 0.0
+        self.assertEqual(live.wait_reachable(None, 1, 45, 1200, check=lambda: True, sleep=sleep, clock=clock), (True, 0.0))
+
+
+class BudgetTest(unittest.TestCase):
+    def test_stops_before_a_run_could_pass_the_limit(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'r.jsonl'
+            args = SimpleNamespace(output=out, stop_at=1000)
+            self.assertFalse(live.over_budget(args))
+            out.write_text(json.dumps({'input_tokens': 300}) + '\n' + json.dumps({'input_tokens': 200}) + '\n')
+            self.assertFalse(live.over_budget(args))  # 500 spent; the next could reach 800
+            out.write_text(out.read_text() + json.dumps({'input_tokens': 300}) + '\n')
+            self.assertTrue(live.over_budget(args))  # 800 spent; the next could reach 1100
+            self.assertFalse(live.over_budget(SimpleNamespace(output=out, stop_at=0)))
+
+
 class StatsTest(unittest.TestCase):
     def test_wilson(self):
         lo, hi = la.wilson(5, 5)
@@ -264,6 +322,22 @@ class StatsTest(unittest.TestCase):
         self.assertIn('Not distinguishable from noise', text)
         self.assertIn('## Harness errors by reason (excluded)', text)
         self.assertIn('| transient_failure | 1 | 0 |', text)
+
+    def test_runs_merge_without_crossing_and_retries_replace_harness_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / 'a.jsonl', Path(tmp) / 'b.jsonl'
+            base = dict(rep=0, task='keypad', passed=True, status='pass', failure_reason=None, tool_calls=3,
+                        tree_reads=2, diff_reads=0, observation_bytes=900, input_tokens=100, output_tokens=5,
+                        wall_s=1.0, capture_ms=10, observation_bytes_per_read=[600, 300])
+            lost = dict(base, arm='compact', status='harness_error', passed=False, failure_reason='window_off_space')
+            a.write_text('\n'.join(json.dumps(r) for r in (dict(base, arm='default'), lost, dict(base, arm='compact'))))
+            b.write_text('\n'.join(json.dumps(dict(base, arm=x)) for x in ('default', 'compact')))
+            rows = la.load(a, 'r1') + la.load(b, 'r2')
+            self.assertEqual(len(rows), 4)
+            self.assertEqual(len(la.paired(rows)), 2)
+            text = la.report(rows, groups={'multi': {'keypad'}})
+            self.assertIn('### Paired: multi (keypad)', text)
+            self.assertIn('| keypad | compact | 600 (600–600) | 300 (300–300) |', text)
 
 
 if __name__ == '__main__':

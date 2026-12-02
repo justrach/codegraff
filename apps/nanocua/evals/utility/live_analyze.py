@@ -78,15 +78,28 @@ def pct(x):
     return f'{100 * x:.0f}%'
 
 
-def load(path):
-    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+def load(path, label=''):
+    """A run's rows, tagged with `label`. A run retried after a harness error
+    keeps its last non-harness attempt."""
+    rows = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    kept = {}
+    for r in rows:
+        r['run'] = label
+        key = (r['rep'], r['task'], r['arm'])
+        if key not in kept or kept[key]['status'] == 'harness_error' or r['status'] != 'harness_error':
+            kept[key] = r
+    attempts = len(rows)
+    out = list(kept.values())
+    for r in out:
+        r['_attempts'] = attempts
+    return out
 
 
 def paired(rows):
-    """{(rep, task): {arm: row}} for pairs where neither arm was a harness error."""
+    """{(run, rep, task): {arm: row}} for pairs where neither arm was a harness error."""
     by = {}
     for r in rows:
-        by.setdefault((r['rep'], r['task']), {})[r['arm']] = r
+        by.setdefault((r.get('run', ''), r['rep'], r['task']), {})[r['arm']] = r
     return {k: v for k, v in by.items() if all(a in v and v[a]['status'] != 'harness_error' for a in ARMS)}
 
 
@@ -94,13 +107,14 @@ def per_read_ms(rows):
     return [ms for r in rows for ms in r.get('capture_ms_per_read', [])]
 
 
-def report(rows, title='Live format comparison'):
+def report(rows, title='Live format comparison', groups=None):
     tasks = sorted({r['task'] for r in rows})
     valid = [r for r in rows if r['status'] != 'harness_error']
     out = [f'# {title}', '']
     out.append(f'{len(rows)} runs, {len(rows) - len(valid)} harness errors (excluded from pass rates).')
-    out.append(f'Total input tokens {sum(r.get("input_tokens") or 0 for r in rows):,}, '
-               f'output tokens {sum(r.get("output_tokens") or 0 for r in rows):,} (as reported by the provider).')
+    out.append(f'Input tokens in these runs {sum(r.get("input_tokens") or 0 for r in rows):,}, '
+               f'output tokens {sum(r.get("output_tokens") or 0 for r in rows):,} (as reported by the provider; '
+               f'attempts replaced by a retry are not counted here).')
     out.append('')
     out.append('## Pass rate and cost per run')
     out.append('')
@@ -119,27 +133,22 @@ def report(rows, title='Live format comparison'):
                        f'{med_range([r["diff_reads"] for r in g])} | {med_range([r["observation_bytes"] for r in g])} | '
                        f'{med_range([r.get("input_tokens") for r in g])} | {med_range([r.get("output_tokens") for r in g])} | '
                        f'{med_range([r["wall_s"] for r in g])} | {med_range(per_read_ms(g))} |')
-    pairs = paired(rows)
-    out += ['', '## Paired comparison (compact vs lines, same task and repetition)', '']
-    outcome = [(int(v['default']['passed']), int(v['compact']['passed'])) for v in pairs.values()]
-    b, c, p = mcnemar(outcome)
-    lo, hi = bootstrap_diff(outcome)
-    diff = sum(cc - d for d, cc in outcome) / len(outcome) if outcome else 0
-    out.append(f'{len(pairs)} complete pairs. Pass/fail: lines-only passes {b}, compact-only passes {c}, '
-               f'exact McNemar p = {p:.3f}; pass-rate difference (compact − lines) {100 * diff:+.0f} points, '
-               f'paired bootstrap 95% CI [{100 * lo:+.0f}, {100 * hi:+.0f}].')
-    out.append('')
-    out.append('| Metric | Compact lower | Compact higher | Ties | Sign test p | Median compact/lines ratio |')
-    out.append('| --- | --- | --- | --- | --- | --- |')
-    for key, name in (('tool_calls', 'Tool calls'), ('tree_reads', 'Tree reads'), ('observation_bytes', 'Observation bytes'),
-                      ('input_tokens', 'Input tokens'), ('output_tokens', 'Output tokens'), ('wall_s', 'Wall time'),
-                      ('capture_ms', 'Capture time (all reads)')):
-        ps = [(v['default'].get(key), v['compact'].get(key)) for v in pairs.values()]
-        ps = [(d, cc) for d, cc in ps if d is not None and cc is not None]
-        lower, higher, ties, sp = sign_test(ps)
-        ratios = [cc / d for d, cc in ps if d]
-        ratio = f'{statistics.median(ratios):.2f}' if ratios else '–'
-        out.append(f'| {name} | {lower} | {higher} | {ties} | {sp:.3f} | {ratio} |')
+    out += paired_section(rows, '## Paired comparison (compact vs lines, same task and repetition)')
+    for name, members in (groups or {}).items():
+        sub = [r for r in rows if r['task'] in members]
+        if sub:
+            out += paired_section(sub, f'### Paired: {name} ({", ".join(sorted(members))})')
+    out += ['', '## Observation size per read', '', 'Median bytes of the first read and of later reads, per run.', '',
+            '| Task | Arm | First read | Later reads | Later reads that were diffs |', '| --- | --- | --- | --- | --- |']
+    for task in tasks:
+        for arm in ARMS:
+            g = [r for r in valid if r['arm'] == arm and r['task'] == task and r.get('observation_bytes_per_read')]
+            if not g:
+                continue
+            first = [r['observation_bytes_per_read'][0] for r in g]
+            later = [b for r in g for b in r['observation_bytes_per_read'][1:]]
+            diffs = sum(r['diff_reads'] for r in g)
+            out.append(f'| {task} | {LABEL[arm]} | {med_range(first)} | {med_range(later)} | {diffs}/{len(later)} |')
     for heading, kind in (('Task failures by reason', 'task_failure'), ('Harness errors by reason (excluded)', 'harness_error')):
         out += ['', f'## {heading}', '']
         counts = {a: Counter(r['failure_reason'] for r in rows if r['arm'] == a and r['status'] == kind) for a in ARMS}
@@ -150,9 +159,36 @@ def report(rows, title='Live format comparison'):
             out.append(f'| {reason} | ' + ' | '.join(str(counts[a][reason]) for a in ARMS) + ' |')
         if not reasons:
             out.append('| (none) | ' + ' | '.join('0' for _ in ARMS) + ' |')
-    out += ['', '## Verdict', '']
-    out.append(verdict(b, c, p, len(pairs)))
     return '\n'.join(out) + '\n'
+
+
+METRICS = (('tool_calls', 'Tool calls'), ('tree_reads', 'Tree reads'), ('observation_bytes', 'Observation bytes'),
+           ('input_tokens', 'Input tokens'), ('output_tokens', 'Output tokens'), ('wall_s', 'Wall time'),
+           ('capture_ms', 'Capture time (all reads)'))
+
+
+def paired_section(rows, heading):
+    out = ['', heading, '']
+    pairs = paired(rows)
+    outcome = [(int(v['default']['passed']), int(v['compact']['passed'])) for v in pairs.values()]
+    b, c, p = mcnemar(outcome)
+    lo, hi = bootstrap_diff(outcome)
+    diff = sum(cc - d for d, cc in outcome) / len(outcome) if outcome else 0
+    out.append(f'{len(pairs)} complete pairs. Pass/fail: lines-only passes {b}, compact-only passes {c}, '
+               f'exact McNemar p = {p:.3f}; pass-rate difference (compact − lines) {100 * diff:+.0f} points, '
+               f'paired bootstrap 95% CI [{100 * lo:+.0f}, {100 * hi:+.0f}].')
+    out.append('')
+    out.append('| Metric | Compact lower | Compact higher | Ties | Sign test p | Median compact/lines ratio |')
+    out.append('| --- | --- | --- | --- | --- | --- |')
+    for key, name in METRICS:
+        ps = [(v['default'].get(key), v['compact'].get(key)) for v in pairs.values()]
+        ps = [(d, cc) for d, cc in ps if d is not None and cc is not None]
+        lower, higher, ties, sp = sign_test(ps)
+        ratios = [cc / d for d, cc in ps if d]
+        ratio = f'{statistics.median(ratios):.2f}' if ratios else '–'
+        out.append(f'| {name} | {lower} | {higher} | {ties} | {sp:.3f} | {ratio} |')
+    out += ['', verdict(b, c, p, len(pairs))]
+    return out
 
 
 def verdict(b, c, p, n):
@@ -169,11 +205,17 @@ def verdict(b, c, p, n):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('results', type=Path)
+    p.add_argument('results', type=Path, nargs='+', help='One JSONL per run; pairs never cross runs')
+    p.add_argument('--labels', nargs='+', help='A label per results file')
+    p.add_argument('--group', action='append', default=[], metavar='NAME=TASK,TASK',
+                   help='Also compare these tasks on their own')
     p.add_argument('--output', type=Path)
     p.add_argument('--title', default='Live format comparison')
     args = p.parse_args()
-    text = report(load(args.results), args.title)
+    labels = args.labels or [str(i + 1) for i in range(len(args.results))]
+    rows = [r for path, label in zip(args.results, labels) for r in load(path, label)]
+    groups = {g.split('=', 1)[0]: set(g.split('=', 1)[1].split(',')) for g in args.group}
+    text = report(rows, args.title, groups)
     if args.output:
         args.output.write_text(text)
     print(text)

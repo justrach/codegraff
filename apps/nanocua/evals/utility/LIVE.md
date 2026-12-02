@@ -20,9 +20,12 @@ compact arm gets the server's own diffs; the lines arm never gets one.
 - `live_fixture.swift`: the eval's own app, built and launched by the runner
   for each run (`open -g -n -F`: a new instance, in the background, without
   taking focus) and quit after it. Only made-up content. It holds the five tasks
-  of `fixture.py` with their prompts unchanged, and two multi-step tasks:
-  `checklist` (add three items, remove one, read the list back) and `keypad`
-  (a chain of operations on a button calculator).
+  of `fixture.py` with their prompts unchanged, and four multi-step tasks:
+  `checklist` (add three items, remove one, read the list back), `keypad` (a
+  chain of operations on a button calculator), and on a large tracker window
+  (8 groups of 7 task rows, a status line and a form: about 300 elements,
+  10 KB as lines) `tracker_done` (mark two tasks done, read the status) and
+  `tracker_edit` (edit a task through the form, save, read its row back).
 - `nanocua-eval-driver` (`zig build live-eval`): nanocua's `mcp.Hub`, tool
   catalog and macOS backend over stdio, with input on for its one connection.
   `eval_confine.zig` pins every call to the fixture's pid and refuses
@@ -40,7 +43,7 @@ and lists recent files under its File menu.
 
 Every pass needs the fixture's own state file to show the goal reached
 (checklist: the items added, then `milk` removed; keypad: the key chain, not
-just `100`), a clean exit within the run's caps, and a correct final answer.
+just `126`; tracker: the rows themselves, and no other row touched), a clean exit within the run's caps, and a correct final answer.
 The five fixture tasks also need a read taken **after** the app reached success
 that shows it (in either format), as in `fixture.py`. Failure reasons, first
 that applies: `cap_hit` (model-call, tool-call or wall-time cap), `wrong_element`
@@ -51,9 +54,18 @@ the latest tree didn't hand out), `could_not_find`, `unverified_or_wrong_answer`
 quota or transient failures, accessibility failures) are left out of pass
 rates and counted on their own.
 
+Before each run the runner checks, from the window list alone and without
+spending tokens, that the fixture's window is on the user's current Space and
+the screen is unlocked. If not, it waits and checks again (`--poll`, every 45 s,
+for up to `--wait-limit`, 20 minutes). It never switches Spaces or takes focus. A
+run that still can't start is logged as not run (`<output>.not-run.jsonl`) and
+retried once at the end, as is a run that lost the window mid-run
+(`window_off_space`, a harness error). `--stop-at N` starts no run that could
+take the reported input tokens in `--output` past N.
+
 Per run it records pass/fail, tool calls, tree reads and how many were diffs,
-observation bytes, all reply bytes, the provider's reported input and output
-tokens, wall time, per-read capture time (driver round trip), and the failure
+observation bytes (in total and per read), all reply bytes, the provider's
+reported input and output tokens, wall time, per-read capture time (driver round trip), and the failure
 reason. It keeps sizes, timings and error categories, never observation text,
 transcripts or answers.
 
@@ -66,8 +78,12 @@ zig build live-eval
 python3 -m unittest discover -s evals/utility -p 'test_live.py' -v
 python3 evals/utility/live.py --graff "$(command -v graff)" --model PROVIDER/MODEL \
   --runs 5 --output .zig-cache/live-format.jsonl
-python3 evals/utility/live_analyze.py .zig-cache/live-format.jsonl
+python3 evals/utility/live_analyze.py .zig-cache/live-format.jsonl \
+  --group "large window=tracker_done,tracker_edit"
 ```
+
+`live_analyze.py` takes several result files (`--labels` names them); pairs
+never cross files, and a retried run replaces its harness-error attempt.
 
 Runs use graff's configured provider and cost what it costs; each run is
 graff's whole agent (its system prompt and tool catalog), not just the
