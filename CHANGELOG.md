@@ -10,23 +10,30 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
-## Unreleased
+## v0.302.74.89
+
+### Swarm
+
+- A `/swarm` turn's agent cap now lasts until your next own prompt. The wake that reports a parked swarm's workers, a `&` side request, an `@agent` steer and a follow-up typed while the turn ran used to lift it, so the root could launch past N after the first wake. `--json` follows the same rule (#1967, ADR 0383).
+- A dependent `after_first` launch is counted against the swarm cap when it registers, and a refused batch says how many agents are still running and how many can start now instead of asking to merge pieces (#1967, ADR 0383).
+- The swarm brief covers dependent steps (swarm the independent wave first), shared constraints in the batch fields, staying inside the goal, merging kept branches and retrying only failures marked safe, and is shorter than before. Swarm turns leave a trace note with the requested and effective N, and `--json` emits a `swarm` event naming both as the turn starts (#1967, ADR 0383).
 
 ### Subagents
 
-- Batches check model-call headroom and dependent workers’ routes before launch; joined reports also flag overlapping edits in a shared checkout (ADR 0383).
-- A `/swarm` turn's agent cap now lasts until your next own prompt. The wake that reports a parked swarm's workers, a `&` side request, an `@agent` steer and a follow-up typed while the turn ran used to lift it, so the root could launch past N after the first wake. `--json` follows the same rule (ADR 0383).
-- A dependent `after_first` launch is counted against the swarm cap when it registers, and a refused batch says how many agents are still running and how many can start now instead of asking to merge pieces (ADR 0383).
-- `agent_output` with `ids` starts with one outcome line (`3 completed, 1 failed (ids 4), 1 running (ids 5)`) and ends with a per-agent table: task, state (with whether a retry is safe), duration, tool calls, context tokens and any kept worktree, plus a line for each path two kept worktrees both changed. Every report header names its task (ADR 0383).
-- Worktree subagents are told to commit their changes on their branch before reporting, and a kept worktree's line says whether it is committed or only has uncommitted changes and lists the changed paths, so merging the branch brings the work along (ADR 0383).
-- A subagent that ends with an empty answer hands back its earlier text and tool evidence, marked unverified, instead of only "finished without a report" (ADR 0383).
-- A subagent batch's tasks can each set their own `agent`, `isolation`, `effort` and `tier`, so a read-only reviewer and writers in worktrees can run in one batch (ADR 0383).
-- The swarm brief covers dependent steps (swarm the independent wave first), shared constraints in the batch fields, staying inside the goal, merging kept branches and retrying only failures marked safe, and is shorter than before. Swarm turns leave a trace note with the requested and effective N, and `--json` emits a `swarm` event naming both (ADR 0383).
+- `agent_output` with `ids` starts with one outcome line (`3 completed, 1 failed (ids 4), 1 running (ids 5)`) and ends with a per-agent table: task, state (with whether a retry is safe), duration, tool calls, context tokens and any kept worktree, plus a line for each path two kept worktrees both changed. Every report header names its task (#1967, ADR 0383).
+- Worktree subagents are told to commit their changes on their branch before reporting, and a kept worktree's line says whether it is committed or only has uncommitted changes and lists the changed paths, so merging the branch brings the work along (#1967, ADR 0383).
+- A subagent that ends with an empty answer hands back its earlier text and tool evidence, marked unverified, instead of only "finished without a report" (#1967, ADR 0383).
+- A subagent batch's tasks can each set their own `agent`, `isolation`, `effort` and `tier`, so a read-only reviewer and writers in worktrees can run in one batch (#1967, ADR 0383).
+- A batch starts only if a finite model-call budget has room for it: two calls per member, including a `then_first` consumer, plus two for the root. The check is made at admission; no calls are reserved (#1972, ADR 0383).
+- Agents sharing the checkout record the paths they change with `edit_file` and `write_file`, and joined reports flag a path two of them both changed, as they already do for kept worktrees. Reads and shell writes are not tracked (#1972, ADR 0383).
+- A dependent batch checks that every `then_first` source runs on the consumer's model and credential route before any worker starts, and names the source to align when one does not (#1972, ADR 0383).
 
 ### Sign-in
 
-- An expired ChatGPT plan sign-in that could not be renewed is no longer sent. The route answers such a token with a bare `400 Bad Request`, which graff reported as an unexpected provider error with no way forward. graff now reads the expiry from the saved sign-in and takes the path a rejected token takes: the one renewal attempt, the browser sign-in in an interactive session (ADR 0253), and otherwise an authentication failure that says to sign in again with `graff login chatgpt-new`, with the same `auth_required` data over ACP. When renewal only failed for now, the message says so and suggests trying again (ADR 0384).
-- `graff models` and `graff refresh` say the ChatGPT sign-in has expired instead of "the provider answered HTTP 400", and skip the request.
+- An expired ChatGPT plan sign-in that could not be renewed is no longer sent. The route answers such a token with a bare `400 Bad Request`, which graff reported as an unexpected provider error with no way forward. graff now reads the expiry from the saved sign-in and takes the path a rejected token takes: the one renewal attempt, the browser sign-in in an interactive session (ADR 0253), and otherwise an authentication failure that says to sign in again with `graff login chatgpt-new`, with the same `auth_required` data over ACP. When renewal only failed for now, the message says so and suggests trying again (#1971, ADR 0384).
+- `graff models` and `graff refresh` say the ChatGPT sign-in has expired instead of "the provider answered HTTP 400", and skip the request (#1971).
+
+Changes a client could notice: the `--json` `swarm` event arrives as the turn starts, a batch over the remaining model-call budget is refused before any worker starts, and an expired plan sign-in that could not be renewed ends the turn with an authentication error instead of a provider error.
 
 ## v0.302.74.88
 
