@@ -115,9 +115,22 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
         error.OutOfMemory => return err,
     };
     if (recipe != null and (ctx.depth != 0 or ctx.batch_member or @import("worker_handoff.zig").interrupted(ctx))) return refusal(ctx.gpa, "subagent then_first: only a current direct parent request can launch this group; no workers started");
-    // Prepay every dispatch, including the final wait and its consumer. Never
-    // start a group we already know cannot fit in the run budget.
     const expected = inputs.len + @intFromBool(recipe != null);
+    if (ctx.run_budget) |budget| {
+        // Leave room for a tool turn and a reply per worker, and for the root
+        // to collect/check the work and answer. This is an admission snapshot,
+        // not prepaid calls: all requests still draw from the shared budget.
+        const per_member: u64 = 2;
+        const root_reserve: u64 = 2;
+        const required = @as(u64, @intCast(expected)) * per_member + root_reserve;
+        const remaining = budget.remaining();
+        if (budget.max_model_calls != 0 and remaining < required) return .{
+            .text = try std.fmt.allocPrint(ctx.gpa, "subagent batch: {d} model calls remain; need {d} ({d} members at {d} calls each plus {d} reserved for the root). Reduce the batch or raise --max-model-calls; no agents started", .{ remaining, required, expected, per_member, root_reserve }),
+            .is_error = true,
+        };
+    }
+    // Prepay every dispatch, including the final wait and its consumer. Never
+    // start a group we already know cannot fit in the tool budget.
     const permits = expected + @intFromBool(recipe != null);
     if (ctx.run_budget) |budget| for (1..permits) |_| {
         if (budget.toolRefusal(ctx.gpa, ctx.tracer)) |denied| return denied;
@@ -345,4 +358,29 @@ test "subagent batch reserves the aggregate budget before any job starts" {
     try std.testing.expect(denied.is_error);
     try std.testing.expect(std.mem.indexOf(u8, denied.text, "exhausted") != null);
     try std.testing.expectEqual(@as(u64, 1), budget.tool_calls.load(.acquire));
+}
+
+test "subagent batch refuses insufficient remaining model calls before any job starts" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const obj = try parse(arena.allocator(),
+        \\{"tasks":[{"description":"first","prompt":"Read a."},{"description":"second","prompt":"Read b."}],"isolation":"shared_cwd"}
+    );
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_model_calls = 6, .max_tool_calls = 1 };
+    var root = try budget.acquire(std.testing.io, 0, .root);
+    root.release();
+    _ = try budget.reserveTool(); // The outer call owns the first reservation.
+    const ctx: tools.ToolCtx = .{ .gpa = gpa, .io = std.testing.io, .client = undefined, .provider = undefined, .from_sub = false, .registry = null, .tracer = null, .approvals = null, .run_budget = &budget };
+    const denied = try exec(ctx, obj);
+    defer gpa.free(denied.text);
+    try std.testing.expect(denied.is_error);
+    try std.testing.expectEqualStrings("subagent batch: 5 model calls remain; need 6 (2 members at 2 calls each plus 2 reserved for the root). Reduce the batch or raise --max-model-calls; no agents started", denied.text);
+    try std.testing.expect(!budget.tool_exhausted.load(.acquire)); // Did not try to prepay launches.
+
+    // Exactly enough model calls passes this gate and reaches the tool ceiling.
+    budget.max_model_calls = 7;
+    const tool_denied = try exec(ctx, obj);
+    defer gpa.free(tool_denied.text);
+    try std.testing.expect(tool_denied.is_error and budget.tool_exhausted.load(.acquire));
 }
