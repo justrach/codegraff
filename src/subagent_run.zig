@@ -413,7 +413,7 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
             const tail = if (pool_seat)
                 @import("experiment_pool.zig").deliverNote(gpa, ctx.io, .{ .path = w.path, .branch = w.branch, .base = w.base })
             else
-                (std.fmt.allocPrint(gpa, "\n\n[worktree left in place after failure — path: {s}, branch: {s}]", .{ w.path, w.branch }) catch "");
+                (std.fmt.allocPrint(gpa, "\n\n[worktree left in place after failure — path: {s}, branch: {s}{s}]", .{ w.path, w.branch, treeState(gpa, ctx.io, arena, w) }) catch "");
             if (tail.len > 0) {
                 const combined = std.fmt.allocPrint(gpa, "{s}{s}", .{ out.text, tail }) catch return .{ .output = out, .usage = usage };
                 gpa.free(out.text);
@@ -425,7 +425,9 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     };
     if (std.mem.eql(u8, child_state, "completed")) live.setReport(ctx, text);
     const empty = text.len == 0;
-    const report_body = if (empty) "subagent finished without a report" else text;
+    // An empty final answer still leaves the child's earlier text and tool
+    // evidence: hand it back capped and marked unverified (ADR 0383).
+    const report_body = if (empty) (@import("subagent_recovery.zig").append(arena, "subagent finished without a report", agent.messages.items, agent.partial_text.items) catch "subagent finished without a report") else text;
     // task_prompt, not the raw `prompt`: the detail file is the record of what
     // this worker was ACTUALLY sent, so it has to show the deadline note and
     // the #381 constraint block too. Reading a report against the raw prompt
@@ -446,7 +448,7 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
             const outcome = jobs.agentWorktreeFinish(gpa, ctx.io, w);
             @import("worktree_reap.zig").reapAfterTask(gpa, ctx.io);
             if (outcome.kept) {
-                extra = std.fmt.allocPrint(gpa, "\n\n[worktree kept ({s}) — path: {s}, branch: {s}; finish is not archive — do not spawn a cleanup child]", .{ jobs.keepReasonText(outcome.reason), w.path, w.branch }) catch "";
+                extra = std.fmt.allocPrint(gpa, "\n\n[worktree kept ({s}) — path: {s}, branch: {s}{s}; finish is not archive — do not spawn a cleanup child]", .{ jobs.keepReasonText(outcome.reason), w.path, w.branch, treeState(gpa, ctx.io, arena, w) }) catch "";
                 extra_owned = extra.len > 0;
             }
         }
@@ -473,6 +475,13 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     var stamp = @import("worker_handoff.zig").stamp(agent.provider, text, ctx.joined_resume);
     if (stamp) |*s| s.start = if (framed) handback.report_open.len else 0;
     return .{ .output = .{ .text = result }, .usage = usage, .handoff_stamp = stamp };
+}
+
+/// ADR 0383: committed or dirty, and the changed paths, so the parent can
+/// merge the branch and see overlaps. Arena-owned; empty when git fails.
+fn treeState(gpa: Allocator, io: std.Io, arena: Allocator, w: jobs.AgentWorktree) []const u8 {
+    const changes = @import("worktree_changes.zig");
+    return changes.render(arena, changes.collect(gpa, io, arena, w.path, w.base));
 }
 
 /// The report still stands; only continuing this worker is lost.
