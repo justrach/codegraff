@@ -151,6 +151,7 @@ pub fn run(ctx: *Ctx) !void {
 
         // JSON lines may run a user turn, mutate the system prompt, or append a score.
         var json_request: ?std.json.Parsed(Value) = null;
+        var json_swarm: ?@import("swarm_cmd.zig").Request = null; // ADR 0383: a {"type":"swarm"} turn's N
         defer if (json_request) |*request| request.deinit();
         const base_msg: []const u8 = if (review_prompt) |rp| rp else if (slash_turn) |st| st.text else if (loop_prompt) |lp| lp else if (main_mod.json_mode) blk: {
             json_request = std.json.parseFromSlice(Value, ctx.gpa, line, .{ .allocate = .alloc_if_needed }) catch {
@@ -299,10 +300,11 @@ pub fn run(ctx: *Ctx) !void {
             if (json_controls.applyEdit(ctx.root, rtype, parsed.object)) |ok| if (!ok) continue;
             if (!json_controls.beginTurn(ctx.root, parsed.object)) continue;
             const json_turn = try @import("swarm_cmd.zig").fromJson(ctx.arena, rtype, parsed.object, text, ctx.root.tracer); // {"type":"swarm"} (ADR 0380)
-            if (json_turn.swarm) |req| ctx.root.emit(.{ .type = "swarm", .ok = true, .agents = req.agents, .requested = req.asked orelse req.agents, .text = try @import("swarm_cmd.zig").notice(ctx.arena, req, false) }); // ADR 0383
+            json_swarm = json_turn.swarm; // announced after this control block: it starts a turn, it is not an ack
             text = json_turn.text;
             break :blk text;
         } else line;
+        if (json_swarm) |req| ctx.root.emit(.{ .type = "swarm", .agents = req.agents, .requested = req.asked orelse req.agents, .text = try @import("swarm_cmd.zig").notice(ctx.arena, req, false) });
         ctx.root.review_mode = review_prompt != null;
         const parent_system_override = ctx.root.sys_override;
         if (ctx.root.review_mode)
