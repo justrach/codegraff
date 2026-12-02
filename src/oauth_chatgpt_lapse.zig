@@ -1,6 +1,6 @@
 //! ADR 0384: whether a saved ChatGPT sign-in can still be sent.
 //!
-//! OpenAI's Responses route answers an access token past `expires_at` with a
+//! The plan's Responses route answers an access token past `expires_at` with a
 //! bare 400 "Bad Request", not the 401 `invalid_token` the recovery path
 //! recognises. So graff decides locally: a record past its expiry that
 //! nothing can renew is a signed-out seat, and its requests are never sent.
@@ -24,7 +24,7 @@ pub const Lapse = enum {
     /// `earliest_refresh_at` not yet reached), not for good.
     unrenewed,
     /// Past expiry with nothing that can renew it: no refresh token, a
-    /// recorded refusal OpenAI calls unusable, or a refresh token this
+    /// recorded refusal the sign-in service calls unusable, or a refresh token this
     /// process already saw refused. Only a new sign-in helps.
     dead,
 };

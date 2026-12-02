@@ -6,7 +6,7 @@ Status: accepted 2026-12-02. Builds on 0221, 0229 and 0253.
 
 The ChatGPT sign-in (`chatgpt-new`) keeps its access token after a refused
 renewal: `recordRefreshFailure` stores the refusal, clears a refresh token
-OpenAI calls unusable, and leaves the access token in place until it expires.
+the sign-in service calls unusable, and leaves the access token in place until it expires.
 The design assumed that a request made with the token after that would be
 answered with 401 `{"detail":{"error_code":"invalid_token"}}`. That answer
 drives the existing recovery: the one forced refresh, ADR 0253's interactive
@@ -24,7 +24,7 @@ in again.
 - The saved record decides. `oauth_chatgpt.lapse.of(record, now, known_dead)`
   is `live` (not past `expires_at`, or no expiry recorded), `unrenewed` (past
   it, but a refresh token remains and no final refusal is recorded), or
-  `dead` (past it with no refresh token, a recorded refusal OpenAI calls
+  `dead` (past it with no refresh token, a recorded refusal the sign-in service calls
   unusable or `account_mismatch`, or a refresh token this process saw
   refused). A transient refusal such as `temporarily_unavailable` keeps the
   record `unrenewed`.
