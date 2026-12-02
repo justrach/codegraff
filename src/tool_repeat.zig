@@ -112,8 +112,10 @@ fn jobRunning(text: []const u8) bool {
 fn agentRunning(text: []const u8) bool {
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        if (!std.mem.startsWith(u8, line, "[agent ") or !std.mem.endsWith(u8, line, ": running]")) continue;
-        const id = line["[agent ".len .. line.len - ": running]".len];
+        // The bracket may be followed by the task label (ADR 0383).
+        const head = line[0 .. (std.mem.indexOfScalar(u8, line, ']') orelse continue) + 1];
+        if (!std.mem.startsWith(u8, head, "[agent ") or !std.mem.endsWith(u8, head, ": running]")) continue;
+        const id = head["[agent ".len .. head.len - ": running]".len];
         if (id.len > 0 and std.mem.indexOfNone(u8, id, "0123456789") == null) return true;
     }
     return false;
@@ -326,6 +328,7 @@ test "polling a subagent that is still running never counts, its finished report
     var t: Tracker = .{};
     const keys = [_][]const u8{"agent_output\n{\"id\":7}"};
     const running = [_]tools.ExecResult{.{ .text = "[agent 7: running]", .is_error = false }};
+    const labeled = [_]tools.ExecResult{.{ .text = "[agent 7: running] task: Note ALPHA", .is_error = false }};
     const many = [_]tools.ExecResult{.{ .text = "[agent 6: completed in 900ms · 2 tool call(s) · ~10 context token(s) · 0 cache-read token(s)]\n\nreport\n\n[agent 7: running]", .is_error = false }};
     const done = [_]tools.ExecResult{.{ .text = "[agent 7: completed in 1200ms · 3 tool call(s) · ~4500 context token(s) · 100 cache-read token(s)]\n\nreport", .is_error = false }};
     const lookalike = [_]tools.ExecResult{.{ .text = "[agent x: running]", .is_error = false }};
@@ -333,6 +336,7 @@ test "polling a subagent that is still running never counts, its finished report
     while (i < 2 * stop_at) : (i += 1) {
         try std.testing.expectEqual(@as(u8, 0), t.calls.note(fingerprint(&keys, &running)));
         try std.testing.expectEqual(@as(u8, 0), t.calls.note(fingerprint(&keys, &many)));
+        try std.testing.expectEqual(@as(u8, 0), t.calls.note(fingerprint(&keys, &labeled)));
     }
     try std.testing.expect(t.stopText() == null);
     try std.testing.expect(fingerprint(&keys, &lookalike) != null);

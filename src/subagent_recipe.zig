@@ -2,6 +2,7 @@
 //! Only the parent declares work. No jobs, waits or permission checks live here.
 const std = @import("std");
 const args = @import("json_args.zig");
+const tools = @import("tools.zig");
 const spawn = @import("subagent_spawn.zig");
 const handoff = @import("worker_handoff.zig");
 const brief = @import("subagent_brief.zig");
@@ -11,6 +12,16 @@ const Obj = std.json.ObjectMap;
 
 pub fn present(obj: Obj) bool {
     return (obj.get("then_first") orelse .null) != .null;
+}
+
+fn resolvedSeat(a: A, base: @import("provider.zig").Provider, session_pinned: bool, obj: Obj) [32]u8 {
+    const label = args.str(obj, "description").?;
+    const niche = @import("fleet.zig").resolveNiche(obj);
+    const cell: @import("route_policy.zig").Cell = .{ .role = @import("route_policy.zig").roleOf(label, niche) };
+    const prompt = brief.fromInput(a, obj);
+    defer brief.release(a, prompt);
+    const ask = @import("vision_ask.zig").forSpawn(base, obj, session_pinned, cell, prompt.text);
+    return handoff.seat(ask.pin.provider orelse base);
 }
 
 pub const Recipe = struct {
@@ -42,6 +53,23 @@ pub const Recipe = struct {
             try input.object.put(a, "prompt", .{ .string = instructed });
         }
         return result;
+    }
+
+    /// Resolve the same seats as scalar dispatch, without emitting spawn traces.
+    /// Any source can finish first, so each must be compatible with the consumer.
+    pub fn seatRefusal(self: Recipe, a: A, ctx: tools.ToolCtx, obj: Obj, inputs: []const Value) !?[]const u8 {
+        const base = @import("subagent_run.zig").childProvider(ctx.provider, ctx.subagent_provider, ctx.subagent_cross_provider);
+        const pinned = ctx.subagent_provider != null;
+        const declaration = try self.consumer(a, obj, &.{});
+        const target = resolvedSeat(a, base, pinned, declaration.object);
+        for (inputs, 1..) |input, i| {
+            const source = resolvedSeat(a, base, pinned, input.object);
+            if (!std.mem.eql(u8, &source, &target)) {
+                const message = "subagent then_first: task {d} ({s}) and its consumer must use the same model and credential route; align their tier and agent settings or pin a shared model; no workers started";
+                return try std.fmt.allocPrint(a, message, .{ i, args.str(input.object, "description").? });
+            }
+        }
+        return null;
     }
 
     /// Construct the same input as a direct scalar handoff. IDs come only from
