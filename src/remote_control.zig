@@ -211,7 +211,7 @@ fn pollPayload(self: *State, arena: Allocator) ![]const u8 {
     for (self.st.sessions.items, 0..) |s, i| {
         if (i > 0) try w.writeByte(',');
         try w.print("{{\"id\":\"{s}\",\"state\":\"{s}\",\"last_seq\":{d}}}", .{
-            s.name, if (s.in_flight.load(.acquire)) "busy" else "idle", s.last_seq,
+            s.name, if (s.in_flight.load(.acquire)) "busy" else "idle", s.last_seq.last(),
         });
     }
     try w.writeAll("]}");
@@ -380,7 +380,7 @@ fn drain(self: *State, client: *std.http.Client, arena: Allocator, s: *ServeSess
         };
         s.in_flight.store(true, .release);
         defer s.in_flight.store(false, .release);
-        if (resend_key) |key| s.resent.begin(key, s.last_seq + 1);
+        if (resend_key) |key| s.resent.begin(key, s.last_seq.last() + 1);
 
         serve.writeChildLine(io, s, line) catch return up.finish(502, "{\"error\":\"session process is gone\"}");
         if (from) |n| replayTape(self, arena, &up, sid, n, std.math.maxInt(u64));
@@ -393,11 +393,11 @@ fn drain(self: *State, client: *std.http.Client, arena: Allocator, s: *ServeSess
             if (trimmed.len == 0) continue;
             serve.serveUpdateAnswerState(io, s, trimmed);
             s.log.append(trimmed);
-            if (events.seqOf(trimmed)) |q| s.last_seq = @max(s.last_seq, q);
+            if (events.seqOf(trimmed)) |q| s.last_seq.note(q);
             up.push(trimmed);
             if (events.terminalEvent(trimmed)) {
                 serve.serveClearAnswerState(io, s);
-                if (resend_key) |key| s.resent.finish(key, s.last_seq, "");
+                if (resend_key) |key| s.resent.finish(key, s.last_seq.last(), "");
                 break;
             }
         }
@@ -409,9 +409,9 @@ fn drain(self: *State, client: *std.http.Client, arena: Allocator, s: *ServeSess
 /// The child died mid-request: a terminal error with the next seq goes on the
 /// tape and upstream, so a viewer sees the failure, not a hole.
 fn abort(s: *ServeSession, up: *upload.Uploader, message: []const u8, dead: *bool) void {
-    s.last_seq += 1;
+    const seq = s.last_seq.next();
     var buf: [256]u8 = undefined;
-    const line = std.fmt.bufPrint(&buf, "{{\"seq\":{d},\"type\":\"error\",\"message\":\"{s}\"}}", .{ s.last_seq, message }) catch
+    const line = std.fmt.bufPrint(&buf, "{{\"seq\":{d},\"type\":\"error\",\"message\":\"{s}\"}}", .{ seq, message }) catch
         "{\"type\":\"error\",\"message\":\"session process exited mid-request\"}";
     s.log.append(line);
     up.push(line);
