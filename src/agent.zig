@@ -222,6 +222,7 @@ pub const Agent = struct {
     partial_text: std.ArrayList(u8) = .empty,
     stream_quiet: bool = false, // mute live paint (one-shot / compact); transport still streams
     compaction_request: bool = false, // the current model call is the synthetic compaction-summary request
+    steer_idle_depth: usize = 0, // steer_now: queue depth at a follow-up cut that delivered nothing; no cut until it grows (per turn)
     server_compaction_request: bool = false, // force one explicit Codex in-stream compaction pass
     compaction_window: @import("compaction_window.zig").State = .{}, // durable standalone-window provenance
     responses_output_limit: ?u32 = null, // auxiliary override (title=64); compaction always uses 4096
