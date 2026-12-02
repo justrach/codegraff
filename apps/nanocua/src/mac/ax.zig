@@ -9,13 +9,14 @@ const tree = @import("../tree.zig");
 
 extern "c" fn usleep(us: c_uint) c_int;
 
-/// Elements named by the last tree: ref n is list[n - 1], retained.
+/// Elements named by the last tree, retained: ref n is list[n]. The lines
+/// format numbers from 1; the compact one from 0, with gaps after a diff.
 pub const Refs = struct {
     gpa: std.mem.Allocator,
-    list: std.ArrayList(cf.AXUIElementRef) = .empty,
+    list: std.ArrayList(?cf.AXUIElementRef) = .empty,
 
     pub fn clear(r: *Refs) void {
-        for (r.list.items) |e| cf.CFRelease(e);
+        for (r.list.items) |e| if (e) |el| cf.CFRelease(el);
         r.list.clearRetainingCapacity();
     }
 
@@ -24,15 +25,25 @@ pub const Refs = struct {
         r.list.deinit(r.gpa);
     }
 
+    /// The next ref, from 1.
     fn add(r: *Refs, el: cf.AXUIElementRef) !u32 {
+        if (r.list.items.len == 0) try r.list.append(r.gpa, null);
         try r.list.append(r.gpa, el);
         _ = cf.CFRetain(el);
-        return @intCast(r.list.items.len);
+        return @intCast(r.list.items.len - 1);
+    }
+
+    /// Ref `id` names `el`.
+    pub fn put(r: *Refs, id: u32, el: cf.AXUIElementRef) !void {
+        if (id >= r.list.items.len) try r.list.appendNTimes(r.gpa, null, id + 1 - r.list.items.len);
+        if (r.list.items[id]) |old| cf.CFRelease(old);
+        r.list.items[id] = el;
+        _ = cf.CFRetain(el);
     }
 
     pub fn get(r: *Refs, ref: i64) ?cf.AXUIElementRef {
-        if (ref < 1 or ref > r.list.items.len) return null;
-        return r.list.items[@intCast(ref - 1)];
+        if (ref < 0 or ref >= r.list.items.len) return null;
+        return r.list.items[@intCast(ref)];
     }
 };
 
@@ -318,6 +329,25 @@ test "AX batch keeps content and state while geometry is opt-in" {
             try std.testing.expectEqualStrings(entry[1], cf.text(&buf, cf.CFArrayGetValueAtIndex(attrs, @backingInt(entry[0]))));
         }
     }
+}
+
+test "refs: from 1 for the lines format, any id for the compact one, retained until cleared" {
+    var refs: Refs = .{ .gpa = std.testing.allocator };
+    defer refs.deinit();
+    const a: cf.AXUIElementRef = @ptrCast(cf.str("lorem"));
+    const b: cf.AXUIElementRef = @ptrCast(cf.str("ipsum"));
+    defer cf.CFRelease(a);
+    defer cf.CFRelease(b);
+    try std.testing.expectEqual(@as(u32, 1), try refs.add(a));
+    try std.testing.expectEqual(@as(u32, 2), try refs.add(b));
+    try std.testing.expect(refs.get(0) == null and refs.get(1) == a and refs.get(2) == b and refs.get(3) == null);
+    refs.clear();
+    try std.testing.expect(refs.get(1) == null);
+    // A diff keeps ids, so they can skip.
+    try refs.put(0, a);
+    try refs.put(7, b);
+    try refs.put(7, a);
+    try std.testing.expect(refs.get(0) == a and refs.get(7) == a and refs.get(3) == null and refs.get(-1) == null);
 }
 
 test "#1910: root AX error formatting preserves code and symbolic name without content leakage" {

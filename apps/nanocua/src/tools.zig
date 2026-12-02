@@ -55,6 +55,9 @@ pub const Tool = enum {
             \\set_value; they stay valid until the next get_ui_tree. Prefer this over screenshots: it is exact and cheap.
             \\Coordinates are omitted; include_frames:true adds screen points (top-left origin) when needed.
             \\interactive_only omits static text; use only for navigation, not reading results or verification.
+            \\format:"compact" writes the focused window and menu bar as tab-indented `<id> <role> (<traits>) <details>`
+            \\lines; the id is the ref. Later compact reads of the same app say only what changed (~ changed, + added,
+            \\removed ids), and unchanged ids stay valid; diff:false sends the whole tree again.
             ++ guidance,
             .screenshot =>
             \\A JPEG of an app's main window, even behind other windows (pid or app; else the app you last read).
@@ -101,7 +104,7 @@ pub const Tool = enum {
             \\"x":{"type":"number","description":"Screen points from the left"},"y":{"type":"number","description":"Screen points from the top"}
         ;
         const ref =
-            \\"ref":{"type":"integer","description":"An element's ref from get_ui_tree"}
+            \\"ref":{"type":"integer","description":"An element's ref from get_ui_tree (in the compact format, the number its line starts with)"}
         ;
         const scope =
             \\"app":{"type":"string","description":"The app to act in, by name (else the last one you read)"},"pid":{"type":"integer"},"whole_screen":{"type":"boolean","description":"Use the real pointer and keyboard, if the user allows it"}
@@ -109,7 +112,7 @@ pub const Tool = enum {
         return switch (t) {
             .list_apps => "{\"type\":\"object\",\"properties\":{}}",
             .get_ui_tree =>
-            \\{"type":"object","properties":{"pid":{"type":"integer"},"app":{"type":"string","description":"An app's name"},"max_nodes":{"type":"integer","description":"At most this many elements (default 400)"},"interactive_only":{"type":"boolean","description":"Controls and window context; omits static text (default false)"},"include_frames":{"type":"boolean","default":false,"description":"Include coordinates when needed (default false)"}}}
+            \\{"type":"object","properties":{"pid":{"type":"integer"},"app":{"type":"string","description":"An app's name"},"max_nodes":{"type":"integer","description":"At most this many elements (default 400)"},"interactive_only":{"type":"boolean","description":"Controls and window context; omits static text (default false)"},"include_frames":{"type":"boolean","default":false,"description":"Include coordinates when needed (default false)"},"format":{"type":"string","enum":["lines","compact"],"default":"lines","description":"lines: [ref] Role \"title\" value=... per element. compact: fewer tokens, diffs on later reads"},"diff":{"type":"boolean","default":true,"description":"compact only: false returns the whole tree and renumbers"}}}
             ,
             .screenshot =>
             \\{"type":"object","properties":{"app":{"type":"string","description":"An app's name"},"pid":{"type":"integer"},"whole_screen":{"type":"boolean","description":"The display, not one app's window, if the user allows it"},"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"},"max_size":{"type":"integer","description":"The image's longer side, in pixels (default 1280)"}}}
@@ -225,4 +228,17 @@ test "#1610: discoverability guidance names the supported process-scoped observa
         const pid = parsed.value.object.get("properties").?.object.get("pid").?.object;
         try std.testing.expectEqualStrings("integer", pid.get("type").?.string);
     }
+}
+
+test "get_ui_tree offers the compact format and its diff switch, lines by default" {
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, Tool.get_ui_tree.schema(), .{});
+    defer parsed.deinit();
+    const props = parsed.value.object.get("properties").?.object;
+    const format = props.get("format").?.object;
+    try std.testing.expectEqualStrings("lines", format.get("default").?.string);
+    const choices = format.get("enum").?.array.items;
+    try std.testing.expectEqualStrings("lines", choices[0].string);
+    try std.testing.expectEqualStrings("compact", choices[1].string);
+    try std.testing.expect(props.get("diff").?.object.get("default").?.bool);
+    try std.testing.expect(std.mem.indexOf(u8, Tool.get_ui_tree.description(), "format:\"compact\"") != null);
 }
