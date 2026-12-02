@@ -170,7 +170,7 @@ fn readDiskRecord(io: Io, arena: Allocator, home: []const u8) ?Record {
     return parseRecord(arena, data);
 }
 
-fn readRecord(io: Io, arena: Allocator, home: []const u8) ?Record {
+pub fn readRecord(io: Io, arena: Allocator, home: []const u8) ?Record {
     const disk = readDiskRecord(io, arena, home);
     const path = recordPath(arena, home);
     if (chatgpt_pending.peek(io, arena, path)) |pend| {
@@ -442,6 +442,13 @@ var dead_refresh: u64 = 0;
 var chatgpt_pending: helpers.PendingSlot = .{};
 var refresh_mutex: Io.Mutex = .init;
 
+pub const lapse = @import("oauth_chatgpt_lapse.zig"); // ADR 0384: can a saved sign-in still be sent?
+
+/// This process already saw OpenAI refuse `refresh` as unusable.
+pub fn knownDeadRefresh(refresh: []const u8) bool {
+    return refresh.len > 0 and std.hash.Wyhash.hash(0, refresh) == dead_refresh;
+}
+
 pub fn clearStateForTest(io: Io) void {
     if (!builtin.is_test) return;
     chatgpt_pending.clear(io);
@@ -478,13 +485,10 @@ pub fn refreshLockedWithPost(io: Io, gpa: Allocator, arena: Allocator, home: []c
     return next.access;
 }
 
-/// OpenAI: clear an unusable refresh token so no process replays it. The
-/// access token stays until it expires; after that the request error says to
-/// sign in again. Called with the record lock held.
-/// Keep OpenAI's answer to a refused renewal in the record: otherwise the
-/// refresh fails silently and only the later 401 shows. A code OpenAI calls
-/// unusable also clears the refresh token; the access token stays until it
-/// expires, and the issued client id lets the next sign-in skip registration.
+/// Keep OpenAI's answer to a refused renewal in the record (called with the
+/// lock held). A code OpenAI calls unusable also clears the refresh token so
+/// no process replays it. The access token is sent until it expires; after
+/// that the record is `lapse.dead` and no request goes out (ADR 0384).
 pub fn recordRefreshFailure(io: Io, arena: Allocator, home: []const u8, r: Record, code: []const u8, description: []const u8) void {
     var next = r;
     var stamp: [24]u8 = undefined;
@@ -591,5 +595,5 @@ pub fn logout(io: Io, gpa: Allocator, arena: Allocator, home: []const u8) !void 
 }
 
 test {
-    _ = .{ @import("oauth_chatgpt_tests.zig"), @import("oauth_chatgpt_jwt.zig"), @import("oauth_chatgpt_page.zig") };
+    _ = .{ @import("oauth_chatgpt_tests.zig"), @import("oauth_chatgpt_jwt.zig"), @import("oauth_chatgpt_page.zig"), lapse };
 }

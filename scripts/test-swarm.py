@@ -5,7 +5,10 @@
 launch tool loaded; a batch wider than the cap is refused whole; the allowed
 batch runs its children concurrently on one seat; and the root's final turn
 sees every report framed as unverified. Surfaces: ACP slash command, --json
-`{"type":"swarm"}`, and the piped line REPL.
+`{"type":"swarm"}`, and the piped line REPL. Over ACP, a parked swarm's idle
+wake keeps the cap, and the joined collection leads with a summary line and
+ends with the per-agent table, a failed member included (ADR 0383). The
+same wake runs over a PTY: piped input has no idle wake polling.
 
 Run: python3 scripts/test-swarm.py --graff PATH
 """
@@ -132,6 +135,108 @@ class SwarmModel(ScriptedModel):
         assert len(self.requests) == len(LABELS) + 4 + self.aux, (len(self.requests), self.aux)
 
 
+class WakeModel(ScriptedModel):
+    """ADR 0383: the root launches a 2-member batch under a cap of 3
+    and ends its turn; one member fails. The idle wake that reports them must
+    keep the cap (an over-cap batch is still refused), and the joined
+    agent_output leads with a summary line and closes with the agent table."""
+
+    def __init__(self, release_children=None):
+        super().__init__([])
+        self.lock = threading.Lock()
+        self.errors = []
+        self.done = threading.Event()
+        self.release_children = release_children
+        self.state = 'launch'
+        self.children = set()
+        self.ids = []
+
+    def next_reply(self, body):
+        super().next_reply(body)
+        user = latest_user(body)
+        markers = re.findall(r'SWARM_TASK:(ROOT|ALPHA|BETA|GAMMA|DELTA)', user)
+        try:
+            if markers and markers[-1] != 'ROOT' and body.get('tools'):
+                name = markers[-1]
+                with self.lock:
+                    assert name in ('ALPHA', 'BETA'), 'a child past the swarm cap started: ' + name
+                    self.children.add(name)
+                if self.release_children is not None:
+                    assert self.release_children.wait(TIMEOUT * 3), 'line REPL never returned to its prompt'
+                if name == 'BETA':
+                    return {'http_status': 400, 'error': 'invalid request: unsupported parameter'}
+                return {'text': 'SWARM_REPORT_ALPHA'}
+            if not body.get('tools') or not (markers or '[agent ' in user or self.state != 'launch'):
+                return {'text': 'Swarm fixture'}
+            with self.lock:
+                state = self.state
+            if state == 'launch':
+                assert MARKER in user and 'at most %d parallel subagents' % CAP in user, user[:400]
+                with self.lock:
+                    self.state = 'launched'
+                return tool('subagent', tasks=tasks(('ALPHA', 'BETA')), isolation='shared_cwd',
+                            run_in_background=True)
+            if state == 'launched':
+                if 'started' in last_output(body) and '[agent ' not in user:
+                    with self.lock:
+                        self.ids = [int(x) for x in re.findall(r'agent (\d+) started', last_output(body))]
+                    return {'text': 'SWARM_PARKED'}
+                assert re.search(r'\[agent \d+ (completed|failed)\]', user), user[:400]
+                with self.lock:
+                    self.state = 'woken'
+                return tool('subagent', tasks=tasks(('GAMMA', 'DELTA', 'GAMMA', 'DELTA')), isolation='shared_cwd',
+                            run_in_background=True)
+            if state == 'woken':
+                output = last_output(body)
+                assert 'swarm limit' in output and 'no agents started' in output, output
+                with self.lock:
+                    self.state = 'collecting'
+                return tool('agent_output', ids=self.ids, wait_ms=10000)
+            if state == 'collecting':
+                output = json.loads(last_output(body))['content']
+                output = output if isinstance(output, str) else json.dumps(output)
+                assert 'agent_output: 1 completed, 1 failed (ids %d)' % self.ids[1] in output, output[:600]
+                assert '[agents: id | task | state' in output, output[-800:]
+                assert '| Note ALPHA | completed |' in output, output[-800:]
+                assert '| Note BETA | failed (retry not safe) |' in output, output[-800:]
+                assert 'task: Note BETA' in output, output[:800]
+                with self.lock:
+                    self.state = 'finished'
+                self.done.set()
+                return {'text': 'SWARM_WAKE_DONE'}
+            return {'text': 'SWARM_WAKE_ACK'}  # a later wake for an already collected agent
+        except Exception:
+            with self.lock:
+                self.errors.append(traceback.format_exc())
+            self.done.set()
+            return {'text': 'SWARM_FIXTURE_FAILED'}
+
+
+def check_wake(binary):
+    with tempfile.TemporaryDirectory(prefix='graff-swarm-wake-') as tmp:
+        root = Path(tmp).resolve()
+        home = root / 'home'
+        home.mkdir()
+        for label in ('ALPHA', 'BETA'):
+            (root / (label.lower() + '.txt')).write_text('Synthetic fixture.\n', encoding='utf-8')
+        model = WakeModel()
+        port = model.start(0)
+        client = fork_fixture.Acp(binary, root, home, port, extra_env=fork_fixture.LOCAL_NETWORK_ENV)
+        try:
+            assert 'result' in client.request('initialize', {'protocolVersion': 1})
+            sid = client.request('session/new', {'cwd': str(root), 'mcpServers': []})['result']['sessionId']
+            response = client.request('session/prompt', {'sessionId': sid, 'prompt': [
+                {'type': 'text', 'text': '/swarm -n %d %s' % (CAP, GOAL)}]}, timeout=120)
+            assert response.get('result', {}).get('stopReason') == 'end_turn', response
+            assert model.done.wait(TIMEOUT * 3), ('no wake turn finished', model.state, client.exit_detail())
+            assert not model.errors, '\n'.join(model.errors)
+            assert model.state == 'finished' and model.children == {'ALPHA', 'BETA'}, (model.state, model.children)
+        finally:
+            client.close()
+            model.stop()
+    print('PASS acp wake: the parked swarm\'s wake kept its cap; a failed member is in the summary and table')
+
+
 def env_for(home, port):
     env = {k: v for k, v in os.environ.items()
            if not k.endswith('_API_KEY') and not k.startswith(('GRAFF_', 'HARNESS_'))}
@@ -143,8 +248,47 @@ def env_for(home, port):
     return env
 
 
+def line_args(*args):
+    return [*args, '--yolo', '--old', '--no-lean', '--model', 'vercel']
+
+
+def check_line_wake(binary):
+    if os.name != 'posix':
+        print('SKIP line REPL wake: a POSIX PTY is required')
+        return
+    from pty_harness import PtySession
+
+    # A pipe takes the noninteractive input path, not readline's idle poll.
+    # Hold both replies until the editor comes back so this cannot pass via
+    # completion mail delivered during the original turn.
+    with tempfile.TemporaryDirectory(prefix='graff-swarm-line-wake-') as tmp:
+        root = Path(tmp).resolve()
+        home = root / 'home'
+        home.mkdir()
+        for label in ('ALPHA', 'BETA'):
+            (root / (label.lower() + '.txt')).write_text('Synthetic fixture.\n', encoding='utf-8')
+        release = threading.Event()
+        model = WakeModel(release)
+        port = model.start(0)
+        env = env_for(home, port)
+        try:
+            with PtySession(str(binary), line_args('repl'), cwd=str(root), env=env,
+                            unset_env=os.environ.keys() - env.keys(), timeout=TIMEOUT * 3) as client:
+                start = client.wait_for_prompt()
+                client.send_line('/swarm -n %d %s' % (CAP, GOAL))
+                parked = client.wait_for(r'(?s)SWARM_PARKED.*\n›\s*$', start=start)
+                release.set()
+                client.wait_for_literal('SWARM_WAKE_DONE', start=parked)
+                assert not model.errors, '\n'.join(model.errors)
+                assert model.state == 'finished' and model.children == {'ALPHA', 'BETA'}, (model.state, model.children)
+        finally:
+            release.set()
+            model.stop()
+    print('PASS line REPL wake: the parked swarm woke without input, kept its cap and joined the reports')
+
+
 def piped_turn(binary, root, home, port, args, stdin):
-    done = subprocess.run([str(binary), *args, '--yolo', '--old', '--no-lean', '--model', 'vercel'],
+    done = subprocess.run([str(binary), *line_args(*args)],
                           cwd=root, env=env_for(home, port), input=stdin, text=True, encoding='utf-8',
                           capture_output=True, timeout=120)
     assert done.returncode == 0, (done.stdout[-4000:], done.stderr[-2000:])
@@ -191,6 +335,10 @@ def main():
         parser.error('Graff binary not found: ' + str(binary))
     for surface in args.surface or ('acp', 'json', 'repl'):
         check(binary, surface)
+    if not args.surface or 'acp' in args.surface:
+        check_wake(binary)
+    if not args.surface or 'repl' in args.surface:
+        check_line_wake(binary)
 
 
 if __name__ == '__main__':

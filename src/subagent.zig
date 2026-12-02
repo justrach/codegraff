@@ -190,6 +190,7 @@ pub const AgentJob = struct {
     owner: ?[]const u8 = null,
     notified: bool = false,
     admitted: bool = false,
+    changes: @import("subagent_changes.zig").Changes = .{},
     done: bool = false,
     feedback: @import("subagent_feedback.zig").Inbox = .{},
     mailbox: @import("worker_events.zig").Mailbox = .{},
@@ -283,11 +284,21 @@ pub fn spawnBackground(ctx: ToolCtx, label: []const u8, prompt: []const u8) !voi
 /// Factored out of agentOutput so it's unit-testable without a real Io.
 /// pub only so subagent_tests.zig can reach it (this file is at the cap).
 pub fn agentStatusText(gpa: Allocator, id: u32, done: bool, is_error: bool, usage: AgentUsage, result: []const u8) ![]u8 {
-    if (!done) return std.fmt.allocPrint(gpa, "[agent {d}: running]", .{id});
+    return agentStatusTextLabeled(gpa, id, "", done, is_error, usage, result);
+}
+
+/// The same, with the job's task label after the bracket so the parent can
+/// map an id back to its piece (ADR 0383). The bracket stays a prefix:
+/// SDKs and resume summaries match `[agent N: running]` from the start.
+pub fn agentStatusTextLabeled(gpa: Allocator, id: u32, label: []const u8, done: bool, is_error: bool, usage: AgentUsage, result: []const u8) ![]u8 {
+    const line = util.utf8Prefix(std.mem.trim(u8, label[0 .. std.mem.indexOfAny(u8, label, "\r\n") orelse label.len], " \t"), 80);
+    const task = if (line.len > 0) try std.fmt.allocPrint(gpa, " task: {s}", .{line}) else "";
+    defer if (line.len > 0) gpa.free(task);
+    if (!done) return std.fmt.allocPrint(gpa, "[agent {d}: running]{s}", .{ id, task });
     return std.fmt.allocPrint(
         gpa,
-        "[agent {d}: {s} in {d}ms · {d} tool call(s) · ~{d} context token(s) · {d} cache-read token(s)]\n\n{s}",
-        .{ id, if (is_error) "failed" else "completed", usage.duration_ms, usage.tool_calls, usage.context_tokens, usage.cache_read_tokens, result },
+        "[agent {d}: {s} in {d}ms · {d} tool call(s) · ~{d} context token(s) · {d} cache-read token(s)]{s}\n\n{s}",
+        .{ id, if (is_error) "failed" else "completed", usage.duration_ms, usage.tool_calls, usage.context_tokens, usage.cache_read_tokens, task, result },
     );
 }
 
@@ -310,7 +321,7 @@ pub fn agentOutput(gpa: Allocator, io: Io, id: u32, wait_ms: u64) !ToolOutput {
         };
         if (job.done or waited >= deadline) {
             defer g_agent_jobs.mutex.unlock(io);
-            const text = try agentStatusText(gpa, id, job.done, job.is_error, job.usage, job.result);
+            const text = try agentStatusTextLabeled(gpa, id, job.label, job.done, job.is_error, job.usage, job.result);
             const is_err = job.done and job.is_error;
             if (job.done) job.notified = true;
             return .{ .text = text, .is_error = is_err };
@@ -349,6 +360,7 @@ pub fn agentJobsReap(gpa: Allocator, io: Io) void {
     for (list) |job| {
         if (job.admitted) job.future.await(io) else @import("subagent_acp_job.zig").retireUnadmitted(io, job);
         job.feedback.deinit(gpa);
+        job.changes.deinit(gpa);
         job.mailbox.deinit(job.ctx.gpa);
         if (job.ctx.retained_worker) |state| state.deinit(gpa, io);
         if (job.owned) |owned| {

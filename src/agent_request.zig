@@ -123,6 +123,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
     // keys untouched), and see refreshLoginKeyBeforeSend for why its transients
     // do NOT go on the scratch arena.
     policy.refreshLoginKeyBeforeSend(self);
+    try @import("chatgpt_expired.zig").beforeSend(self, &auth_refreshed); // ADR 0384: an expired sign-in is never sent
     // #95: scrub any malformed function_call_output before it hits the wire.
     const message_arena = self.messageMutationAlloc();
     @import("history_wire.zig").prepare(message_arena, self.provider.kind, &self.messages);

@@ -19,7 +19,7 @@ pub const Seat = struct { path: []const u8 = "", branch: []const u8 = "", base: 
 pub const directive_marker = "Experiment pool `";
 
 /// Pool size and the next unclaimed seat. Children claim seats from their own
-/// threads, so the check-and-increment happens under the lock (ADR 0383).
+/// threads, so the check-and-increment happens under the lock (ADR 0385).
 /// `arm` fills `g_slots` and `g_id` before it publishes `n` here.
 const Seats = struct { n: u8 = 0, next: u8 = 0 };
 var g_seats: checked.Mutex(Seats) = .init(.{});

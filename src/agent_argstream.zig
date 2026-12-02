@@ -60,6 +60,7 @@ fn toolCtx(self: *Agent) tools_mod.ToolCtx {
         .tools_used = &self.tools_used,
         .loop_deadline_ms = self.loop_deadline_ms,
         .agent_cwd = self.agent_cwd,
+        .subagent_changes = self.subagent_changes,
     };
 }
 
