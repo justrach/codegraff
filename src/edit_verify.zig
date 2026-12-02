@@ -242,6 +242,7 @@ pub fn applyEdit(ctx: ToolCtx, path: []const u8, resolved: []const u8, old: []co
                 gpa.free(msg);
                 return .{ .text = try verdictText(gpa, path, verdict, "codedb-pro"), .is_error = true };
             }
+            if (!std.mem.eql(u8, data, replaced)) @import("subagent_changes.zig").note(ctx, resolved);
             return formatters.finishEdit(ctx, path, resolved, msg, null);
         }
         zp: {
@@ -259,6 +260,7 @@ pub fn applyEdit(ctx: ToolCtx, path: []const u8, resolved: []const u8, old: []co
                 const verdict = verifyOnDisk(gpa, io, resolved, data, replaced, span.old, span.new, true);
                 if (verdict != .ok) return .{ .text = try verdictText(gpa, path, verdict, "zigpatch"), .is_error = true };
                 const msg = try std.fmt.allocPrint(gpa, "replaced {d} occurrence(s) in {s} (zigpatch, verified)", .{ count, path });
+                if (!std.mem.eql(u8, data, replaced)) @import("subagent_changes.zig").note(ctx, resolved);
                 return formatters.finishEdit(ctx, path, resolved, msg, null);
             }
         }
@@ -266,6 +268,7 @@ pub fn applyEdit(ctx: ToolCtx, path: []const u8, resolved: []const u8, old: []co
         preserveMode(io, resolved, prev_stat); // #179: keep the pre-edit mode
         const verdict = verifyOnDisk(gpa, io, resolved, data, replaced, old, new, false);
         if (verdict != .ok) return .{ .text = try verdictText(gpa, path, verdict, "the write"), .is_error = true };
+        if (!std.mem.eql(u8, data, replaced)) @import("subagent_changes.zig").note(ctx, resolved);
         const msg = try std.fmt.allocPrint(gpa, "replaced {d} occurrence(s) in {s} (verified)", .{ count, path });
         return formatters.finishEdit(ctx, path, resolved, msg, replaced);
     }

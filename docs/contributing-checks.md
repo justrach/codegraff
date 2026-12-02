@@ -89,7 +89,7 @@ zig build unit -Dguard-tests -Dtest-filter="<name>" # one test, guarded
 
   Each graff process writes `/tmp/tsan/graff.<pid>`; `exitcode=0` stops a process that reported from exiting 66 and failing the script. Some scripts build graff's environment from scratch and drop `TSAN_OPTIONS`; for those, pass a two-line shell wrapper that exports it and `exec`s `graff-tsan`. Expect scripts to run several times slower; timing-sensitive PTY scripts may time out.
 
-The checked types those modes back up (`src/checked.zig`, ADR 0383) are tested in the ordinary suite. `zig build test` also compiles each snippet in `scripts/checked_compile_fail/` and checks that `checked.spawn` refuses it with the expected message; `zig build checked-compile-errors` runs only that check.
+The checked types those modes back up (`src/checked.zig`, ADR 0385) are tested in the ordinary suite. `zig build test` also compiles each snippet in `scripts/checked_compile_fail/` and checks that `checked.spawn` refuses it with the expected message; `zig build checked-compile-errors` runs only that check.
 
 Run Tier 2 scripted/model-backed behavior checks (`evals/harness_behavior.jsonl` + `scripts/eval/mock_model.py`):
 

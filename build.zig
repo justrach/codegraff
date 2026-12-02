@@ -128,7 +128,7 @@ pub fn build(b: *std.Build) void {
         "test-filter",
         "Only run tests whose name contains this text (repeatable)",
     ) orelse &[_][]const u8{};
-    // Opt-in memory checks for the unit tests (ADR 0383; both off by default,
+    // Opt-in memory checks for the unit tests (ADR 0385; both off by default,
     // neither touches the shipped binary). `-Dguard-tests` runs them under the
     // guard-page runner in scripts/guard_runner: every std.testing.allocator
     // allocation gets its own pages between inaccessible guard pages, and
@@ -200,7 +200,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(guard_alloc_tests).step);
     }
     // Snippets that checked.spawn and checked.Arc must refuse to compile, each
-    // compiled on its own and checked for the expected message (ADR 0383).
+    // compiled on its own and checked for the expected message (ADR 0385).
     const check_compile_errors = b.addRunArtifact(b.addExecutable(.{
         .name = "check-checked-compile-errors",
         .root_module = b.createModule(.{

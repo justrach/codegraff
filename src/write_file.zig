@@ -107,6 +107,7 @@ pub fn execWithRegistry(ctx: tools.ToolCtx, input: std.json.Value, registry: @im
         if (edit_verify.fsErrorText(gpa, .write, path, err)) |t| return .{ .text = t, .is_error = true };
         return err;
     };
+    @import("subagent_changes.zig").note(ctx, resolved);
     edit_verify.preserveMode(io, resolved, prev_stat);
     noteKnown(io, resolved);
     var formatted = try @import("formatters.zig").runner.run(registry, gpa, io, ctx.agent_cwd, path, resolved);

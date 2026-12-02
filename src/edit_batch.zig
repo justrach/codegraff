@@ -97,6 +97,7 @@ pub fn execBatch(ctx: ToolCtx, input: Value) !ToolOutput {
         defer gpa.free(after);
         const verdict = edit_verify.verifyNative(before, after, draft);
         if (verdict != .ok) return .{ .text = try edit_verify.verdictText(gpa, path, verdict, "the write"), .is_error = true };
+        if (!std.mem.eql(u8, before, after)) @import("subagent_changes.zig").note(ctx, resolved);
         const msg = try std.fmt.allocPrint(gpa, "applied {d} edit span(s) to {s} (verified)", .{ list.items.len, path });
         return @import("formatters.zig").finishEdit(ctx, path, resolved, msg, after);
     }

@@ -6,6 +6,12 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.89
+    \\  • /swarm keeps its agent cap for the whole swarm, wake turns included; joined reports end in one summary and per-agent table (#1967).
+    \\  • Kept worktrees are committed on mergeable branches; each batch task can set its own agent, isolation, effort and tier (#1967).
+    \\  • Subagent batches check the model-call budget and dependent worker seats up front and flag overlapping writes in a shared checkout (#1972).
+    \\  • An expired plan sign-in that could not be renewed is not sent: the turn says to sign in again instead of "Bad Request" (#1971).
+    \\
     \\0.302.74.88
     \\  • Boot runs a declared, proved plan; with no key stored, one Keychain query replaces the per-provider scan (#1962).
     \\  • ACP v1 conformance: JSON-RPC errors for bad lines, -32002 for unknown sessions, session/list, resume and close (#1963).

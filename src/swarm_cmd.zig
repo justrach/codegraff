@@ -95,13 +95,13 @@ pub fn isTurnText(text: []const u8) bool {
 pub fn userText(arena: Allocator, req: Request) ![]const u8 {
     return std.fmt.allocPrint(arena, "{[goal]s}\n\n" ++ marker ++
         \\ — run this goal as a swarm of at most {[n]d} parallel subagents.
-        \\1. Split first. Inspect only enough to cut the goal into independent pieces that can run at the same time. If it does not split into at least 2 such pieces (too small, or each step needs the previous one), say so in one line and do the work yourself without subagents.
-        \\2. Launch every piece in ONE subagent call with a tasks array of 2 to {[n]d} entries. Do not spawn them one call at a time. Spawns past {[n]d} live agents are refused this turn.
-        \\3. Make each task prompt stand alone: the goal it serves, the files or area it owns, what it must not touch, and what done means: the check it runs and what its report states (files changed, checks run and their results, anything skipped).
-        \\4. Writers never share a file. For disjoint files set isolation "shared_cwd" and tell each writer to edit only its own files and not to commit. If pieces could overlap, keep the default worktree isolation (cut from the last commit, without uncommitted changes) and merge each kept branch yourself. A piece that only reads says so in its prompt; when every piece only reads, set agent "researcher" or "reviewer".
-        \\5. Collect every report with the one agent_output call the launch receipt names, or from the wake if the session parks you. Do not poll and do not redo their work meanwhile.
-        \\6. Reports are the workers' unverified claims. Check the results yourself (read the diff, run the tests or each piece's check), fix or redo what is wrong or missing, and integrate everything into one consistent result.
-        \\7. End with one line per agent (what it did and whether it held up when checked), what failed or was redone, and the checks you ran.]
+        \\1. Split first: inspect just enough to cut it into pieces that run at once. If later steps need earlier results, swarm the independent wave and do the rest after collecting (then_first starts one dependent worker from the first result). If no 2 pieces are independent, say so and do the work yourself without subagents.
+        \\2. Launch the wave in ONE subagent call with a tasks array of 2 to {[n]d} entries; spawns past {[n]d} live agents are refused this turn. Shared constraints go once in its context, scope and deliverable fields.
+        \\3. Each task prompt stands alone: the files it owns, its check, and its report (files changed, checks and results, skips). No one, you included, edits outside the goal.
+        \\4. Writers never share a file. Disjoint files: isolation "shared_cwd", each writer edits only its own files and does not commit. Otherwise keep worktree isolation: children commit on their branches and you git merge each kept branch (an uncommitted tree needs a commit there first). A read-only task says so and sets agent "researcher" or "reviewer"; any task may set its own isolation, effort or tier.
+        \\5. Collect with the one agent_output call the receipt names (it waits for all), or from the wake if parked. Do not poll or redo their work.
+        \\6. Reports are the workers' unverified claims: check the diff and tests yourself, fix what is wrong, integrate one consistent result. Relaunch only failed pieces whose report says retry is likely safe, one scalar call each, after checking any kept worktree.
+        \\7. End with one line per agent (what it did, whether it held up), what failed or was redone, and the checks you ran.]
     , .{ .goal = req.goal, .n = req.agents });
 }
 
@@ -126,8 +126,11 @@ pub fn command(line: []const u8, out: *Io.Writer) !bool {
 }
 
 // ── The live cap for the current swarm turn ─────────────────────────────
-// Armed when a turn's input is read (every turn re-arms it, so it never
-// outlives its swarm) and read by the spawn admission gates.
+// Armed by a `/swarm` turn and disarmed by the next genuine user turn
+// (slash_turns.userTurn); idle wakes, side requests and steers keep it, so a
+// parked swarm's wake turn still runs under its cap (ADR 0383). Read by the
+// spawn admission gates. One value per process: a `graff acp` process runs
+// one root and one turn at a time, and the line REPL has one root.
 
 var g_cap = std.atomic.Value(u32).init(0);
 
@@ -140,37 +143,49 @@ pub fn armed() ?u32 {
     return if (cap == 0) null else cap;
 }
 
-const live_refusals = blk: {
-    var arr: [max_agents + 1][]const u8 = undefined;
-    for (&arr, 0..) |*slot, n| slot.* = std.fmt.comptimePrint("swarm limit: at most {d} agents at a time this turn, counting ones still running; collect their reports before spawning more", .{n});
-    break :blk arr;
-};
+/// One trace line per armed swarm, so swarm turns can be found in a trace.
+pub fn traceArm(tracer: ?*@import("trace.zig").Tracer, req: Request) void {
+    const tr = tracer orelse return;
+    var buf: [64]u8 = undefined;
+    tr.note("swarm", std.fmt.bufPrint(&buf, "agents={d} requested={d}", .{ req.agents, req.asked orelse req.agents }) catch return);
+}
 
-const batch_refusals = blk: {
-    var arr: [max_agents + 1][]const u8 = undefined;
-    for (&arr, 0..) |*slot, n| slot.* = std.fmt.comptimePrint("swarm limit: this batch would put more than {d} agents live at once, counting ones still running; no agents started. Merge pieces so the batch fits", .{n});
+/// [cap][live]: live is at most max_agents - 1 here, because the global
+/// live cap refuses first.
+const live_refusals = blk: {
+    @setEvalBranchQuota(200_000);
+    var arr: [max_agents + 1][max_agents + 1][]const u8 = undefined;
+    for (&arr, 0..) |*row, cap| for (row, 0..) |*slot, live| {
+        slot.* = std.fmt.comptimePrint("swarm limit: {d} agent{s} already running and this turn allows {d} at a time; collect their reports before spawning more", .{ live, if (live == 1) " is" else "s are", cap });
+    };
     break :blk arr;
 };
 
 /// One more live agent would pass the swarm cap.
 pub fn liveRefusal(live: u32) ?[]const u8 {
     const cap = armed() orelse return null;
-    return if (live >= cap) live_refusals[cap] else null;
+    return if (live >= cap) live_refusals[cap][@min(live, max_agents)] else null;
 }
 
 /// A batch of `n` on top of `live` would pass the swarm cap: refuse it whole
-/// rather than start some members and drop the rest.
-pub fn batchRefusal(live: u32, n: usize) ?[]const u8 {
+/// rather than start some members and drop the rest. The text says how many
+/// agents are already running, so the root collects them instead of cutting
+/// the pieces when the batch itself fits.
+pub fn batchRefusal(buf: []u8, live: u32, n: usize) ?[]const u8 {
     const cap = armed() orelse return null;
-    return if (@as(u64, live) + n > cap) batch_refusals[cap] else null;
+    if (@as(u64, live) + n <= cap) return null;
+    if (live == 0) return std.fmt.bufPrint(buf, "swarm limit: a batch of {d} is over this turn's cap of {d} agents; no agents started. Merge pieces so the batch has at most {d}", .{ n, cap, cap }) catch "swarm limit: no agents started";
+    if (live >= cap) return std.fmt.bufPrint(buf, "swarm limit: {d} agents from earlier launches are still running and this turn allows {d} at a time; no agents started. Collect them with agent_output first", .{ live, cap }) catch "swarm limit: no agents started";
+    return std.fmt.bufPrint(buf, "swarm limit: {d} agent{s} still running, so a batch of {d} would put {d} live over this turn's cap of {d}; no agents started. Collect the running ones with agent_output first, or launch at most {d} now", .{ live, if (live == 1) " is" else "s are", n, live + n, cap, cap - live }) catch "swarm limit: no agents started";
 }
 
 /// `{"type":"swarm","text":"<goal>","agents":N}` on --json: the same turn as
-/// the slash command. Any other request type disarms the cap and keeps its text.
-pub fn fromJson(arena: Allocator, rtype: []const u8, obj: std.json.ObjectMap, text: []const u8) ![]const u8 {
+/// the slash command. Any other new user request disarms the cap and keeps
+/// its text; a `&` side request or `@agent` steer leaves the cap as it is.
+pub fn fromJson(arena: Allocator, rtype: []const u8, obj: std.json.ObjectMap, text: []const u8, tracer: ?*@import("trace.zig").Tracer) !@import("slash_turns.zig").Turn {
     if (!std.mem.eql(u8, rtype, "swarm")) {
-        arm(null);
-        return text;
+        if (@import("slash_turns.zig").userTurn(text)) arm(null);
+        return .{ .text = text };
     }
     var req: Request = .{ .agents = default_agents, .goal = trim(text) };
     if (obj.get("agents")) |v| if (v == .integer) {
@@ -179,8 +194,9 @@ pub fn fromJson(arena: Allocator, rtype: []const u8, obj: std.json.ObjectMap, te
         if (n != req.agents) req.asked = n;
     };
     arm(req);
+    traceArm(tracer, req);
     preload();
-    return userText(arena, req);
+    return .{ .text = try userText(arena, req), .swarm = req };
 }
 
 /// The launch and collect tools are on the folded list; a swarm turn uses

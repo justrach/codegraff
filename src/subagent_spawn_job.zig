@@ -77,7 +77,9 @@ fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_overrid
         for (subagent.g_agent_jobs.list.items) |other| if (!other.done) {
             live += 1;
         };
-        if (live >= @import("subagent_spawn.zig").max_live) {
+        // A dependent (after_first) launch passed the admission gate before
+        // its wait; recheck the swarm turn's cap too now that it registers (ADR 0383).
+        if (live >= @import("subagent_spawn.zig").max_live or @import("swarm_cmd.zig").liveRefusal(live) != null) {
             subagent.g_agent_jobs.mutex.unlock(ctx.io);
             gpa.destroy(job);
             return error.TooManyLiveAgents;

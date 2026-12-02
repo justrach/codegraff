@@ -400,14 +400,14 @@ test "catalog HTTP/1.1 keeps auth, cursor pagination, and a valid prefix after a
     defer state.deinit();
     var spec = provider.specFor("anthropic") orelse return error.TestUnexpectedResult;
     spec.models_url = try std.fmt.allocPrint(state.allocator(), "http://127.0.0.1:{d}/v1/models?limit=1000", .{server.socket.address.getPort()});
-    const complete = rc.fetch(io, std.testing.allocator, state.allocator(), spec, "test-key", .environment) orelse return error.TestUnexpectedResult;
+    const complete = rc.fetch(io, std.testing.allocator, state.allocator(), "", spec, "test-key", .environment) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(usize, 2), complete.models.len);
     try std.testing.expectEqualStrings("first", complete.models[0].name);
     try std.testing.expectEqualStrings("second", complete.models[1].name);
-    const prefix = rc.fetch(io, std.testing.allocator, state.allocator(), spec, "test-key", .environment) orelse return error.TestUnexpectedResult;
+    const prefix = rc.fetch(io, std.testing.allocator, state.allocator(), "", spec, "test-key", .environment) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(usize, 1), prefix.models.len);
     try std.testing.expectEqualStrings("first", prefix.models[0].name);
-    const retried = rc.fetch(io, std.testing.allocator, state.allocator(), spec, "test-key", .environment) orelse return error.TestUnexpectedResult;
+    const retried = rc.fetch(io, std.testing.allocator, state.allocator(), "", spec, "test-key", .environment) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(usize, 2), retried.models.len);
     try std.testing.expectEqualStrings("second", retried.models[1].name);
 }

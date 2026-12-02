@@ -130,23 +130,34 @@ pub fn output(ctx: tools.ToolCtx, id: u32, wait_ms: u64) !tools.ToolOutput {
 /// waiting for all of them when wait_ms>0, where a call per id cost the
 /// parent a model round trip each (ADR 0232). The agents run concurrently,
 /// so the wait is the slowest one's. An error only when every agent failed:
-/// each report already says which one did.
+/// each report already says which one did. ADR 0383: a summary line leads
+/// and a per-agent table (with kept-tree overlaps) closes the reports.
 pub fn outputMany(ctx: tools.ToolCtx, ids: []const std.json.Value, wait_ms: u64) !tools.ToolOutput {
     if (ids.len == 0) return invalidIds(ctx.gpa);
-    var out: std.Io.Writer.Allocating = .init(ctx.gpa);
-    defer out.deinit();
+    var arena = std.heap.ArenaAllocator.init(ctx.gpa);
+    defer arena.deinit();
+    const parsed = try arena.allocator().alloc(u32, ids.len);
+    for (parsed, ids) |*slot, value| slot.* = switch (value) {
+        .integer => |n| if (n >= 0 and n <= std.math.maxInt(u32)) @intCast(n) else return invalidIds(ctx.gpa),
+        else => return invalidIds(ctx.gpa),
+    };
+    var body: std.Io.Writer.Allocating = .init(ctx.gpa);
+    defer body.deinit();
     var failed: usize = 0;
-    for (ids, 0..) |value, i| {
-        const id: u32 = switch (value) {
-            .integer => |n| if (n >= 0 and n <= std.math.maxInt(u32)) @intCast(n) else return invalidIds(ctx.gpa),
-            else => return invalidIds(ctx.gpa),
-        };
+    for (parsed, 0..) |id, i| {
         const one = try output(ctx, id, wait_ms);
         defer ctx.gpa.free(one.text);
         if (one.is_error) failed += 1;
-        if (i > 0) try out.writer.writeAll("\n\n");
-        try out.writer.writeAll(one.text);
+        if (i > 0) try body.writer.writeAll("\n\n");
+        try body.writer.writeAll(one.text);
     }
+    const rollup = @import("subagent_rollup.zig");
+    const rows = try rollup.snapshot(arena.allocator(), ctx.io, parsed);
+    var out: std.Io.Writer.Allocating = .init(ctx.gpa);
+    defer out.deinit();
+    try rollup.summary(&out.writer, rows);
+    try out.writer.writeAll(body.written());
+    try rollup.table(&out.writer, rows);
     return .{ .text = try out.toOwnedSlice(), .is_error = failed == ids.len };
 }
 

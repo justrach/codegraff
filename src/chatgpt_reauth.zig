@@ -3,7 +3,9 @@
 //! OpenAI currently refuses every renewal of a Sign in with ChatGPT session
 //! (`invalid_grant`), for graff and for every other client that sends the
 //! documented refresh request, so a sign-in lasts about an hour. When a
-//! request's credential is rejected and the refresh could not help, a session
+//! request's credential is rejected, or the saved sign-in expired and was not
+//! renewed so the request is never sent (ADR 0384), and the refresh could
+//! not help, a session
 //! with a person at the terminal opens the same browser sign-in as
 //! `/login chatgpt`, waits a bounded time, and retries the request with the
 //! new token. One unfinished attempt ends it for the process: later requests
