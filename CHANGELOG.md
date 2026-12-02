@@ -10,6 +10,13 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## Unreleased
+
+### Sign-in
+
+- An expired ChatGPT plan sign-in that could not be renewed is no longer sent. The route answers such a token with a bare `400 Bad Request`, which graff reported as an unexpected provider error with no way forward. graff now reads the expiry from the saved sign-in and takes the path a rejected token takes: the one renewal attempt, the browser sign-in in an interactive session (ADR 0253), and otherwise an authentication failure that says to sign in again with `graff login chatgpt-new`, with the same `auth_required` data over ACP. When renewal only failed for now, the message says so and suggests trying again (ADR 0384).
+- `graff models` and `graff refresh` say the ChatGPT sign-in has expired instead of "the provider answered HTTP 400", and skip the request.
+
 ## v0.302.74.88
 
 ### Startup
