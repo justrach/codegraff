@@ -190,14 +190,23 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit and subprocess integration tests");
     test_step.dependOn(&run_tests.step);
     // The guard allocator behind -Dguard-tests, tested on its own (it needs
-    // mmap and mprotect, so not on Windows).
+    // mmap and mprotect, so not on Windows). Run as a plain command that must
+    // exit 0, not through the test protocol: the build summary's
+    // "P/T tests passed" then counts only the unit suite, which is the number
+    // tier 1's suite ratchet reads, whether or not either step was cached.
     if (!windows_target) {
-        const guard_alloc_tests = b.addTest(.{ .root_module = b.createModule(.{
-            .root_source_file = b.path("scripts/guard_runner/guard_tests.zig"),
-            .target = target,
-            .optimize = optimize,
-        }) });
-        test_step.dependOn(&b.addRunArtifact(guard_alloc_tests).step);
+        const guard_alloc_tests = b.addTest(.{
+            .name = "guard-alloc-tests",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("scripts/guard_runner/guard_tests.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        const run_guard_alloc_tests = std.Build.Step.Run.create(b, "run guard-alloc-tests");
+        run_guard_alloc_tests.addArtifactArg(guard_alloc_tests);
+        run_guard_alloc_tests.expectExitCode(0);
+        test_step.dependOn(&run_guard_alloc_tests.step);
     }
     // Snippets that checked.spawn and checked.Arc must refuse to compile, each
     // compiled on its own and checked for the expected message (ADR 0385).
