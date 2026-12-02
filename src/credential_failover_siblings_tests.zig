@@ -64,7 +64,7 @@ test "sibling agents on one exhausted plan all move to the promoted credential" 
 
     const seats = try std.testing.allocator.alloc(Seat, n_agents);
     defer std.testing.allocator.free(seats);
-    for (seats) |*s| try s.init("xai", "grok-4.7", "plan-token", .login, true);
+    for (seats) |*s| try s.init("xai", "test-model", "plan-token", .login, true);
     defer for (seats) |*s| s.state.deinit();
 
     try capAll(seats);
@@ -121,13 +121,13 @@ test "a spent fallback with nothing else parked fails every agent once with the 
 
     // What an agent seated on the metered key gets today when it hits the cap.
     var reference: Seat = undefined;
-    try reference.init("xai", "grok-4.7", "sk-metered", .environment, true);
+    try reference.init("xai", "test-model", "sk-metered", .environment, true);
     defer reference.state.deinit();
     try std.testing.expectError(error.ProviderQuotaExceeded, reference.hitCap());
 
     const seats = try std.testing.allocator.alloc(Seat, n_agents);
     defer std.testing.allocator.free(seats);
-    for (seats) |*s| try s.init("xai", "grok-4.7", "plan-token", .login, true);
+    for (seats) |*s| try s.init("xai", "test-model", "plan-token", .login, true);
     defer for (seats) |*s| s.state.deinit();
     try capAll(seats);
     var buf: [256]u8 = undefined;
@@ -149,7 +149,7 @@ test "with nothing parked every agent on the capped plan fails and nothing is pr
     defer failover.resetForTest();
     const seats = try std.testing.allocator.alloc(Seat, n_agents);
     defer std.testing.allocator.free(seats);
-    for (seats) |*s| try s.init("xai", "grok-4.7", "plan-token", .login, true);
+    for (seats) |*s| try s.init("xai", "test-model", "plan-token", .login, true);
     defer for (seats) |*s| s.state.deinit();
     try capAll(seats);
     for (seats) |*s| {
@@ -163,18 +163,18 @@ test "with nothing parked every agent on the capped plan fails and nothing is pr
 test "an agent already on the fallback credential never promotes it again" {
     failover.resetForTest();
     defer failover.resetForTest();
-    // A Kimi console key bills like the plan, so the billing gate alone would
-    // let an agent seated on the parked key ask for it again.
+    // This provider's metered key bills like the plan, so the billing gate
+    // alone would let an agent seated on the parked key ask for it again.
     failover.park("kimi", "sk-kimi", .environment);
     var on_key: Seat = undefined;
-    try on_key.init("kimi", "kimi-k2.7", "sk-kimi", .environment, true);
+    try on_key.init("kimi", "test-model", "sk-kimi", .environment, true);
     defer on_key.state.deinit();
     try std.testing.expectError(error.ProviderQuotaExceeded, on_key.hitCap());
     try std.testing.expect(failover.standingBy("kimi")); // not spent on itself
     try std.testing.expectEqual(@as(u32, 0), failover.promotionCount("kimi"));
 
     var on_plan: Seat = undefined;
-    try on_plan.init("kimi", "kimi-k2.7", "plan-token", .login, true);
+    try on_plan.init("kimi", "test-model", "plan-token", .login, true);
     defer on_plan.state.deinit();
     try std.testing.expect(try on_plan.hitCap());
     try std.testing.expectEqualStrings("sk-kimi", on_plan.agent.provider.api_key);
@@ -190,7 +190,7 @@ test "a single agent's plan handoff is unchanged" {
     defer failover.resetForTest();
     failover.park("xai", "sk-metered", .environment);
     var root: Seat = undefined;
-    try root.init("xai", "grok-4.7", "plan-token", .login, false);
+    try root.init("xai", "test-model", "plan-token", .login, false);
     defer root.state.deinit();
     try std.testing.expect(try root.hitCap());
     try std.testing.expectEqualStrings("sk-metered", root.agent.provider.api_key);

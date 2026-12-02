@@ -40,7 +40,7 @@ class PlanCapModel(ScriptedModel):
         self.most_waiting = 0
 
     def catalog(self):
-        return [{"id": "grok-4.7"}]
+        return [{"id": "test-model"}]
 
     def reply_for(self, body, headers):
         self.next_reply(body)
@@ -101,7 +101,7 @@ def main():
                        XAI_API_KEY=METERED, GRAFF_XAI_WIRE="chat",
                        GRAFF_XAI_URL=f"http://127.0.0.1:{port}/v1/chat/completions")
             prompt = json.dumps({"type": "user", "text": "PLANCAP_PARENT: run the three children."})
-            done = subprocess.run([str(GRAFF), "--json", "--yolo", "--model", "xai/grok-4.7"], cwd=work, env=env,
+            done = subprocess.run([str(GRAFF), "--json", "--yolo", "--model", "xai/test-model"], cwd=work, env=env,
                                   input=prompt + "\n", capture_output=True, text=True, timeout=120)
     finally:
         model.stop()
