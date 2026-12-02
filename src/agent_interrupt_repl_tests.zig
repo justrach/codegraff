@@ -34,9 +34,9 @@ fn resetGlobals() void {
     repl_glue.resetSteerPartial();
     main_mod.g_steer_echoed = false;
     main_mod.g_steer_visible.store(false, .release);
-    main_mod.g_force_interrupt = false;
-    main_mod.g_thinking_fold_request = false;
-    main_mod.g_thinking_open = false;
+    main_mod.g_force_interrupt.store(false, .monotonic);
+    main_mod.g_thinking_fold_request.store(false, .monotonic);
+    main_mod.g_thinking_open.store(false, .monotonic);
     job_wait.followup_pending.store(false, .release);
 }
 
@@ -51,7 +51,7 @@ test "same-read ESC DEL edits steering without interrupting" {
     try std.testing.expect(!interrupt.escPressedFrom(&input, false));
     try std.testing.expectEqualStrings("a", main_mod.g_steer_buf.items);
     try std.testing.expectEqual(@as(usize, 0), input.poll_calls);
-    try std.testing.expect(!main_mod.g_force_interrupt);
+    try std.testing.expect(!main_mod.g_force_interrupt.load(.monotonic));
 }
 
 test "split-read ESC DEL edits steering without interrupting" {
@@ -65,7 +65,7 @@ test "split-read ESC DEL edits steering without interrupting" {
     try std.testing.expect(!interrupt.escPressedFrom(&input, false));
     try std.testing.expectEqualStrings("a", main_mod.g_steer_buf.items);
     try std.testing.expectEqual(@as(usize, 1), input.poll_calls);
-    try std.testing.expect(!main_mod.g_force_interrupt);
+    try std.testing.expect(!main_mod.g_force_interrupt.load(.monotonic));
 }
 
 test "same-read ESC DEL removes one complete UTF-8 codepoint without interrupting" {
@@ -79,7 +79,7 @@ test "same-read ESC DEL removes one complete UTF-8 codepoint without interruptin
     try std.testing.expect(!interrupt.escPressedFrom(&input, false));
     try std.testing.expectEqualStrings("a", main_mod.g_steer_buf.items);
     try std.testing.expectEqual(@as(usize, 0), input.poll_calls);
-    try std.testing.expect(!main_mod.g_force_interrupt);
+    try std.testing.expect(!main_mod.g_force_interrupt.load(.monotonic));
 }
 
 test "split-read ESC DEL removes one complete UTF-8 codepoint without interrupting" {
@@ -93,7 +93,7 @@ test "split-read ESC DEL removes one complete UTF-8 codepoint without interrupti
     try std.testing.expect(!interrupt.escPressedFrom(&input, false));
     try std.testing.expectEqualStrings("a", main_mod.g_steer_buf.items);
     try std.testing.expectEqual(@as(usize, 1), input.poll_calls);
-    try std.testing.expect(!main_mod.g_force_interrupt);
+    try std.testing.expect(!main_mod.g_force_interrupt.load(.monotonic));
 }
 
 test "lone ESC still interrupts" {
@@ -105,7 +105,7 @@ test "lone ESC still interrupts" {
 
     try std.testing.expect(interrupt.escPressedFrom(&input, false));
     try std.testing.expectEqual(@as(usize, 1), input.poll_calls);
-    try std.testing.expect(!main_mod.g_force_interrupt);
+    try std.testing.expect(!main_mod.g_force_interrupt.load(.monotonic));
 }
 
 test "mid-turn bracketed multiline paste queues once only after Enter, not on pasted blank lines" {
@@ -139,5 +139,5 @@ test "mid-turn bracketed multiline paste queues once only after Enter, not on pa
     var force = FakeInput{ .chunks = &.{"\r"} };
     try std.testing.expect(interrupt.escPressedFrom(&force, false));
     try std.testing.expect(main_mod.g_steer_queue.items[0].force);
-    try std.testing.expect(main_mod.g_force_interrupt);
+    try std.testing.expect(main_mod.g_force_interrupt.load(.monotonic));
 }

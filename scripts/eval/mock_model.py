@@ -61,6 +61,14 @@ class ScriptedModel:
                 return self.script[index]
         return {"text": self.exhausted_text}
 
+    def reply_for(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        """The reply to one request. Subclasses that answer by credential override this."""
+        return self.next_reply(body)
+
+    def catalog(self) -> list[dict[str, Any]]:
+        """The model list a GET /v1/models probe sees."""
+        return [{"id": "mock"}]
+
     def start(self, port: int = 1234) -> int:
         model = self
 
@@ -84,12 +92,13 @@ class ScriptedModel:
                 self.wfile.write(payload)
 
             def do_GET(self) -> None:  # noqa: N802 - /v1/models probes
-                self._send(json.dumps({"data": [{"id": "mock"}]}).encode(), "application/json")
+                self._send(json.dumps({"data": model.catalog()}).encode(), "application/json")
 
             def do_POST(self) -> None:  # noqa: N802
                 body = self._body()
-                model.request_headers.append({k.lower(): v for k, v in self.headers.items()})
-                reply = model.next_reply(body)
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                model.request_headers.append(headers)
+                reply = model.reply_for(body, headers)
                 if reply.get("http_status"):
                     payload = reply.get("raw_error_body", json.dumps({"error": {"message": reply.get("error", "Scripted request failure")}})).encode()
                     self.send_response(reply["http_status"])
