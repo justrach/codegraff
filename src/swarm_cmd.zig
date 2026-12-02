@@ -95,13 +95,13 @@ pub fn isTurnText(text: []const u8) bool {
 pub fn userText(arena: Allocator, req: Request) ![]const u8 {
     return std.fmt.allocPrint(arena, "{[goal]s}\n\n" ++ marker ++
         \\ — run this goal as a swarm of at most {[n]d} parallel subagents.
-        \\1. Split first. Inspect only enough to cut the goal into independent pieces that can run at the same time. If it does not split into at least 2 such pieces (too small, or each step needs the previous one), say so in one line and do the work yourself without subagents.
-        \\2. Launch every piece in ONE subagent call with a tasks array of 2 to {[n]d} entries. Do not spawn them one call at a time. Spawns past {[n]d} live agents are refused this turn.
-        \\3. Make each task prompt stand alone: the goal it serves, the files or area it owns, what it must not touch, and what done means: the check it runs and what its report states (files changed, checks run and their results, anything skipped).
-        \\4. Writers never share a file. For disjoint files set isolation "shared_cwd" and tell each writer to edit only its own files and not to commit. If pieces could overlap, keep the default worktree isolation (cut from the last commit, without uncommitted changes) and merge each kept branch yourself. A piece that only reads says so in its prompt; when every piece only reads, set agent "researcher" or "reviewer".
-        \\5. Collect every report with the one agent_output call the launch receipt names, or from the wake if the session parks you. Do not poll and do not redo their work meanwhile.
-        \\6. Reports are the workers' unverified claims. Check the results yourself (read the diff, run the tests or each piece's check), fix or redo what is wrong or missing, and integrate everything into one consistent result.
-        \\7. End with one line per agent (what it did and whether it held up when checked), what failed or was redone, and the checks you ran.]
+        \\1. Split first: inspect only enough to cut it into pieces that can run at once. If later steps need earlier results, swarm the independent wave and do the rest after collecting (then_first starts one dependent worker from the first result). If no 2 pieces are independent, say so and do the work yourself without subagents.
+        \\2. Launch the wave in ONE subagent call with a tasks array of 2 to {[n]d} entries; spawns past {[n]d} live agents are refused this turn. Shared constraints go once in its context, scope and deliverable fields.
+        \\3. Each task prompt stands alone: the files it owns, its check, and its report (files changed, checks and results, skips). No one, you included, edits outside the goal.
+        \\4. Writers never share a file. Disjoint files: isolation "shared_cwd", each writer edits only its own files and does not commit. Otherwise keep worktree isolation: children commit on their branches and you git merge each kept branch (an uncommitted tree needs a commit there first). Mark read-only pieces; if all only read, set agent "researcher" or "reviewer".
+        \\5. Collect with the one agent_output call the receipt names (it waits for all), or from the wake if parked. Do not poll or redo their work.
+        \\6. Reports are the workers' unverified claims: check the diff and tests yourself, fix what is wrong, integrate one consistent result. Relaunch only failed pieces whose report says retry is likely safe, one scalar call each, after checking any kept worktree.
+        \\7. End with one line per agent (what it did, whether it held up), what failed or was redone, and the checks you ran.]
     , .{ .goal = req.goal, .n = req.agents });
 }
 

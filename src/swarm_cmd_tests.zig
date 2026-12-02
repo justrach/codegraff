@@ -77,6 +77,12 @@ test "brief: goal first, the cap in every rule, one batch, unverified reports" {
     for ([_][]const u8{ "at most 4 parallel subagents", "ONE subagent call with a tasks array of 2 to 4 entries", "past 4 live agents are refused", "unverified claims", "agent_output", "shared_cwd", "do the work yourself without subagents", "one line per agent" }) |needle|
         try testing.expect(std.mem.indexOf(u8, text, needle) != null);
     try testing.expect(std.mem.endsWith(u8, text, "]"));
+    // ADR 0383: dependent waves, shared fields, scope, merge and retry rules.
+    for ([_][]const u8{ "swarm the independent wave", "then_first", "context, scope and deliverable fields", "edits outside the goal", "children commit on their branches", "git merge each kept branch", "retry is likely safe", "one scalar call each", "it waits for all" }) |needle|
+        try testing.expect(std.mem.indexOf(u8, text, needle) != null);
+    // Paid every swarm turn: no longer than the ADR 0380 brief (1705 bytes at N=6).
+    const bare = try swarm.userText(a, .{ .agents = 6, .goal = "" });
+    try testing.expect(bare.len <= 1705);
     // The orchestrator, intent and titles read the goal alone.
     const orchestrator = @import("orchestrator_mode.zig");
     try testing.expectEqualStrings("port the CLI to the new parser", orchestrator.stripHarnessNotes(text));
