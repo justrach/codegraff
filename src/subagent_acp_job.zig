@@ -13,7 +13,7 @@ pub fn pump(job: *sub.AgentJob, gpa: Allocator, io: Io) void {
     var ctx = job.ctx;
     ctx.subagent_feedback = &job.feedback;
     const cancelled = if (job.feedback.acp_child) |h| activity.interrupted(io, h, false) else false;
-    var run = (if (cancelled) error.Interrupted else sub.runSub(ctx, "subagent", job.label, job.prompt, job.sys_override, job.niche, job.isolation, job.isolation_fallback, job.pin, job.effort)) catch |err| blk: {
+    var run = (if (cancelled) error.Interrupted else run_mod.runSubTracked(ctx, "subagent", job.label, job.prompt, job.sys_override, job.niche, job.isolation, job.isolation_fallback, job.pin, job.effort, &job.changes)) catch |err| blk: {
         job.feedback.acp_reason.fromFailure(err, null, 0);
         var out = run_mod.startFailure(gpa, err);
         if (job.feedback.acp_child != null and (err == error.Interrupted or err == error.Canceled)) out.cancelled = true;

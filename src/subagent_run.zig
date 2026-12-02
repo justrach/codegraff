@@ -98,8 +98,12 @@ pub const SubRun = struct { output: ToolOutput, usage: AgentUsage, handoff_stamp
 /// forSpawn's resolved per-spawn/per-persona depth; null keeps the worker
 /// default (medium — a child never inherits the root's /effort implicitly).
 pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort) !SubRun {
+    return runSubTracked(ctx, kind, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, null);
+}
+
+pub fn runSubTracked(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, changes: ?*@import("subagent_changes.zig").Changes) !SubRun {
     var live = @import("subagent_acp_lifecycle.zig").Lifecycle.init(ctx, kind, label, prompt, if (isolation == .shared_cwd) ctx.agent_cwd else null);
-    var result = runWithLifecycle(ctx, kind, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, &live) catch |err| {
+    var result = runWithLifecycle(ctx, kind, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, &live, changes) catch |err| {
         live.fail(err);
         return if (live.finish(ctx)) error.Interrupted else err;
     };
@@ -111,7 +115,7 @@ pub fn runSub(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const
     return result;
 }
 
-fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, live: *@import("subagent_acp_lifecycle.zig").Lifecycle) !SubRun {
+fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, live: *@import("subagent_acp_lifecycle.zig").Lifecycle, changes: ?*@import("subagent_changes.zig").Changes) !SubRun {
     const gpa = ctx.gpa;
     defer if (ctx.retained_worker) |state| state.release(ctx.io);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -264,6 +268,8 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     } else {
         agent.agent_cwd = inherited_cwd;
     }
+
+    if (isolation == .shared_cwd) agent.subagent_changes = changes;
 
     // V2 owns the child association; never fall back to a mutable v1 owner.
     const acp_children = @import("acp_subagent_live.zig");
