@@ -126,7 +126,7 @@ fn takeReports(gpa: Allocator, io: Io, texts: *std.ArrayList([]u8)) !void {
     defer reg.mutex.unlock(io);
     for (reg.list.items) |job| {
         if (!rootChild(job) or !job.done or job.notified) continue;
-        const status = try subagent.agentStatusText(gpa, job.id, true, job.is_error, job.usage, job.result);
+        const status = try subagent.agentStatusTextLabeled(gpa, job.id, job.label, true, job.is_error, job.usage, job.result);
         defer gpa.free(status);
         try texts.ensureUnusedCapacity(gpa, 1);
         texts.appendAssumeCapacity(try reportWake(gpa, job.id, status));

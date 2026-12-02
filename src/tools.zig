@@ -336,6 +336,7 @@ pub fn failure(gpa: Allocator, err: anyerror) ToolOutput {
     // what it means and what helps. ulimit cannot fix SYSTEM-wide exhaustion.
     const text = (switch (err) {
         error.WorkerServiceTierUnavailable => gpa.dupe(u8, "The resolved worker model and provider do not offer the requested service tier."),
+        error.TooManyLiveAgents => gpa.dupe(u8, "too many agents already running (the live cap, or this swarm turn's cap); no agent started — collect existing children with agent_output first"),
         error.ProcessFdQuotaExceeded => gpa.dupe(u8, "error: ProcessFdQuotaExceeded — graff hit its open-file limit, usually from many parallel tools/subagents/MCP servers in one turn. Retry the failed calls sequentially (less parallel fan-out); if it recurs, raise the limit (`ulimit -n 4096`) before starting graff."),
         error.SystemFdQuotaExceeded => gpa.dupe(u8, "error: SystemFdQuotaExceeded — the SYSTEM-wide open-file table is full, so `ulimit` will not help. Wait for other processes to release files (or close some applications), then retry sequentially."),
         else => std.fmt.allocPrint(gpa, "error: {t}", .{err}),

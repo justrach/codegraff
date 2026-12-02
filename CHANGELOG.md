@@ -10,6 +10,18 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## Unreleased
+
+### Subagents
+
+- A `/swarm` turn's agent cap now lasts until your next own prompt. The wake that reports a parked swarm's workers, a `&` side request, an `@agent` steer and a follow-up typed while the turn ran used to lift it, so the root could launch past N after the first wake. `--json` follows the same rule (ADR 0383).
+- A dependent `after_first` launch is counted against the swarm cap when it registers, and a refused batch says how many agents are still running and how many can start now instead of asking to merge pieces (ADR 0383).
+- `agent_output` with `ids` starts with one outcome line (`3 completed, 1 failed (ids 4), 1 running (ids 5)`) and ends with a per-agent table: task, state (with whether a retry is safe), duration, tool calls, context tokens and any kept worktree, plus a line for each path two kept worktrees both changed. Every report header names its task (ADR 0383).
+- Worktree subagents are told to commit their changes on their branch before reporting, and a kept worktree's line says whether it is committed or only has uncommitted changes and lists the changed paths, so merging the branch brings the work along (ADR 0383).
+- A subagent that ends with an empty answer hands back its earlier text and tool evidence, marked unverified, instead of only "finished without a report" (ADR 0383).
+- A subagent batch's tasks can each set their own `agent`, `isolation`, `effort` and `tier`, so a read-only reviewer and writers in worktrees can run in one batch (ADR 0383).
+- The swarm brief covers dependent steps (swarm the independent wave first), shared constraints in the batch fields, staying inside the goal, merging kept branches and retrying only failures marked safe, and is shorter than before. Swarm turns leave a trace note with the requested and effective N, and `--json` emits a `swarm` event naming both (ADR 0383).
+
 ## v0.302.74.88
 
 ### Startup
