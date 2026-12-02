@@ -189,11 +189,8 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run unit and subprocess integration tests");
     test_step.dependOn(&run_tests.step);
-    // The guard allocator behind -Dguard-tests, tested on its own (it needs
-    // mmap and mprotect, so not on Windows). Run as a plain command that must
-    // exit 0, not through the test protocol: the build summary's
-    // "P/T tests passed" then counts only the unit suite, which is the number
-    // tier 1's suite ratchet reads, whether or not either step was cached.
+    // The guard allocator behind -Dguard-tests (needs mmap/mprotect: not Windows), run as a plain
+    // exit-0 command so "P/T tests passed" counts only the unit suite tier 1 ratchets, cached or not.
     if (!windows_target) {
         const guard_alloc_tests = b.addTest(.{
             .name = "guard-alloc-tests",
@@ -500,11 +497,10 @@ pub fn build(b: *std.Build) void {
     external_tui_test.addArtifactArg(exe);
     test_step.dependOn(&external_tui_test.step);
 
-    // `zig build graff-tsan -Dsanitize-thread` installs bin/graff-tsan: the CLI
-    // with graff, std and graff's own modules built with ThreadSanitizer and
-    // symbols kept, for running integration scripts against (ADR 0383). It is
-    // a separate artifact; the `graff` binary and the default install are
-    // unchanged. Placed last so app_mod's import table is complete.
+    // `zig build graff-tsan -Dsanitize-thread` installs bin/graff-tsan: the CLI with graff, std and
+    // graff's own modules built with ThreadSanitizer and symbols kept, for running integration scripts
+    // against (ADR 0385). A separate artifact; `graff` and the default install are unchanged. Placed
+    // last so app_mod's import table is complete.
     const tsan_step = b.step("graff-tsan", "Build and install bin/graff-tsan, the CLI built with ThreadSanitizer (needs -Dsanitize-thread)");
     if (!sanitize_thread) {
         tsan_step.dependOn(&b.addFail("the graff-tsan step needs -Dsanitize-thread").step);
