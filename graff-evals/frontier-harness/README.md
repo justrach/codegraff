@@ -49,6 +49,10 @@ Both graff runs pass only `katex`; the other 8 `apply_failed` or genuine fail.
 | `fh_exo.py` | exo runner. |
 | `grade_swe.py` | `python3 grade_swe.py [grok-4.6\|kimi-k3]` — real `datacurve-ai/deep-swe` grader on a patch (needs `/tmp/deep-swe`, `/tmp/frontier-harness-eval`). |
 | `plot_tb21.py` | the chart (`tb21-graff-grok46.png`). |
+| `fh_arms.py` | arm comparison helpers (staging paths, arms, `--json` event parsing, subscription credential copy). |
+| `compare_arms.py` | per-task table + totals across arms, reward from `grades.jsonl` only. |
+| `scrub_traces.py` | copies run traces into `runs/<date>-<label>/` scrubbed; fails closed on any residual hit. |
+| `test_fh_arms.py`, `test_scrub_traces.py` | offline tests (no Docker, no model). |
 | `tb21-graff-grok46.png` | chart, using the project's own palette. |
 | `results.jsonl` / `exo-results.jsonl` | grok / exo TB-21 rows. |
 | `kimi-results.jsonl` | kimi-k3 TB-21 rows. |
@@ -74,3 +78,20 @@ python3 plot_tb21.py && open tb21-graff-grok46.png
 ```
 
 See `PROTOCOL.md` for what is and is not the same bench seat.
+
+## DeepSWE arm comparison (baseline / branch-solo / branch-swarm)
+
+```sh
+export FH_STAGE=<durable staging dir>   # task pack, deep-swe, bin/, runs/ live here
+python3 fh_run.py --arm baseline     --cred codex --subagent-model gpt-6.2-sol --platform linux/amd64
+python3 fh_run.py --arm branch-solo  --cred codex --subagent-model gpt-6.2-sol --platform linux/amd64
+python3 fh_run.py --arm branch-swarm --cred codex --subagent-model gpt-6.2-sol --agents 6 --platform linux/amd64
+python3 grade_swe.py --arm <arm> --platform linux/amd64     # each arm
+python3 compare_arms.py
+python3 scrub_traces.py --label gpt-6.2-astra                # publishable traces under runs/
+```
+
+All three arms run `graff --json` (one `user` or `swarm` request line), with no
+`BENCH_APPEND`, on deep-swe's images. Each task keeps its full trace in
+`$FH_STAGE/runs/<arm>/<task>/`. `python3 fh_run.py --help` lists every option and
+its `FH_*` env var.

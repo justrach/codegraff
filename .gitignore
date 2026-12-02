@@ -47,6 +47,9 @@ surfer/
 # codedb lives in its own repo (github.com/justrach/codedb) — local checkout only
 codedb/
 graff-evals/results/
+# fh_run.py --arm traces when FH_STAGE is unset (publish via scrub_traces.py into runs/)
+graff-evals/frontier-harness/arms/
+graff-evals/frontier-harness/results.runs/
 graff-evals/.sandboxes/
 
 # optional Lean build (lean-proofs is source; lake is not required)
