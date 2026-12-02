@@ -445,7 +445,7 @@ pub fn run(ctx: *Ctx) !void {
                 const msg_alloc = ctx.root.messageMutationAlloc();
                 const marker = try cancel_source.interruptedText(msg_alloc, ctx.root.partial_text.items, src);
                 try ctx.root.messages.append(try messages.textMessage(msg_alloc, "assistant", marker));
-                main_mod.g_force_interrupt = false;
+                main_mod.g_force_interrupt.store(false, .monotonic);
                 if (main_mod.json_mode) {
                     ctx.root.emit(.{ .type = "error", .message = cancel_source.jsonMessage(src) });
                 } else {

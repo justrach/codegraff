@@ -170,8 +170,7 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
         self.printDelta(line.items);
         phase.feed(gpa, line.items);
         if (self.partial_text.items.len > prose_len) prose_open = !phase.commentary else if (@import("agent_ws_signal.zig").closesItem(gpa, line.items)) prose_open = false;
-        if (main_mod.g_thinking_fold_request) {
-            main_mod.g_thinking_fold_request = false;
+        if (main_mod.g_thinking_fold_request.swap(false, .acq_rel)) {
             sink.emit(self.io, .thinking_fold_toggle);
         }
         if (self.provider.kind == .openai and openaiComplete(line.items)) saw_done = true;

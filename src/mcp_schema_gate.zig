@@ -185,10 +185,9 @@ fn publish(name: []const u8, rendered: []const u8) !*Node {
     return node;
 }
 
-var g_seq: usize = 0;
+var g_seq: std.atomic.Value(usize) = .init(0);
 pub fn nextSeq() usize {
-    g_seq += 1;
-    return g_seq;
+    return g_seq.fetchAdd(1, .monotonic) + 1;
 }
 
 /// A loaded tool's position in load order; null when not loaded. schema.zig's

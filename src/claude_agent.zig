@@ -472,7 +472,7 @@ fn failSse(self: *Agent, a: std.mem.Allocator, text: []const u8) ![]u8 {
 /// The same per-stream presentation resets postStream makes.
 fn resetStreamState(self: *Agent) void {
     self.thinking_open = false;
-    main_mod.g_thinking_open = false;
+    main_mod.g_thinking_open.store(false, .monotonic);
     self.thinking_rows = 0;
     self.thinking_col = 0;
     self.thinking_folded = false;
