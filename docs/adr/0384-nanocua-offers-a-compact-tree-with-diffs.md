@@ -45,3 +45,20 @@ observation size. A compact read costs more accessibility calls per element
 Rules that need extra calls in Percepisco (whether a blank element accepts
 focus, scroll-bar presence for page actions, collection slices from geometry)
 are decided from the fields already read, so some trees differ from its output.
+
+Where nanocua departs from the reference on purpose: a repeat read opens with
+`Diff for Window: "…".` or `No change in Window: "…".` (the tool's description
+explains `~` and `+`), and repeats the focus or selection footer only when it
+changed since the last read sent on that connection (a focused or selected
+element that keeps its id counts as unchanged, since its own changes are in
+the diff; a footer that goes away prints `Nothing is focused or selected.`
+once). A whole tree always carries its footer and stays byte for byte the
+reference's. A collection's slice prints the collection's true total, which
+the children array already gives, where the reference prints 100 for anything
+longer. A run of labels shares a line only inside a row or cell, where they
+are one record's fields; elsewhere a label ending in a colon shares a line with
+the one plain label after it (its value), and a label joins the control after
+it, as that control's title without a trailing colon, when the app names it
+its title (`AXServesAsTitleForUIElements`) or it ends in a colon and the next
+sibling is a control. Without the reference's text-layout reads, a status line
+and the next field's label looked alike and were glued into one.

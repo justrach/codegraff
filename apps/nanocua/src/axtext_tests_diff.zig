@@ -10,8 +10,7 @@ const Node = axtext.Node;
 const Reader = tests.Reader;
 const gpa = std.testing.allocator;
 
-const lead = "The following is a diff from the previous accessibility tree for Window: \"Library\"" ++
-    " with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.";
+const lead = "Diff for Window: \"Library\".";
 
 fn button(id: u64, title: []const u8) Node {
     return .{ .role = "AXButton", .role_description = "button", .title = title, .identity = id };
@@ -41,33 +40,34 @@ fn expectIds(r: *const Reader, expected: []const u32) !void {
     try std.testing.expectEqualSlices(u32, expected, ids);
 }
 
-test "an unchanged read says so, with the current window's name and focus" {
+test "an unchanged read says so, with the current window's name; the same focus is not repeated" {
     var r: Reader = .{};
     defer r.deinit();
     var b = button(1, "Continue");
     b.focused = true;
     _ = try r.read(library(&.{b}), .{});
     try std.testing.expectEqualStrings(
-        "There has been no change in the accessibility tree for Window: \"Library\".\nThe focused UI element is 1 button Continue",
+        "No change in Window: \"Library\".",
         try r.read(library(&.{b}), .{}),
     );
     var renamed = library(&.{b});
     renamed.window = "Save a copy";
     try std.testing.expectEqualStrings(
-        "There has been no change in the accessibility tree for Window: \"Save a copy\".\nThe focused UI element is 1 button Continue",
+        "No change in Window: \"Save a copy\".",
         try r.read(renamed, .{}),
     );
+    // The focused line changed: the diff shows it, and its id is still the focus.
     b.title = "Save";
     renamed.roots = &.{window(&.{b})};
     try std.testing.expectEqualStrings(
-        "The following is a diff from the previous accessibility tree for Window: \"Save a copy\" with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.\n~\t1 button Save\nThe focused UI element is 1 button Save",
+        "Diff for Window: \"Save a copy\".\n~\t1 button Save",
         try r.read(renamed, .{}),
     );
     // Nothing focused, nothing changed: the sentence alone.
     var q: Reader = .{};
     defer q.deinit();
     _ = try q.read(library(&.{button(1, "Lorem")}), .{});
-    try std.testing.expectEqualStrings("There has been no change in the accessibility tree for Window: \"Library\".", try q.read(library(&.{button(1, "Lorem")}), .{}));
+    try std.testing.expectEqualStrings("No change in Window: \"Library\".", try q.read(library(&.{button(1, "Lorem")}), .{}));
 }
 
 test "new ids start above the highest kept one; removals follow display numbers" {
@@ -159,7 +159,7 @@ test "switching windows keeps the menu bar and names the new window" {
     _ = try r.read(.{ .app = "Example", .window = "Library", .roots = &.{ window(&.{button(1, "Open")}), bar } }, .{});
     const guest: Node = .{ .role = "AXWindow", .subrole = "AXStandardWindow", .role_description = "standard window", .title = "Guest", .identity = 2000, .children = &.{button(2, "Start")} };
     try std.testing.expectEqualStrings(
-        "The following is a diff from the previous accessibility tree for Window: \"Guest\" with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.\n" ++
+        "Diff for Window: \"Guest\".\n" ++
             "Removed element IDs: 0-1\n+4 standard window Guest\n+\t5 button Start",
         try r.read(.{ .app = "Example", .window = "Guest", .roots = &.{ guest, bar } }, .{}),
     );
@@ -173,7 +173,7 @@ test "a new root at the same place shows only what is visibly different" {
     _ = try r.read(library(&.{keep}), .{});
     const second: Node = .{ .role = "AXWindow", .role_description = "window", .title = "Second", .identity = 3000, .children = &.{keep} };
     const text = try r.read(.{ .app = "Example", .window = "Library", .roots = &.{second} }, .{});
-    try std.testing.expectEqualStrings(lead ++ "\n~0 window Second\nThe focused UI element is 1 button Keep", text);
+    try std.testing.expectEqualStrings(lead ++ "\n~0 window Second", text);
     var fresh = keep;
     fresh.identity = 4;
     _ = try r.read(.{ .app = "Example", .window = "Library", .roots = &.{.{ .role = "AXWindow", .role_description = "window", .title = "Second", .identity = 3000, .children = &.{fresh} }} }, .{});
@@ -193,6 +193,34 @@ test "another app, or diff off, is the whole tree, numbered from zero" {
     try std.testing.expectEqualStrings("Window: \"Library\", App: Other.\n0 button Inserted\n1 button First\n", try r.read(.{ .app = "Other", .window = "Library", .roots = &both }, .{}));
 }
 
+test "a repeat read sends the footer only when it changed, after a short lead-in" {
+    var r: Reader = .{};
+    defer r.deinit();
+    const lorem: Node = .{ .role = "AXRow", .role_description = "row", .title = "Lorem", .selected = true, .identity = 1 };
+    var dolor: Node = .{ .role = "AXRow", .role_description = "row", .title = "Dolor", .selected = false, .identity = 2 };
+    var box: Node = .{ .role = "AXCheckBox", .role_description = "checkbox", .title = "Ipsum", .value = .{ .integer = 0 }, .identity = 3 };
+    const note = "Note: Pay special attention to the content selected by the user. If the user asks a question or refers to the content they are looking at on-screen, they might be referring to the selected content (but they might be referring to something else that's visible, too).";
+    const first = try r.read(library(&.{ lorem, dolor, box }), .{});
+    try std.testing.expect(std.mem.endsWith(u8, first, "\n\nSelected:\n\t1 row (selected) Lorem\n\n" ++ note));
+    // Ticking the box: the change alone.
+    box.value = .{ .integer = 1 };
+    try std.testing.expectEqualStrings("Diff for Window: \"Library\".\n~\t3 checkbox Ipsum, Value: 1", try r.read(library(&.{ lorem, dolor, box }), .{}));
+    try std.testing.expectEqualStrings("No change in Window: \"Library\".", try r.read(library(&.{ lorem, dolor, box }), .{}));
+    // Another row selected: the footer again, once.
+    var unpicked = lorem;
+    unpicked.selected = false;
+    dolor.selected = true;
+    try std.testing.expectEqualStrings("Diff for Window: \"Library\".\n~\t1 row (selectable) Lorem\n~\t2 row (selected) Dolor\nSelected:\n\t2 row (selected) Dolor\n\n" ++ note, try r.read(library(&.{ unpicked, dolor, box }), .{}));
+    try std.testing.expectEqualStrings("No change in Window: \"Library\".", try r.read(library(&.{ unpicked, dolor, box }), .{}));
+    // Nothing selected any more: said once, since silence means unchanged.
+    dolor.selected = false;
+    try std.testing.expectEqualStrings("Diff for Window: \"Library\".\n~\t2 row (selectable) Dolor\nNothing is focused or selected.", try r.read(library(&.{ unpicked, dolor, box }), .{}));
+    // A whole tree always carries its footer.
+    dolor.selected = true;
+    _ = try r.read(library(&.{ unpicked, dolor, box }), .{});
+    try std.testing.expect(std.mem.endsWith(u8, try r.read(library(&.{ unpicked, dolor, box }), .{ .diff = false }), "\n\nSelected:\n\t2 row (selected) Dolor\n\n" ++ note));
+}
+
 test "the footer: new focus, selected text, selected elements, and focus outside the tree" {
     var r: Reader = .{};
     defer r.deinit();
@@ -203,7 +231,7 @@ test "the footer: new focus, selected text, selected elements, and focus outside
     first.focused = false;
     var now = second;
     now.focused = true;
-    try std.testing.expectEqualStrings("There has been no change in the accessibility tree for Window: \"Library\".\nThe focused UI element is 2 button Second", try r.read(library(&.{ first, now }), .{}));
+    try std.testing.expectEqualStrings("No change in Window: \"Library\".\nThe focused UI element is 2 button Second", try r.read(library(&.{ first, now }), .{}));
 
     // A label joined with its neighbour still answers for itself in the footer.
     var joined: Reader = .{};
@@ -214,7 +242,7 @@ test "the footer: new focus, selected text, selected elements, and focus outside
     try std.testing.expectEqualStrings("Window: \"Labels\", App: Example.\n0 text A-one B-two\n\nThe focused UI element is 0 text A-one", try joined.read(.{ .app = "Example", .window = "Labels", .roots = &.{shown}, .focus = &original }, .{}));
     var picked = original;
     picked.selected_text = "one";
-    try std.testing.expectEqualStrings("There has been no change in the accessibility tree for Window: \"Labels\".\nSelected text: ```\none\n```\n\nNote: Pay special attention to the content selected by the user. If the user asks a question or refers to the content they are looking at on-screen, they might be referring to the selected content (but they might be referring to something else that's visible, too).", try joined.read(.{ .app = "Example", .window = "Labels", .roots = &.{shown}, .focus = &picked }, .{}));
+    try std.testing.expectEqualStrings("No change in Window: \"Labels\".\nSelected text: ```\none\n```\n\nNote: Pay special attention to the content selected by the user. If the user asks a question or refers to the content they are looking at on-screen, they might be referring to the selected content (but they might be referring to something else that's visible, too).", try joined.read(.{ .app = "Example", .window = "Labels", .roots = &.{shown}, .focus = &picked }, .{}));
 
     // Selected rows, unless a menu is open; a focused group nowhere in the tree gets the next id.
     var rows: Reader = .{};

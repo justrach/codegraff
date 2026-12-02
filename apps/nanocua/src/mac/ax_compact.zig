@@ -63,6 +63,21 @@ const Walk = struct {
     used: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     count: usize = 0,
     capped: bool = false,
+    /// Labels that name one element (AXServesAsTitleForUIElements), retained
+    /// until their parent's children are read and the element has an identity.
+    titles: std.ArrayList(Title) = .empty,
+
+    const Title = struct { label: u64, target: cf.AXUIElementRef };
+
+    /// This read's identity for `el`, if the walk met it.
+    fn identityOf(w: *const Walk, el: cf.AXUIElementRef) ?u64 {
+        var i = w.seen.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (cf.CFEqual(w.seen.items[i].el, el)) return w.seen.items[i].identity;
+        }
+        return null;
+    }
 
     fn identity(w: *Walk, el: cf.AXUIElementRef) !u64 {
         var id: ?u64 = null;
@@ -94,6 +109,12 @@ const Walk = struct {
         w.count += 1;
         var n = try rd.node(w.a, el, &x, web, closed);
         n.identity = try w.identity(el);
+        if (axtext.eql(n.role, "AXStaticText")) if (cf.array(x.at(.titles))) |targets| if (cf.CFArrayGetCount(targets) == 1) {
+            if (cf.CFArrayGetValueAtIndex(targets, 0)) |t| {
+                try w.titles.ensureUnusedCapacity(w.gpa, 1);
+                w.titles.appendAssumeCapacity(.{ .label = n.identity, .target = @ptrCast(cf.CFRetain(t)) });
+            }
+        };
         if (level > 64) return n;
         // A heading whose menu is open is read again, with its menu.
         var again: ?rd.Values = null;
@@ -139,17 +160,29 @@ const Walk = struct {
         var children: std.ArrayList(Node) = .empty;
         // A menu bar's headings are read closed.
         const menu_bar = axtext.eql(n.role, "AXMenuBar");
+        const mark = w.titles.items.len;
         for (first..first + take) |i| {
             if (w.capped) break;
             const k = cf.CFArrayGetValueAtIndex(list, @intCast(i)) orelse continue;
             var child_rc: cf.AXError = 0;
             if (try w.visit(@ptrCast(k), child_web, menu_bar, level + 1, &child_rc)) |c| try children.append(w.a, c);
         }
+        // The children's labels: the element each names, read by now if it is a later sibling's.
+        for (w.titles.items[mark..]) |t| {
+            for (children.items) |*c| if (c.identity == t.label) {
+                c.title_for = w.identityOf(t.target) orelse 0;
+                break;
+            };
+            cf.CFRelease(t.target);
+        }
+        w.titles.shrinkRetainingCapacity(mark);
         n.children = children.items;
         return n;
     }
 
     fn deinit(w: *Walk) void {
+        for (w.titles.items) |t| cf.CFRelease(t.target);
+        w.titles.deinit(w.gpa);
         for (w.seen.items) |k| cf.CFRelease(k.el);
         w.seen.deinit(w.gpa);
         w.used.deinit(w.gpa);

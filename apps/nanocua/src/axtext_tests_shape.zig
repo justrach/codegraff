@@ -40,13 +40,47 @@ test "blank labels go, unless focused" {
     try expectShaped("0 text  \n\nThe focused UI element is 0 text  ", &.{blank});
 }
 
-test "adjacent labels share a line, keeping the first one's identity" {
-    try expectShaped("0 text Lorem ipsum dolor\n", &.{ text(1, "Lorem"), text(2, "ipsum"), text(3, "dolor") });
+fn row(children: []const Node) Node {
+    return .{ .role = "AXRow", .role_description = "row", .identity = 20, .children = children };
+}
+
+test "the labels of one row share a line, keeping the first one's identity" {
+    try expectShaped("0 row\n\t1 text Lorem ipsum dolor\n", &.{row(&.{ text(1, "Lorem"), text(2, "ipsum"), text(3, "dolor") })});
+    // Through the plain group a cell often is.
+    try expectShaped("0 row\n\t1 text Lorem ipsum\n", &.{row(&.{group(4, &.{ text(1, "Lorem"), text(2, "ipsum") })})});
     var focused = text(2, "ipsum");
     focused.focused = true;
-    try expectShaped("0 text Lorem\n1 text ipsum\n2 text dolor\n\nThe focused UI element is 1 text ipsum", &.{ text(1, "Lorem"), focused, text(3, "dolor") });
+    try expectShaped("0 row\n\t1 text Lorem\n\t2 text ipsum\n\t3 text dolor\n\nThe focused UI element is 2 text ipsum", &.{row(&.{ text(1, "Lorem"), focused, text(3, "dolor") })});
     // A button between them keeps them apart.
-    try expectShaped("0 text Lorem\n1 button Sit\n2 text dolor\n", &.{ text(1, "Lorem"), .{ .role = "AXButton", .role_description = "button", .title = "Sit", .identity = 9 }, text(3, "dolor") });
+    try expectShaped("0 row\n\t1 text Lorem\n\t2 button Sit\n\t3 text dolor\n", &.{row(&.{ text(1, "Lorem"), .{ .role = "AXButton", .role_description = "button", .title = "Sit", .identity = 9 }, text(3, "dolor") })});
+    // A label naming the field after it leaves the run for the field.
+    const field: Node = .{ .role = "AXTextField", .role_description = "text field", .value = .{ .string = "sit" }, .identity = 5 };
+    try expectShaped("0 row\n\t1 text Lorem\n\t2 text field Ipsum, Value: sit\n", &.{row(&.{ text(1, "Lorem"), text(2, "Ipsum:"), field })});
+}
+
+test "a label the app names as a control's title becomes that title" {
+    var label = text(1, "Lorem");
+    label.title_for = 2;
+    const field: Node = .{ .role = "AXTextField", .role_description = "text field", .value = .{ .string = "ipsum" }, .identity = 2 };
+    try expectShaped("0 text field Lorem, Value: ipsum\n", &.{ label, field });
+    // A control with a title of its own keeps it, and the label its line.
+    var titled = field;
+    titled.title = "Dolor";
+    try expectShaped("0 text Lorem\n1 text field Dolor, Value: ipsum\n", &.{ label, titled });
+    // A label for some other element, or a colon before something that is not a control.
+    var elsewhere = text(1, "Lorem");
+    elsewhere.title_for = 9;
+    try expectShaped("0 text Lorem\n1 text field ipsum\n", &.{ elsewhere, field });
+    try expectShaped("0 text Sit:\n1 button Amet\n", &.{ text(1, "Sit:"), .{ .role = "AXButton", .role_description = "button", .title = "Amet", .identity = 3 } });
+}
+
+test "a status line and the next field's label stay apart; the label names its field" {
+    const account: Node = .{ .role = "AXPopUpButton", .role_description = "pop up button", .description = "Account", .value = .{ .string = "Example" }, .identity = 3 };
+    try expectShaped("0 text Last synced lorem minutes ago\n1 pop up button Account, Value: Example\n", &.{ text(1, "Last synced lorem minutes ago"), text(2, "Account:"), account });
+    // Outside a row two labels share a line only as a label ending in a colon and its value.
+    try expectShaped("0 text Lorem\n1 text Ipsum\n", &.{ text(1, "Lorem"), text(2, "Ipsum") });
+    try expectShaped("0 text Status: Connected\n1 text Dolor\n", &.{ text(1, "Status:"), text(2, "Connected"), text(3, "Dolor") });
+    try expectShaped("0 text From:\n1 text To: sit\n", &.{ text(1, "From:"), text(2, "To:"), text(3, "sit") });
 }
 
 test "wrappers around one child go; plain groups inside plain groups move up" {
@@ -193,7 +227,7 @@ test "size: the compact format and its diffs against the lines format, same made
     const changed = try a.dupe(u8, try r.read(.{ .app = "Example", .window = "Notes", .roots = try shaper.shape(raw_edited, null) }, .{}));
     try std.testing.expect(full.len < lines.len);
     try std.testing.expect(changed.len * 5 < full.len);
-    try std.testing.expect(std.mem.startsWith(u8, changed, "The following is a diff"));
+    try std.testing.expect(std.mem.startsWith(u8, changed, "Diff for Window: "));
     try std.testing.expect(std.mem.indexOf(u8, changed, "~\t\t") != null);
     std.debug.print(
         \\compact-tree size (made-up notes window, bytes / approx tokens):

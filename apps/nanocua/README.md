@@ -67,7 +67,8 @@ format compatible with [Percepisco](https://github.com/julianschiavo/Percepisco)
 (see `THIRD_PARTY_NOTICES.md`): one tab-indented line per element, its number
 being its ref, with the app's own role names, traits, help, identifiers and
 secondary actions. Later compact reads of the same app say only what changed,
-and unchanged numbers stay valid refs; `diff: false` asks for the whole tree:
+with the focused or selected element only when that changed too, and unchanged
+numbers stay valid refs; `diff: false` asks for the whole tree:
 
 ```
 Window: "Groceries", App: Notes.
@@ -76,7 +77,7 @@ Window: "Groceries", App: Notes.
 	2 search text field (settable) Search
 	3 text entry area (settable) eggs
 ...
-The following is a diff from the previous accessibility tree for Window: "Groceries" with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.
+Diff for Window: "Groceries".
 ~	3 text entry area (settable) eggs milk
 ```
 

@@ -61,17 +61,16 @@ pub const Visible = struct {
     pub const prefix = 100;
     pub const visible_only = 500;
 
-    /// Null for an empty slice or one past the end. The text measures a slice
-    /// against the first hundred items; past them only containers whose slice
-    /// comes from their bounds print a total, and only under 500 items.
+    /// Null for an empty slice or one past the end. A slice inside the first
+    /// hundred items prints; past them only containers whose slice comes from
+    /// their bounds print one, and only under 500 items. The total printed is
+    /// the collection's own count (the children array is already read), not
+    /// the hundred the reference prints for a longer collection.
     pub fn init(lo: u32, hi: u32, total: u32, role: []const u8) ?Visible {
         if (lo >= hi or hi > total) return null;
-        const shown: ?u32 = if (hi <= prefix)
-            @min(prefix, total)
-        else if (total < visible_only and (usesBounds(role) or eql(role, "AXOpaqueProviderGroup") or eql(role, "AXOutline")))
-            total
-        else
-            null;
+        const shows = hi <= prefix or
+            (total < visible_only and (usesBounds(role) or eql(role, "AXOpaqueProviderGroup") or eql(role, "AXOutline")));
+        const shown: ?u32 = if (shows) total else null;
         return .{ .lo = lo, .hi = hi, .total = total, .shown_total = shown };
     }
 
@@ -116,6 +115,8 @@ pub const Node = struct {
     presses: bool = false,
     /// The same element across captures has the same identity.
     identity: u64 = 0,
+    /// A label's one control (AXServesAsTitleForUIElements), by identity; 0 for none.
+    title_for: u64 = 0,
     children: []const Node = &.{},
 
     pub fn isLinkDestination(n: *const Node) bool {
