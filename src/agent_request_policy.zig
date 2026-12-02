@@ -576,7 +576,7 @@ test "recoverContextOverflow (#193): overflow trims + retries once; guard and no
 /// nothing better to switch to, and promoting there would burn the reserve on
 /// a wall it cannot get past. One promotion per provider: a sibling agent that
 /// hits the same cap afterwards moves onto the promoted key too, and an agent
-/// already on it falls through to the normal error path (ADR 0384).
+/// already on it falls through to the normal error path (ADR 0386).
 pub fn handOffExhaustedPlan(self: *Agent) bool {
     if (billing.forProvider(self.provider) != .sub) return false;
     const handover = credential_failover.handOver(self.provider.id, self.provider.api_key) orelse return false;

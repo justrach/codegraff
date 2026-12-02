@@ -1,4 +1,4 @@
-# 0384. Agents that hit a plan cap follow the one promotion
+# 0386. Agents that hit a plan cap follow the one promotion
 
 Status: accepted 2026-12-01
 

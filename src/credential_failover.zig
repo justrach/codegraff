@@ -23,7 +23,7 @@
 //! plan, so they hit its cap together. The first promotes; every other agent
 //! whose plan request then hits the cap moves onto the credential that is now
 //! active (handOver) rather than failing. An agent already on that credential
-//! is not handed it again, so a spent fallback fails as before (ADR 0384).
+//! is not handed it again, so a spent fallback fails as before (ADR 0386).
 
 const std = @import("std");
 
