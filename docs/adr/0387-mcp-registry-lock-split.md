@@ -23,7 +23,7 @@ could be read torn.
 ## Decision
 
 The registry's state is split by what it protects, using the checked lock
-types (ADR 0383):
+types (ADR 0385):
 
 - **Per server: `Server.conn.call`** (`checked.Locked(void)`,
   `src/mcp_conn.zig`). It serialises that server's request/response round

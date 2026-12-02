@@ -207,8 +207,9 @@ test "mcp lock split: a reconnect swaps the server in while a call on the old on
     ping.run();
     try std.testing.expectEqualStrings("pong", ping.text.?);
     try std.testing.expect(!slow.done.load(.acquire));
-    try std.testing.expect(!reconnect.done.load(.acquire)); // still waiting to retire the old one
-    try std.testing.expect(!old.conn.retired);
+    // Still waiting to retire the old one (`retired` itself is read only
+    // under the old server's call lock, which the open call holds).
+    try std.testing.expect(!reconnect.done.load(.acquire));
 
     fx.openGate(io);
     try std.testing.expect(fixture.waitFor(io, &slow.done, fixture.deadline_ms));
