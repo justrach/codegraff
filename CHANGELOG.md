@@ -10,6 +10,13 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.90
+
+### Steering
+
+- A slash command typed while a reply streamed no longer resends the request to the model until the turn is interrupted. The check that cuts the streaming reply for a queued follow-up counted a slash command at the head of the queue, but delivery leaves slash commands queued to run after the turn (#1859), so every rebuilt request was cut at its first line and sent again. The cut check and delivery now share one rule: a slash command, and anything queued behind it, waits for the turn to end and then runs as before (#1979, ADR 0217).
+- As a backstop, a cut that neither added to history nor took from the queue lets the rebuilt reply stream to its end; only a line queued after that can cut it again, so each new line costs at most one restart (#1979, ADR 0217).
+
 ## v0.302.74.89
 
 ### Swarm

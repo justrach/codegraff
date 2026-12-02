@@ -29,10 +29,16 @@ pub fn popSteerSoft() ?repl_glue.SteerEntry {
     repl_glue.steerLock();
     defer repl_glue.steerUnlock();
     const q = &main_mod.g_steer_queue;
-    if (q.items.len == 0) return null;
-    if (q.items[0].force) return null;
-    if (repl_glue.isSlashCommandLine(std.mem.trim(u8, q.items[0].text, " \t\r\n"))) return null;
+    if (!softHead(q.items)) return null;
     return q.orderedRemove(0);
+}
+
+/// The head entry is one `popSteerSoft` would take. `steer_now.queued` asks
+/// the same question, so a reply is never cut for an entry that delivery
+/// leaves queued. Caller holds `repl_glue.steerLock`.
+pub fn softHead(items: []const repl_glue.SteerEntry) bool {
+    if (items.len == 0 or items[0].force) return false;
+    return !repl_glue.isSlashCommandLine(std.mem.trim(u8, items[0].text, " \t\r\n"));
 }
 
 fn deliverSteer(self: *Agent) void {
