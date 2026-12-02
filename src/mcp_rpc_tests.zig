@@ -22,15 +22,15 @@ const Registry = @import("mcp.zig").Registry;
 
 fn fixtureRegistry(reg: *Registry, server: *Server) !void {
     const a = reg.arena();
-    reg.servers = try a.dupe(*Server, &.{server});
-    reg.tools = try a.dupe(@import("mcp.zig").Tool, &.{.{
+    reg.setServers(try a.dupe(*Server, &.{server}));
+    reg.setTools(try a.dupe(@import("mcp.zig").Tool, &.{.{
         .server_index = 0,
         .server_name = "fixture",
         .original_name = "whoami",
         .qualified_name = "mcp__fixture__whoami",
         .description = "fixture identity",
         .input_schema = try parse(a, "{\"type\":\"object\"}"),
-    }});
+    }}));
 }
 
 test "MCP recovery #1467: first call EOF returns restart guidance without replay" {
@@ -42,7 +42,7 @@ test "MCP recovery #1467: first call EOF returns restart guidance without replay
     const gate = @import("mcp_schema_gate.zig");
     gate.reset();
     defer gate.reset();
-    _ = try gate.loadInto(reg.arena(), reg.tools, try parse(reg.arena(), "{\"tools\":[\"mcp__fixture__whoami\"]}"));
+    _ = try gate.loadInto(reg.arena(), reg.snapshot().tools, try parse(reg.arena(), "{\"tools\":[\"mcp__fixture__whoami\"]}"));
     var agent: @import("agent.zig").Agent = undefined;
     agent.arena = reg.arena();
     agent.sub = false;
@@ -146,12 +146,12 @@ test "MCP recovery #1523: after a sibling call closes the connection, later call
     try fixtureRegistry(&reg, spawned.server);
     const a = reg.arena();
     var both: std.ArrayList(@import("mcp.zig").Tool) = .empty;
-    try both.appendSlice(a, reg.tools);
-    var search = reg.tools[0];
+    try both.appendSlice(a, reg.snapshot().tools);
+    var search = reg.snapshot().tools[0];
     search.original_name = "search";
     search.qualified_name = "mcp__fixture__search";
     try both.append(a, search);
-    reg.tools = both.items;
+    reg.setTools(both.items);
     const call_mod = @import("mcp_call.zig");
     try std.testing.expect(call_mod.unavailableLoad(&reg, a, try parse(a, "{\"tools\":[\"mcp__fixture__search\"]}")) == null);
 

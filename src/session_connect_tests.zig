@@ -23,8 +23,8 @@ test "connectCompanion never injects a bundled Smolify server" {
     var registry = mcp.Registry.empty(std.testing.allocator, std.testing.io);
     defer registry.deinit();
     try session_start.connectCompanion(std.testing.io, arena, &registry, flags, &aw.writer, true, env);
-    try std.testing.expectEqual(@as(usize, 0), registry.tools.len);
-    try std.testing.expectEqual(@as(usize, 0), registry.servers.len);
+    try std.testing.expectEqual(@as(usize, 0), registry.snapshot().tools.len);
+    try std.testing.expectEqual(@as(usize, 0), registry.snapshot().servers.len);
 
     // Former opt-in env vars are ignored: there is no reserved core server.
     try env.put("GRAFF_SMOLIFY", "1");
@@ -32,8 +32,8 @@ test "connectCompanion never injects a bundled Smolify server" {
     var with_opt = mcp.Registry.empty(std.testing.allocator, std.testing.io);
     defer with_opt.deinit();
     try session_start.connectCompanion(std.testing.io, arena, &with_opt, flags, &aw.writer, true, env);
-    try std.testing.expectEqual(@as(usize, 0), with_opt.tools.len);
-    try std.testing.expectEqual(@as(usize, 0), with_opt.servers.len);
+    try std.testing.expectEqual(@as(usize, 0), with_opt.snapshot().tools.len);
+    try std.testing.expectEqual(@as(usize, 0), with_opt.snapshot().servers.len);
 }
 
 test "connectCompanion on interactive yolo queues instead of addServer" {
@@ -74,8 +74,8 @@ test "connectCompanion yolo gates receipts on debug without addServer" {
         try session_start.connectCompanion(io, arena_state.allocator(), &registry, .{ .yolo_flag = true }, &aw.writer, false, env);
         const out = aw.writer.buffered();
         try std.testing.expectEqual(debug, std.mem.indexOf(u8, out, "companion: codedb-pro (background)") != null);
-        try std.testing.expectEqual(@as(usize, 0), registry.servers.len);
-        try std.testing.expectEqual(@as(usize, 0), registry.tools.len);
+        try std.testing.expectEqual(@as(usize, 0), registry.snapshot().servers.len);
+        try std.testing.expectEqual(@as(usize, 0), registry.snapshot().tools.len);
     }
 }
 

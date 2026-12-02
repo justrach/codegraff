@@ -32,7 +32,7 @@ pub fn callDenial(doc: policy.Document, a: std.mem.Allocator, name: []const u8, 
     }
     if (std.mem.startsWith(u8, name, "mcp__")) {
         const server = if (registry) |reg| blk: {
-            for (reg.tools) |t| if (std.mem.eql(u8, t.qualified_name, name)) break :blk t.serverName();
+            for (reg.snapshot().tools) |t| if (std.mem.eql(u8, t.qualified_name, name)) break :blk t.serverName();
             break :blk @import("mcp_names.zig").serverOf(name);
         } else @import("mcp_names.zig").serverOf(name);
         if (doc.denial(a, "mcp.use", server)) |reason| return reason;

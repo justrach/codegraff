@@ -48,8 +48,9 @@ test "hard policy MCP raw identity is not bypassed by an escaped wire name" {
     );
     const wire = try @import("mcp_names.zig").qualify(a, "docs server", "read");
     var listed = [_]@import("mcp.zig").Tool{.{ .server_name = "docs server", .server_index = 0, .original_name = "read", .qualified_name = wire, .description = "", .input_schema = .null }};
-    var reg: @import("mcp.zig").Registry = undefined;
-    reg.tools = &listed;
+    var reg = @import("mcp.zig").Registry.empty(std.testing.allocator, std.testing.io);
+    defer reg.deinit();
+    reg.setTools(&listed);
     try std.testing.expect(gate.callDenial(doc, a, wire, &reg) != null);
     const raw = try std.fmt.allocPrint(a, "[{{\"type\":\"function\",\"name\":\"{s}\"}}]", .{wire});
     try std.testing.expectEqualStrings("[]", try catalog.filterDocument(doc, a, raw, "fixture", &reg));

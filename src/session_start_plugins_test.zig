@@ -32,5 +32,5 @@ test "initRegistryConsent applies GRAFF_NO_PLUGINS before it reads any MCP confi
     var registry = try session_start.initRegistryConsent(std.testing.io, std.testing.allocator, arena, &out, &in, .{ .yolo_flag = true }, project, home, false, true, Env{});
     defer registry.deinit();
     try std.testing.expect(plugins.disabled);
-    for (registry.servers) |server| try std.testing.expect(!std.mem.eql(u8, server.name, "leak"));
+    for (registry.snapshot().servers) |server| try std.testing.expect(!std.mem.eql(u8, server.name, "leak"));
 }

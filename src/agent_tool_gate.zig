@@ -211,7 +211,7 @@ test "a read-only child keeps reads and read-only shell, not writes (#1360)" {
         .{ .server_index = 0, .original_name = "list", .qualified_name = "mcp__linear__list", .description = "", .input_schema = .null, .read_only = true },
         .{ .server_index = 0, .original_name = "save", .qualified_name = "mcp__linear__save", .description = "", .input_schema = .null },
     };
-    registry.tools = &listed;
+    registry.setTools(&listed);
     try std.testing.expect(readOnlyChildAllows(&registry, call(a, "mcp__linear__list", "{}")));
     try std.testing.expect(!readOnlyChildAllows(&registry, call(a, "mcp__linear__save", "{}")));
     try std.testing.expect(!readOnlyChildAllows(null, call(a, "mcp__linear__list", "{}")));

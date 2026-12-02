@@ -64,8 +64,9 @@ pub fn resolve(ctx: ToolCtx, name: []const u8) ?[]const u8 {
     if (isNativeHost(name)) return null;
     if (mcp.Registry.isMcp(name)) return name;
     const reg = ctx.registry orelse return null;
+    const cat = reg.snapshot();
     if (codeModeParts(name)) |parts| {
-        for (reg.tools) |t| {
+        for (cat.tools) |t| {
             if (!std.mem.eql(u8, t.original_name, parts.tool)) continue;
             if (!serverOf(t.qualified_name, parts.server)) continue;
             return t.qualified_name;
@@ -73,7 +74,7 @@ pub fn resolve(ctx: ToolCtx, name: []const u8) ?[]const u8 {
         return null;
     }
     var hit: ?[]const u8 = null;
-    for (reg.tools) |t| {
+    for (cat.tools) |t| {
         if (!std.mem.eql(u8, shortName(t.qualified_name), name)) continue;
         if (hit != null) return null; // ambiguous
         hit = t.qualified_name;
@@ -107,7 +108,7 @@ pub fn prepare(ctx: ToolCtx, arena: Allocator, call: spec_ptc.Call) Prep {
     const reg = ctx.registry orelse {
         return .{ .refuse = fail(ctx, "MCP not available in this context") };
     };
-    if (mcp_schema_gate.blocked(reg.tools, qualified)) {
+    if (mcp_schema_gate.blocked(reg.snapshot().tools, qualified)) {
         return .{ .refuse = fail(ctx, "rlm: MCP tool schema is not loaded — call load_tool_schemas first (deferral only; consent is unchanged)") };
     }
     const args = remapArgs(arena, reg, qualified, call.args_json) catch call.args_json;
@@ -134,7 +135,7 @@ fn remapArgs(arena: Allocator, reg: *mcp.Registry, qualified: []const u8, args_j
 }
 
 fn firstField(reg: *mcp.Registry, qualified: []const u8) ?[]const u8 {
-    const tool = for (reg.tools) |t| {
+    const tool = for (reg.snapshot().tools) |t| {
         if (std.mem.eql(u8, t.qualified_name, qualified)) break t;
     } else return null;
     if (tool.input_schema != .object) return null;
@@ -299,7 +300,7 @@ test "unloaded MCP name is refused; loaded name is prepared for exec" {
     const all = try @import("mcp_schema_gate_tests.zig").fixture(arena, "fat", 2, 200);
     var registry = mcp.Registry.empty(gpa, io);
     defer registry.deinit();
-    registry.tools = all;
+    registry.setTools(all);
     var dummy_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer dummy_client.deinit();
     const ctx: ToolCtx = .{
@@ -360,7 +361,7 @@ test "tools.server.tool resolves to the loaded MCP name" {
     }};
     var registry = mcp.Registry.empty(gpa, io);
     defer registry.deinit();
-    registry.tools = tool[0..];
+    registry.setTools(tool[0..]);
     var dummy_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer dummy_client.deinit();
     const ctx: ToolCtx = .{
@@ -408,7 +409,7 @@ test "#1016: native read_file is not remapped to an unloaded MCP short name" {
     }};
     var registry = mcp.Registry.empty(gpa, io);
     defer registry.deinit();
-    registry.tools = colliding[0..];
+    registry.setTools(colliding[0..]);
     var dummy_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer dummy_client.deinit();
     const ctx: ToolCtx = .{
@@ -423,7 +424,7 @@ test "#1016: native read_file is not remapped to an unloaded MCP short name" {
     };
     try std.testing.expect(isNativeHost("read_file"));
     try std.testing.expect(resolve(ctx, "read_file") == null);
-    try std.testing.expect(mcp_schema_gate.blocked(registry.tools, "mcp__wiki__read_file"));
+    try std.testing.expect(mcp_schema_gate.blocked(registry.snapshot().tools, "mcp__wiki__read_file"));
     const call: spec_ptc.Call = .{ .name = "read_file", .args_json = "{\"path\":\"note.txt\"}" };
     switch (prepare(ctx, arena, call)) {
         .run => |c| try std.testing.expectEqualStrings("read_file", c.name),
@@ -443,7 +444,7 @@ test "short name resolves when unique and loaded; consent/deferral still block" 
     const all = try @import("mcp_schema_gate_tests.zig").fixture(arena, "fat", 1, 200);
     var registry = mcp.Registry.empty(gpa, io);
     defer registry.deinit();
-    registry.tools = all;
+    registry.setTools(all);
     var dummy_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer dummy_client.deinit();
     const ctx: ToolCtx = .{

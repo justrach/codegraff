@@ -202,11 +202,11 @@ pub fn verify(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, entry:
     var servers: std.ArrayList(*rpc.Server) = .empty;
     var tools: std.ArrayList(mcp.Tool) = .empty;
     reg.startServer(a, &servers, &tools, entry.name, entry.cfg) catch |err| {
-        reg.servers = servers.items;
+        reg.setServers(servers.items);
         return if (err == error.McpAuthenticationRequired) .needs_login else .{ .failed = err };
     };
-    reg.servers = servers.items;
-    reg.tools = tools.items;
+    reg.setServers(servers.items);
+    reg.setTools(tools.items);
     var sample: std.ArrayList(u8) = .empty;
     for (tools.items, 0..) |t, i| {
         if (i == 5) {

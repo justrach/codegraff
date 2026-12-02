@@ -137,13 +137,13 @@ pub fn initWithMerged(gpa: Allocator, io: Io, config_path: []const u8, global_pa
 
 /// True when `name` is already live or queued on a deferred boot.
 pub fn alreadyStarting(reg: *Registry, name: []const u8) bool {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
     return alreadyStartingLocked(reg, name);
 }
 
-fn alreadyStartingLocked(reg: *const Registry, name: []const u8) bool {
-    for (reg.servers) |s| if (std.mem.eql(u8, s.name, name)) return true;
+fn alreadyStartingLocked(reg: *Registry, name: []const u8) bool {
+    if (reg.snapshot().serverIndex(name) != null) return true;
     for (reg.pending_names) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
 }
@@ -163,23 +163,23 @@ fn armRetryAbort(reg: *Registry) void {
 
 /// Merge a connect that ran before the registry existed (boot_prewarm) where
 /// `addServer` would have put it: after the servers already present, under
-/// the registry mutex (ADR 0197). False when the name is already connected;
+/// the registry `admin` lock (ADR 0197, 0385). False when the name is already connected;
 /// the latecomer is then torn down, as for a deferred start.
 pub fn adoptStarted(reg: *Registry, outcome: StartOutcome) bool {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
-    const before = reg.servers.len;
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
+    const before = reg.snapshot().servers.len;
     var one = [_]PendingStart{.{ .future = .{ .any_future = null, .result = outcome } }};
     mergeOutcomes(reg, &one);
-    return reg.servers.len > before;
+    return reg.snapshot().servers.len > before;
 }
 
 /// Queue a stdio server onto `pending_starts` without waiting. Used by
 /// companion auto-connect so first paint is not the handshake. If the
 /// thread pool cannot take the task, skip — do not run `io.async` inline.
 pub fn queueStdio(reg: *Registry, name: []const u8, command: []const u8, args: []const []const u8) void {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
     if (alreadyStartingLocked(reg, name)) return;
     const a = reg.arena();
     var cfg: std.json.ObjectMap = .empty;
@@ -195,8 +195,8 @@ pub fn queueStdio(reg: *Registry, name: []const u8, command: []const u8, args: [
 /// request arena is gone. False when nothing was queued (no thread for the
 /// task, or out of memory); a server already live or queued counts as queued.
 pub fn queueConfig(reg: *Registry, name: []const u8, cfg: std.json.ObjectMap) bool {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
     if (alreadyStartingLocked(reg, name)) return true;
     const owned = cloneValue(reg.arena(), .{ .object = cfg }) catch return false;
     return queueLocked(reg, name, owned.object);
@@ -270,8 +270,8 @@ pub fn joinNamedWithin(reg: *Registry, names: []const []const u8, budget_ms: u32
 }
 
 fn anyNamedPending(reg: *Registry, names: []const []const u8) bool {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
     for (reg.pending_starts, 0..) |*task, i| {
         if (task.ready == null or task.finished() or i >= reg.pending_names.len) continue;
         for (names) |n| if (std.mem.eql(u8, n, reg.pending_names[i])) return true;
@@ -279,13 +279,13 @@ fn anyNamedPending(reg: *Registry, names: []const []const u8) bool {
     return false;
 }
 
+/// The caller holds `admin`.
 fn mergeOutcomes(reg: *Registry, futures: []PendingStart) void {
     const a = reg.arena();
     var servers: std.ArrayList(*mcp_rpc.Server) = .empty;
-    var tools: std.ArrayList(mcp.Tool) = .empty;
+    var tools: std.ArrayList(mcp.Tool) = .empty; // the merged servers' only
     var task_arenas: std.ArrayList(std.heap.ArenaAllocator) = .empty;
-    servers.appendSlice(a, reg.servers) catch {};
-    tools.appendSlice(a, reg.tools) catch {};
+    servers.appendSlice(a, reg.snapshot().servers) catch {};
     task_arenas.appendSlice(a, reg.task_arenas) catch {};
     for (futures) |*fut| {
         const outcome = fut.awaitResult(reg);
@@ -314,8 +314,7 @@ fn mergeOutcomes(reg: *Registry, futures: []PendingStart) void {
         tools.appendSlice(a, outcome.tools) catch {};
         if (outcome.arena_state) |ta| task_arenas.append(a, ta) catch {};
     }
-    reg.servers = a.dupe(*mcp_rpc.Server, servers.items) catch reg.servers;
-    reg.tools = a.dupe(mcp.Tool, tools.items) catch reg.tools;
+    @import("mcp_registry_state.zig").append(reg, servers.items, tools.items) catch {};
     reg.task_arenas = a.dupe(std.heap.ArenaAllocator, task_arenas.items) catch reg.task_arenas;
 }
 
@@ -356,8 +355,8 @@ pub fn oneshotSkipsImportedMcp(oneshot: bool, lean: bool, project_servers: usize
 /// and throw away the prompt cache (ADR 0221; mcp_pages.settle gives the first
 /// request 100 ms for it). `/mcp` and teardown may wait.
 pub fn joinBeforeRequest(reg: *Registry) bool {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
     const decision = firstRequestJoin(reg.pending_starts.len, &reg.first_request_join_skipped);
     // Queued for the root request to report (mcp_connect_notice.drain).
     if (decision != .none) reg.connect_notices.collect(reg); // named before the merge consumes them
@@ -370,8 +369,8 @@ pub fn joinBeforeRequest(reg: *Registry) bool {
 /// Compact unfinished tasks in place without changing their flag addresses.
 /// No unfinished handshake is ever awaited on the request path.
 pub fn joinReady(reg: *Registry) bool {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
     return joinReadyLocked(reg);
 }
 
@@ -406,9 +405,9 @@ fn joinReadyLocked(reg: *Registry) bool {
 /// when this call actually merged something, so the agent can rebuild catalogs.
 pub fn joinPending(reg: *Registry) bool {
     const t0 = Io.Timestamp.now(reg.io, .awake);
-    reg.mutex.lockUncancelable(reg.io);
+    const admin = reg.admin.lock(reg.io);
     const joined = joinPendingLocked(reg);
-    reg.mutex.unlock(reg.io);
+    admin.release(reg.io);
     if (!joined) return false;
     const waited = @max(0, t0.untilNow(reg.io, .awake).toMilliseconds());
     if (waited >= 80) {
@@ -571,10 +570,10 @@ test "catalog snapshot stays stable when a registry publishes new tools" {
         .description = "Read",
         .input_schema = .null,
     }};
-    reg.tools = &initial;
+    @import("mcp_registry_state.zig").set(&reg, .{ .tools = &initial });
     const snapshot = try reg.snapshotTools(std.testing.allocator);
     defer std.testing.allocator.free(snapshot);
-    reg.tools = &.{};
+    @import("mcp_registry_state.zig").set(&reg, .{});
     try std.testing.expectEqual(@as(usize, 1), snapshot.len);
     try std.testing.expectEqualStrings("mcp__fixture__read", snapshot[0].qualified_name);
 }

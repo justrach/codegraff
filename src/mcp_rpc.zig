@@ -59,6 +59,8 @@ pub const Server = struct {
     pending_initialized: ?Io.Future(void) = null,
     /// Notifications seen while waiting: stale catalog, SSE resume point.
     notes: mcp_notify.Sink = .{},
+    /// Call lock (held for each round trip) and status view (ADR 0387).
+    conn: @import("mcp_conn.zig").Conn = .{},
 };
 
 /// Point the notification sink at this server (after `transport` is set).

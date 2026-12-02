@@ -26,7 +26,7 @@ pub fn namedServers(self: *Agent) bool {
     if (self.sub or self.compaction_request or self.model_calls_this_turn > 1) return false;
     const text = @import("messages.zig").latestUserText(self.messages.items);
     if (text.len == 0) return false;
-    const reg_tools: []const mcp.Tool = if (self.registry) |reg| reg.tools else &.{};
+    const reg_tools: []const mcp.Tool = if (self.registry) |reg| reg.snapshot().tools else &.{};
     const msg_alloc = self.historyAlloc();
     var loaded: std.ArrayList(u8) = .empty;
     for (reg_tools, 0..) |tool, i| {
