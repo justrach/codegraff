@@ -165,6 +165,8 @@ pub const LiveTurn = struct {
             inbox.setSteer(steerAcpPrompt, self, self.out, &output_lock);
             if (inbox.permission) |bridge| bridge.setOutputLock(&output_lock);
         }
+        // clearSteer waits out a steer still using `output_lock`, so this
+        // frame outlives every pump-side use of it.
         defer if (self.inbox) |inbox| {
             inbox.clearSteer();
             if (inbox.permission) |bridge| bridge.setOutputLock(null);

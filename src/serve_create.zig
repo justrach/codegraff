@@ -106,7 +106,7 @@ pub fn createFromBody(st: *ServeState, arena: Allocator, body: []const u8) !Crea
     // same session file.
     st.mutex.lockUncancelable(io);
     const live = st.find(name);
-    const live_seq = if (live) |s| s.last_seq else 0;
+    const live_seq = if (live) |s| s.last_seq.last() else 0;
     st.mutex.unlock(io);
     if (live != null) return .{ .status = .ok, .body = try createdBody(arena, name, true, live_seq) };
 
@@ -194,7 +194,7 @@ fn newSession(st: *ServeState, child: *std.process.Child, name: []const u8, log_
         .name = owned_name,
         .log_path = owned_path,
         .log = events.EventLog.open(st.io, .cwd(), owned_path),
-        .last_seq = last_seq,
+        .last_seq = .init(last_seq),
         .child = child.*,
         .rdr = undefined,
         .rbuf = rbuf,

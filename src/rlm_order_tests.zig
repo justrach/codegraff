@@ -111,9 +111,9 @@ const ReadHost = struct {
 test "rlm order streamed prefix reads overlap and barrier survives partial chunks" {
     var f = try Fixture.init();
     defer f.deinit();
-    const saved = spec.run_host;
-    defer spec.run_host = saved;
-    spec.run_host = ReadHost.run;
+    const saved = spec.run_host.load(.acquire);
+    defer spec.run_host.store(saved, .release);
+    spec.run_host.store(ReadHost.run, .release);
     ReadHost.started.store(0, .seq_cst);
     ReadHost.overlap.store(false, .seq_cst);
     spec.feedLive(f.ctx(), "a = read_file(\"a\")\nb = read_file(\"b\")\ne = edit_file(path=\"target.txt\", ");

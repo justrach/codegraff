@@ -50,6 +50,7 @@ Messaging (`peer_message`, idle peer mail, Accord live wake) and engine behavior
 ## Running & reaching tests
 
 - During edits, run targeted unit tests: `zig build unit -Dtest-filter="<name>"` (repeatable). Run `zig build test` before pushing.
+- Opt-in checks for memory and thread bugs: `-Dguard-tests` (guard pages under `std.testing.allocator`) and `-Dsanitize-thread` (ThreadSanitizer) on `unit`/`test-bin`; see [docs/contributing-checks.md](docs/contributing-checks.md).
 - **Tests must be reachable**: every new test-bearing module must be referenced in `src/main.zig`'s `test {}` block (`_ = @import("your_module.zig");`). Verify the suite total increases and `scripts/eval-tier1.sh --only reach` passes.
 
 ## Merging pull requests & release branch beta versions
