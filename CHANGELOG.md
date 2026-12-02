@@ -19,6 +19,7 @@ current is part of cutting a release.
 - `agent_output` with `ids` starts with one outcome line (`3 completed, 1 failed (ids 4), 1 running (ids 5)`) and ends with a per-agent table: task, state (with whether a retry is safe), duration, tool calls, context tokens and any kept worktree, plus a line for each path two kept worktrees both changed. Every report header names its task (ADR 0383).
 - Worktree subagents are told to commit their changes on their branch before reporting, and a kept worktree's line says whether it is committed or only has uncommitted changes and lists the changed paths, so merging the branch brings the work along (ADR 0383).
 - A subagent that ends with an empty answer hands back its earlier text and tool evidence, marked unverified, instead of only "finished without a report" (ADR 0383).
+- A subagent batch's tasks can each set their own `agent`, `isolation`, `effort` and `tier`, so a read-only reviewer and writers in worktrees can run in one batch (ADR 0383).
 - The swarm brief covers dependent steps (swarm the independent wave first), shared constraints in the batch fields, staying inside the goal, merging kept branches and retrying only failures marked safe, and is shorter than before. Swarm turns leave a trace note with the requested and effective N, and `--json` emits a `swarm` event naming both (ADR 0383).
 
 ## v0.302.74.88

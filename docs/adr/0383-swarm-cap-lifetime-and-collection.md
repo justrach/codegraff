@@ -72,7 +72,7 @@ past the launch:
   `scope` and `deliverable`; nobody edits outside the goal; children commit
   and the root merges each kept branch; the collect call waits for all; and
   relaunch only failed pieces whose report says retry is likely safe, one
-  scalar call each, after checking any kept tree. It is 1660 bytes at N=6,
+  scalar call each, after checking any kept tree. It is 1697 bytes at N=6,
   down from 1705, and a test holds it at or under the old size.
 - **Trace and `--json`.** Arming records `swarm agents=N requested=M` in the
   trace. A `--json` swarm request emits
@@ -86,6 +86,13 @@ past the launch:
   avoided. A stalled child is bounded by its own stream stall handling, and
   Esc or a follow-up ends the root's wait. The brief no longer implies a
   timeout.
+- **Per-task options.** A `tasks` entry may set its own `agent`,
+  `isolation`, `effort` and `tier` (strings), which override the batch's for
+  that member; model, fork, retention and the rest stay batch-wide. This
+  takes up ADR 0380's revisit clause: read-only reviewers and writers can
+  share one batch, each with the persona and isolation it needs. Plan mode
+  checks each member's resolved isolation. The swarm brief tells read-only
+  tasks to set a read-only persona themselves.
 - Fan-out stays one level deep: children cannot launch a batch or a scalar
   spawn (`subagent_spawn.refuse`, `subagent_batch.exec`), and a child's task
   text never goes through `slash_turns`, so it cannot start a swarm.
@@ -97,5 +104,6 @@ next own prompt lifts it. Each kept worktree costs three more `git` calls at
 the end of the child. Overlap detection covers worktree children only:
 `shared_cwd` children have no per-child tree, and recording edited paths per
 agent would touch every edit tool, so it is left out. Overlaps are found
-among the twelve paths a kept-tree line names. Batch members still share one
-persona, isolation, effort and tier (ADR 0380's revisit clause stands).
+among the twelve paths a kept-tree line names. A per-task `tier` can seat a
+member on a different model than its `then_first` consumer; that handoff
+then stops with its existing "same model and credential route" message.

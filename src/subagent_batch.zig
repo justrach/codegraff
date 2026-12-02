@@ -24,21 +24,31 @@ pub fn cost(call: tools.ToolCall) u64 {
     return @as(u64, @intCast(items.len)) + @as(u64, if (recipe_mod.present(call.input.object)) 2 else 0);
 }
 
+/// A task may name its own persona, isolation, effort and rung (ADR 0383),
+/// so read-only and writing pieces share one batch. Each must be a string;
+/// the scalar path resolves (or ignores, with a trace note) the value.
+const member_options = [_][]const u8{ "agent", "isolation", "effort", "tier" };
+
 /// Normalize and preflight all briefs before registering even the first job.
-/// The brief, explicit read list and permission to send a finding vary by child. Routing,
-/// isolation, fork and retention remain shared, as on a scalar launch.
+/// The brief, explicit read list, permission to send a finding, and the
+/// member options vary by child. Model, fork and retention remain shared, as
+/// on a scalar launch.
 fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]Value {
     if (obj.contains("prompt") or obj.contains("description") or obj.contains("read_files") or obj.contains("after_first")) return error.InvalidBatch;
     if (obj.get("run_in_background")) |v| if (v != .bool or !v.bool) return error.InvalidBatch;
     const items = tools.json_args.arrayOf(obj, "tasks") orelse return error.InvalidBatch;
     if (items.len < 2 or items.len > width) return error.InvalidBatch;
-    if (plan_mode and @import("fleet.zig").resolveIsolation(obj) != .shared_cwd) return error.PlanMode;
     const inputs = try a.alloc(Value, items.len);
     for (inputs, items) |*input, item| {
         if (item != .object) return error.InvalidBatch;
         const early = item.object.get("early_findings");
         const reads = item.object.get("read_files");
-        if (item.object.count() != 2 + @as(usize, @intFromBool(early != null)) + @as(usize, @intFromBool(reads != null))) return error.InvalidBatch;
+        var own: usize = 0;
+        for (member_options) |key| if (item.object.get(key)) |value| {
+            if (value != .string) return error.InvalidBatch;
+            own += 1;
+        };
+        if (item.object.count() != 2 + own + @as(usize, @intFromBool(early != null)) + @as(usize, @intFromBool(reads != null))) return error.InvalidBatch;
         if (early) |value| if (value != .bool and value != .null) return error.InvalidBatch;
         if (reads) |value| if (!@import("worker_resume_reads.zig").validList(value)) return error.InvalidBatch;
         const label = populated(item.object, "description") orelse return error.InvalidBatch;
@@ -50,6 +60,8 @@ fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]
         }
         if (early) |value| if (value == .bool) try input.object.put(a, "early_findings", value);
         if (reads) |value| try input.object.put(a, "read_files", value);
+        for (member_options) |key| if (item.object.get(key)) |value| try input.object.put(a, key, value);
+        if (plan_mode and @import("fleet.zig").resolveIsolation(input.object) != .shared_cwd) return error.PlanMode;
         try input.object.put(a, "description", item.object.get("description").?);
         try input.object.put(a, "prompt", item.object.get("prompt").?);
         try input.object.put(a, "run_in_background", .{ .bool = true });
@@ -89,7 +101,7 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
     var arena = std.heap.ArenaAllocator.init(ctx.gpa);
     defer arena.deinit();
     const inputs = prepare(arena.allocator(), obj, @import("main.zig").plan_mode) catch |err| switch (err) {
-        error.InvalidBatch => return refusal(ctx.gpa, "subagent batch: use tasks (2–8 objects with nonempty description and prompt) instead of a top-level brief. Options are shared; batches run in the background."),
+        error.InvalidBatch => return refusal(ctx.gpa, "subagent batch: use tasks (2–8 objects with nonempty description and prompt) instead of a top-level brief. A task may also set early_findings, read_files, and agent, isolation, effort or tier as strings; other options are shared. Batches run in the background."),
         error.UnsafeTask => return refusal(ctx.gpa, "subagent batch: a cleanup task was refused; no agents started"),
         error.PlanMode => return refusal(ctx.gpa, "subagent batch: plan mode allows only read-only briefs with shared_cwd; no agents started"),
         error.OutOfMemory => return err,
@@ -201,6 +213,33 @@ test "subagent batch normalizes all briefs into real background calls and preser
         try std.testing.expectEqualStrings("low", tools.json_args.str(item.object, "effort").?);
     }
     try std.testing.expectEqual(@as(u64, 2), cost(.{ .id = "t", .name = "subagent", .input = .{ .object = obj } }));
+}
+
+test "ADR 0383: a task's own agent, isolation, effort and tier override the batch's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const obj = try parse(a,
+        \\{"tasks":[{"description":"write","prompt":"Edit src/a.zig."},{"description":"review","prompt":"Read src/b.zig and report.","agent":"reviewer","isolation":"shared_cwd","effort":"low","tier":"small"}],"isolation":"worktree","effort":"high"}
+    );
+    const members = try prepare(a, obj, false);
+    try std.testing.expectEqualStrings("worktree", tools.json_args.str(members[0].object, "isolation").?);
+    try std.testing.expectEqualStrings("high", tools.json_args.str(members[0].object, "effort").?);
+    try std.testing.expect(!members[0].object.contains("agent") and !members[0].object.contains("tier"));
+    try std.testing.expectEqualStrings("reviewer", tools.json_args.str(members[1].object, "agent").?);
+    try std.testing.expectEqualStrings("shared_cwd", tools.json_args.str(members[1].object, "isolation").?);
+    try std.testing.expectEqualStrings("low", tools.json_args.str(members[1].object, "effort").?);
+    try std.testing.expectEqualStrings("small", tools.json_args.str(members[1].object, "tier").?);
+    // Non-string options and per-task model or fork are still rejected.
+    for ([_][]const u8{
+        "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"x\",\"tier\":3},{\"description\":\"b\",\"prompt\":\"y\"}]}",
+        "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"x\",\"fork_from\":\"current\"},{\"description\":\"b\",\"prompt\":\"y\"}]}",
+    }) |raw| try std.testing.expectError(error.InvalidBatch, prepare(a, try parse(a, raw), false));
+    // Plan mode reads each task's resolved isolation: one worktree member refuses the batch.
+    const shared = try parse(a, "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"Explain src/a.zig\"},{\"description\":\"b\",\"prompt\":\"Describe the file layout\",\"isolation\":\"worktree\"}],\"isolation\":\"shared_cwd\"}");
+    try std.testing.expectError(error.PlanMode, prepare(a, shared, true));
+    const all_shared = try parse(a, "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"Explain src/a.zig\"},{\"description\":\"b\",\"prompt\":\"Describe the file layout\",\"agent\":\"reviewer\"}],\"isolation\":\"shared_cwd\"}");
+    _ = try prepare(a, all_shared, true);
 }
 
 test "subagent batch only grants early findings to the designated readers" {

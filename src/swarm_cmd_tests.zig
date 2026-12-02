@@ -78,7 +78,7 @@ test "brief: goal first, the cap in every rule, one batch, unverified reports" {
         try testing.expect(std.mem.indexOf(u8, text, needle) != null);
     try testing.expect(std.mem.endsWith(u8, text, "]"));
     // ADR 0383: dependent waves, shared fields, scope, merge and retry rules.
-    for ([_][]const u8{ "swarm the independent wave", "then_first", "context, scope and deliverable fields", "edits outside the goal", "children commit on their branches", "git merge each kept branch", "retry is likely safe", "one scalar call each", "it waits for all" }) |needle|
+    for ([_][]const u8{ "swarm the independent wave", "then_first", "context, scope and deliverable fields", "edits outside the goal", "children commit on their branches", "git merge each kept branch", "retry is likely safe", "one scalar call each", "it waits for all", "sets agent \"researcher\" or \"reviewer\"", "set its own isolation, effort or tier" }) |needle|
         try testing.expect(std.mem.indexOf(u8, text, needle) != null);
     // Paid every swarm turn: no longer than the ADR 0380 brief (1705 bytes at N=6).
     const bare = try swarm.userText(a, .{ .agents = 6, .goal = "" });
