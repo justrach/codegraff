@@ -133,7 +133,7 @@ pub fn handle(self: *@import("agent.zig").Agent, etype: []const u8, code: ?[]con
     // A retry, handoff or unrelated rejection must not retain a prior action.
     self.last_api_reauth = null;
     self.last_api_error_detail = null;
-    const fault = classify(etype, code, msg) orelse return false;
+    const fault = faultOf(self, etype, code, msg) orelse return false;
     const policy = @import("agent_request_policy.zig");
     const allow_resend = !@import("http.zig").RetryPlan.no_model_resends;
     if (allow_resend and fault == .quota and stepDownSeparateQuotaPool(self)) {
@@ -182,7 +182,7 @@ pub fn handle(self: *@import("agent.zig").Agent, etype: []const u8, code: ?[]con
             self.last_api_error_detail = f.detail;
             break :blk f.text;
         },
-        .authentication => auth.failureText(self.arena, self.provider, @import("credential_failover.zig").promoted(self.provider.id)),
+        .authentication => expired.text(self) orelse auth.failureText(self.arena, self.provider, @import("credential_failover.zig").promoted(self.provider.id)),
         .access_denied => blk: {
             const f = copy.format(self.arena, .{
                 .provider = self.provider,
@@ -209,12 +209,24 @@ pub fn handle(self: *@import("agent.zig").Agent, etype: []const u8, code: ?[]con
 /// credential that failed, as handle() does.
 pub fn afterToolsStarted(self: *@import("agent.zig").Agent, code: ?[]const u8, msg: []const u8, diagnostic: []const u8) !void {
     const auth = @import("auth_recovery.zig");
-    if (classify("", code, msg) != .authentication) {
+    const plain = classify("", code, msg);
+    if ((plain orelse faultOf(self, "", code, msg)) != .authentication) {
         self.last_api_reauth = auth.forFailure(self.provider, code, msg);
         return self.sayApiError("{s}", .{diagnostic});
     }
-    self.last_api_reauth = if (self.provider.source == .login) auth.forFailure(self.provider, code, msg) else auth.forAuthFault(self.provider, code orelse "authentication_error");
-    try self.sayApiError("{s}", .{auth.failureText(self.arena, self.provider, @import("credential_failover.zig").promoted(self.provider.id))});
+    // ADR 0384: an expired sign-in's codeless rejection carries no auth words to read.
+    self.last_api_reauth = if (plain == null) auth.forAuthFault(self.provider, "authentication_error") else if (self.provider.source == .login) auth.forFailure(self.provider, code, msg) else auth.forAuthFault(self.provider, code orelse "authentication_error");
+    try self.sayApiError("{s}", .{expired.text(self) orelse auth.failureText(self.arena, self.provider, @import("credential_failover.zig").promoted(self.provider.id))});
+}
+
+const expired = @import("chatgpt_expired.zig");
+
+/// classify, plus ADR 0384: on an expired ChatGPT sign-in a rejection with no
+/// structured code (the route's bare 400) is the expiry. Everything else is
+/// classify's answer alone, so an ordinary 400 never asks for a sign-in.
+fn faultOf(self: *@import("agent.zig").Agent, etype: []const u8, code: ?[]const u8, msg: []const u8) ?Fault {
+    if (classify(etype, code, msg)) |f| return f;
+    return if (expired.wireFault(self, code)) .authentication else null;
 }
 
 // ChatGPT plan errors, as OpenAI's errors-and-recovery page classifies them
