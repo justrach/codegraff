@@ -106,7 +106,7 @@ class ArmResolution(unittest.TestCase):
                          [{"type": "user", "text": "x"}])
         cmd = fh_arms.shell_command(swarm, has_append=False)
         self.assertEqual(cmd, "exec /usr/local/bin/graff --json --model gpt-6.2-astra --yolo "
-                              "--subagent-model s < /request.jsonl")
+                              "--subagent-model s")
         self.assertNotIn("--append-system-prompt", cmd)
         legacy = fh_arms.resolve_arm(ns(), {})
         self.assertIn('-p "$(cat /prompt.md)"', fh_arms.shell_command(legacy, has_append=True))
@@ -258,7 +258,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         cfg = json.loads(p.stdout)
         self.assertEqual(cfg["command"], "exec /usr/local/bin/graff --json --model codex/gpt-6.2-astra --yolo "
-                                         "--subagent-model codex/gpt-6.2-sol < /request.jsonl")
+                                         "--subagent-model codex/gpt-6.2-sol")
         self.assertEqual((cfg["agents"], cfg["append"], cfg["graff_bin"]), (4, "none", "/s/bin/graff-linux-x64-branch"))
 
 

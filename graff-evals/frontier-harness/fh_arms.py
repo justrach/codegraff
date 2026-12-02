@@ -108,7 +108,7 @@ RUN_FILES = {
     "events": "events.jsonl",       # complete --json stdout, streamed to disk as it arrives
     "stdout": "stdout.txt",         # -p stdout (when an arm is forced to --invoke p)
     "stderr": "stderr.txt",
-    "request": "request.jsonl",     # what went to graff's stdin (the task prompt)
+    "request": "request.jsonl",     # the request line(s) the client wrote to graff's stdin first
     "raw_patch": "model.patch",     # /logs/artifacts/model.patch as collected
     "patch": "patch.diff",          # model.patch minus .graff/ scratch: what grade_swe.py grades
     "state": "graff-state",         # /app/.graff + /root/.graff (traces, sessions, worker reports)
@@ -225,7 +225,9 @@ def shell_command(cfg: ArmConfig, has_append: bool) -> str:
     q = " ".join(_sh_quote(a) for a in graff_argv(cfg))
     app = ' --append-system-prompt "$(cat /append.md)"' if has_append else ""
     if cfg.invoke == "json":
-        return f"exec /usr/local/bin/graff {q}{app} < /request.jsonl"
+        # stdin stays a live pipe held by the runner's client (fh_client.py), never a file:
+        # graff offers ask_user under --json and reads the answer from stdin.
+        return f"exec /usr/local/bin/graff {q}{app}"
     return f'exec /usr/local/bin/graff -p "$(cat /prompt.md)" {q}{app}'
 
 

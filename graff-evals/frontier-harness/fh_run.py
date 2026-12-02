@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import list_price  # noqa: E402
 import fh_arms  # noqa: E402
+import fh_client  # noqa: E402
 
 _PATHS = fh_arms.staging_paths()
 ROOT = _PATHS.task_pack
@@ -301,16 +302,27 @@ def run_arm_task(name: str, cfg) -> dict:
 
         out_name = fh_arms.RUN_FILES["events" if cfg.invoke == "json" else "stdout"]
         ta = time.time()
-        with open(task_dir / out_name, "wb") as fo, open(task_dir / fh_arms.RUN_FILES["stderr"], "wb") as fe:
-            p = subprocess.Popen(["docker", "exec", *exec_env, cn, "sh", "-c", script], stdout=fo, stderr=fe)
-            try:
-                rec["agent_exit"] = p.wait(timeout=agent_timeout + 120)
-            except subprocess.TimeoutExpired:
-                rec["timed_out"] = True
+        if cfg.invoke == "json":
+            # Live client: stdin stays open, ask_user gets the canned answer, stdin closes
+            # only after the final turn (fh_client.py). Same cap and streaming as before.
+            client = fh_client.drive(
+                ["docker", "exec", "-i", *exec_env, cn, "sh", "-c", script], payload,
+                task_dir / out_name, task_dir / fh_arms.RUN_FILES["stderr"], agent_timeout + 120,
+                on_timeout=lambda: stop_agent(cn))
+            rec.update(client)
+            if client["timed_out"]:
                 rec["error"] = f"timeout {agent_timeout}s"
-                stop_agent(cn)
-                p.kill()
-                rec["agent_exit"] = p.wait(timeout=60)
+        else:
+            with open(task_dir / out_name, "wb") as fo, open(task_dir / fh_arms.RUN_FILES["stderr"], "wb") as fe:
+                p = subprocess.Popen(["docker", "exec", *exec_env, cn, "sh", "-c", script], stdout=fo, stderr=fe)
+                try:
+                    rec["agent_exit"] = p.wait(timeout=agent_timeout + 120)
+                except subprocess.TimeoutExpired:
+                    rec["timed_out"] = True
+                    rec["error"] = f"timeout {agent_timeout}s"
+                    stop_agent(cn)
+                    p.kill()
+                    rec["agent_exit"] = p.wait(timeout=60)
         rec["agent_wall_s"] = round(time.time() - ta, 1)
         rec["wall_s"] = round(time.time() - t0, 1)
         stdout = (task_dir / out_name).read_text(errors="replace")

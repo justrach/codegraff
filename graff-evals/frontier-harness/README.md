@@ -49,10 +49,11 @@ Both graff runs pass only `katex`; the other 8 `apply_failed` or genuine fail.
 | `fh_exo.py` | exo runner. |
 | `grade_swe.py` | `python3 grade_swe.py [grok-4.6\|kimi-k3]` — real `datacurve-ai/deep-swe` grader on a patch (needs `/tmp/deep-swe`, `/tmp/frontier-harness-eval`). |
 | `plot_tb21.py` | the chart (`tb21-graff-grok46.png`). |
+| `fh_client.py` | the `--json` client the arm runner drives graff with: stdin stays open, `ask_user` gets the canned answer (`PROTOCOL.md`), stdin closes after the final turn. |
 | `fh_arms.py` | arm comparison helpers (staging paths, arms, `--json` event parsing, subscription credential copy). |
 | `compare_arms.py` | per-task table + totals across arms, reward from `grades.jsonl` only. |
 | `scrub_traces.py` | copies run traces into `runs/<date>-<label>/` scrubbed; fails closed on any residual hit. |
-| `test_fh_arms.py`, `test_scrub_traces.py` | offline tests (no Docker, no model). |
+| `test_fh_arms.py`, `test_scrub_traces.py`, `test_fh_client.py` | offline tests (no Docker; `test_fh_client.py` drives a real graff, `GRAFF_BIN`, against the local scripted model). |
 | `tb21-graff-grok46.png` | chart, using the project's own palette. |
 | `results.jsonl` / `exo-results.jsonl` | grok / exo TB-21 rows. |
 | `kimi-results.jsonl` | kimi-k3 TB-21 rows. |
@@ -91,7 +92,8 @@ python3 compare_arms.py
 python3 scrub_traces.py --label gpt-6.2-astra                # publishable traces under runs/
 ```
 
-All three arms run `graff --json` (one `user` or `swarm` request line), with no
+All three arms run `graff --json` through `fh_client.py` (one `user` or `swarm`
+request line, every `ask_user` answered with the canned text in `PROTOCOL.md`), with no
 `BENCH_APPEND`, on deep-swe's images. Each task keeps its full trace in
 `$FH_STAGE/runs/<arm>/<task>/`. `python3 fh_run.py --help` lists every option and
 its `FH_*` env var.

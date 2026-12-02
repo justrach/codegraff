@@ -87,6 +87,25 @@ the pack image those three can never produce `reward.json`. The arm comparison
 (`fh_run.py --arm`, `grade_swe.py --arm`) defaults to deep-swe's images
 (`FH_IMAGE_SOURCE=deepswe`); the legacy paths keep the pack's.
 
+### Arm runs: the runner is the `--json` client (canned answers)
+
+`graff --json` assumes a client is attached, so it offers `ask_user` and waits on
+stdin for the reply. The arm runner (`fh_client.py`) therefore keeps graff's stdin
+open, and answers every `ask_user` on every arm with the same fixed text:
+
+> No one is available to answer. Use your best judgement, choose the most reasonable option yourself, and continue until the task is complete.
+
+sent as `{"type":"answer","text":"<that text>","cancelled":false,"call_id":"<the question's call_id>"}`.
+Each question and the reply are written into the task's `events.jsonl`
+(`fh_client_answer` right after the `ask_user` event) and counted in `meta.json`
+(`questions_auto_answered`, `questions`). stdin is closed only after the final `turn`
+event and a short quiet window (`fh_client_stdin_closed` records when and why): in
+`--json` the root turn stays open while background workers it started are live, and
+nothing starts another turn without client input, so the last `turn` is the end of
+the run. Feeding stdin from a file instead made the first question hit EOF and end
+the turn with no work done. The canned answer is part of the method; it is the same
+for all three arms and is not a task hint.
+
 ### Why some patches `apply_failed`
 
 - **grok / kimi both**: `git apply` against the *test.patch-applied base* can
