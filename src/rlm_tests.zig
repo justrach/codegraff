@@ -449,7 +449,7 @@ test "#1016: literal read_file stays native when an MCP short name collides" {
     }};
     var registry = mcp.Registry.empty(gpa, io);
     defer registry.deinit();
-    registry.tools = colliding[0..];
+    registry.setTools(colliding[0..]);
     var dummy_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer dummy_client.deinit();
     const saved = rlm.available;

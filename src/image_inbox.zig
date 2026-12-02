@@ -122,10 +122,10 @@ pub fn refusal(gpa: Allocator, path: []const u8, verdict: Verdict) ![]u8 {
 /// model gets nothing: the images are dropped here rather than surfacing
 /// several turns later, stripped of their context.
 pub fn handoff(reg: anytype, supports_vision: bool, out: *[cap]PendingImage) []const PendingImage {
-    reg.mutex.lockUncancelable(reg.io); // tools stage from agent pool threads
-    defer reg.mutex.unlock(reg.io);
-    reg.vision_capable = supports_vision;
-    const imgs = reg.pending_images.drain(out);
+    const results = reg.results.lock(reg.io); // tools stage from agent pool threads
+    defer results.release(reg.io);
+    results.get().vision_capable = supports_vision;
+    const imgs = results.get().pending_images.drain(out);
     return if (supports_vision) imgs else imgs[0..0];
 }
 
@@ -266,17 +266,17 @@ test "handoff: queued images reach a vision model once; a text-only model gets n
 
     // Text-only model: the fact is pushed to the registry and the images are
     // dropped rather than surfacing turns later out of context.
-    _ = reg.pending_images.push(image("aGVsbG8="));
+    _ = reg.results.unprotected.pending_images.push(image("aGVsbG8="));
     try std.testing.expectEqual(@as(usize, 0), handoff(&reg, false, &out).len);
-    try std.testing.expect(!reg.vision_capable);
-    try std.testing.expect(reg.pending_images.isEmpty());
+    try std.testing.expect(!reg.results.unprotected.vision_capable);
+    try std.testing.expect(reg.results.unprotected.pending_images.isEmpty());
 
     // Vision model: all of them, in order, and the inbox is emptied so one
     // image is never attached to two requests.
-    _ = reg.pending_images.push(image("aGVsbG8="));
-    _ = reg.pending_images.push(image("R0lG"));
+    _ = reg.results.unprotected.pending_images.push(image("aGVsbG8="));
+    _ = reg.results.unprotected.pending_images.push(image("R0lG"));
     const got = handoff(&reg, true, &out);
-    try std.testing.expect(reg.vision_capable);
+    try std.testing.expect(reg.results.unprotected.vision_capable);
     try std.testing.expectEqual(@as(usize, 2), got.len);
     try std.testing.expectEqualStrings("aGVsbG8=", got[0].b64);
     try std.testing.expectEqualStrings("R0lG", got[1].b64);

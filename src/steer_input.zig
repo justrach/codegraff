@@ -22,7 +22,7 @@ pub fn scan(input: anytype, echo: bool) bool {
     }
     if (state.scan.mode == .esc and !state.scan.in_paste) {
         state.scan.mode = .normal;
-        main_mod.g_force_interrupt = false;
+        main_mod.g_force_interrupt.store(false, .monotonic);
         found = true;
     }
     return found;
@@ -52,7 +52,7 @@ fn feed(bytes: []const u8, echo: bool) bool {
                     else => {
                         // ESC DEL/BS is a modified deletion, not cancellation.
                         if (!state.scan.in_paste and c != 0x7f and c != 0x08) {
-                            main_mod.g_force_interrupt = false;
+                            main_mod.g_force_interrupt.store(false, .monotonic);
                             found = true;
                         }
                         if (c == 0x1b) state.scan.mode = .esc else found = normalByte(c, echo) or found;
@@ -73,8 +73,8 @@ fn feed(bytes: []const u8, echo: bool) bool {
                         state.scan.pasted_cr = false;
                     } else if (std.mem.eql(u8, seq, "201~")) {
                         finishPaste(echo);
-                    } else if (main_mod.g_thinking_open and std.mem.startsWith(u8, seq, "<0;") and c == 'M') {
-                        main_mod.g_thinking_fold_request = true;
+                    } else if (main_mod.g_thinking_open.load(.monotonic) and std.mem.startsWith(u8, seq, "<0;") and c == 'M') {
+                        main_mod.g_thinking_fold_request.store(true, .monotonic);
                     }
                     state.scan.mode = .normal;
                     state.scan.csi_len = 0;
@@ -123,7 +123,7 @@ fn normalByte(c: u8, echo: bool) bool {
         return false;
     }
     if (c == 0x14) {
-        main_mod.g_thinking_fold_request = true;
+        main_mod.g_thinking_fold_request.store(true, .monotonic);
         return false;
     }
     if (c < 0x20) return false;
@@ -183,7 +183,7 @@ fn enter(echo: bool) bool {
         }
     } else if (main_mod.g_steer_queue.items.len > 0) {
         main_mod.g_steer_queue.items[0].force = true;
-        main_mod.g_force_interrupt = true;
+        main_mod.g_force_interrupt.store(true, .monotonic);
         forced = true;
         if (echo) {
             if (main_mod.g_steer_echoed) repl_glue.steerEchoUnlocked("\n");

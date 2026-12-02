@@ -178,19 +178,14 @@ pub fn preflight(gpa: Allocator, io: Io, ctx: tools.ToolCtx, reg: *mcp.Registry,
 
     var boundary_opt: ?ServerBoundary = null;
     {
-        reg.mutex.lockUncancelable(io);
-        defer reg.mutex.unlock(io);
-        for (reg.tools) |t| {
+        const cat = reg.snapshot();
+        for (cat.tools) |t| {
             if (!std.mem.eql(u8, t.qualified_name, qualified_name)) continue;
             if (!isRunTaskTool(t.qualified_name, t.original_name)) break;
-            if (t.server_index >= reg.servers.len) break;
-            const srv: *mcp_rpc.Server = reg.servers[t.server_index];
-            const cfg_opt: ?std.json.ObjectMap = switch (srv.transport) {
-                .stdio => |s| if (s.relaunch) |r| r.cfg else null,
-                .dormant => |d| d.cfg,
-                .http => null,
-            };
-            boundary_opt = boundaryFromConfig(srv.name, cfg_opt, srv.transport == .http);
+            if (t.server_index >= cat.servers.len) break;
+            const srv: *mcp_rpc.Server = cat.servers[t.server_index];
+            const seen = @import("mcp_conn.zig").view(srv); // a call in flight does not hold this up (ADR 0387)
+            boundary_opt = boundaryFromConfig(srv.name, seen.launch_cfg, seen.kind == .http);
             break;
         }
     }

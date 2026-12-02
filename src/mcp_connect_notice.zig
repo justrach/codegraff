@@ -18,7 +18,7 @@ pub const Joined = struct {
     /// The first request went out while servers were still connecting.
     still_connecting: bool = false,
 
-    /// Record the finished, not yet merged starts. Caller holds reg.mutex.
+    /// Record the finished, not yet merged starts. Caller holds reg.admin.
     pub fn collect(self: *Joined, reg: *const mcp.Registry) void {
         for (reg.pending_starts, 0..) |*task, i| {
             if (self.n == self.names.len) return;
@@ -31,11 +31,9 @@ pub const Joined = struct {
 
     /// After the merge: which of them is a live server now, with its tools.
     pub fn resolve(self: *Joined, reg: *mcp.Registry) void {
+        const cat = reg.snapshot();
         for (self.names[0..self.n], 0..) |name, k| {
-            for (reg.servers, 0..) |server, i| if (std.mem.eql(u8, server.name, name)) {
-                self.tools[k] = reg.toolCount(i);
-                break;
-            };
+            if (cat.serverIndex(name)) |i| self.tools[k] = cat.toolCount(i);
         }
     }
 
@@ -57,18 +55,18 @@ fn notice(sink: EngineSink, io: Io, text: []const u8) void {
 
 /// Emit and clear the queued notices. Called by the root agent's request.
 pub fn drain(reg: *mcp.Registry, sink: EngineSink, io: Io) void {
-    reg.mutex.lockUncancelable(reg.io);
+    const admin = reg.admin.lock(reg.io);
     const queued = reg.connect_notices;
     reg.connect_notices = .{};
-    reg.mutex.unlock(reg.io);
+    admin.release(reg.io);
     if (reg.show_diagnostics) queued.emitTo(sink, io);
 }
 
 /// Servers whose start is still running, for `/mcp`. Call after `joinReady`
 /// has merged the finished ones.
 pub fn connecting(reg: *mcp.Registry, arena: Allocator) []const []const u8 {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
     var names: std.ArrayList([]const u8) = .empty;
     for (reg.pending_starts, 0..) |task, i| {
         if (task.ready == null or i >= reg.pending_names.len or reg.pending_names[i].len == 0) continue;

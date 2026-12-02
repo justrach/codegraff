@@ -214,9 +214,9 @@ pub var g_steer_visible: std.atomic.Value(bool) = .init(false); // visible live 
 pub var g_steer_lock: std.atomic.Value(bool) = .init(false); // spin-guards g_steer_queue/g_steer_buf mutations across concurrent drainers (main reader + pool esc-watch/watchdog arms) so one submit never flushes as N entries (#129); acquire via repl_glue.steerLock
 pub var g_out: ?*Io.Writer = null; // stdout writer for steer echo (set in main)
 pub var g_gui_mu: Io.Mutex = .init; // serializes --json stdout across pool-thread subagent emits (guiEmit + printDelta)
-pub var g_force_interrupt = false; // Force-prompt path caused the last interrupt (Ctrl-F/double-enter).
-pub var g_thinking_fold_request: bool = false; // Ctrl-T in escPressed → fold/unfold the live Thinking block (#92)
-pub var g_thinking_open: bool = false; // a live Thinking block is on screen (gates the mouse-click fold, #92)
+pub var g_force_interrupt: std.atomic.Value(bool) = .init(false); // Force-prompt path caused the last interrupt (Ctrl-F/double-enter).
+pub var g_thinking_fold_request: std.atomic.Value(bool) = .init(false); // Ctrl-T in escPressed → fold/unfold the live Thinking block (#92)
+pub var g_thinking_open: std.atomic.Value(bool) = .init(false); // a live Thinking block is on screen (gates the mouse-click fold, #92)
 pub var g_5xx_body_buf: [600]u8 = undefined; // snippet of the last 5xx/429 error body
 pub var g_5xx_body_len: usize = 0; // 0 = no body captured
 pub var g_retry_after_ms: u64 = 0; // #retry-after: provider Retry-After (429/503) in ms, honored by request()'s throttle backoff; 0 = use our computed backoff
@@ -385,7 +385,7 @@ pub fn main(init: std.process.Init) !void {
     if (theme_setup.should_exit) return;
     boot.mark(io, .settings);
     try session_start.connectCompanion(io, arena, &registry_storage, flags, out, json_mode, init.environ_map);
-    const mcp_tools: []const mcp.Tool = registry_storage.tools;
+    const mcp_tools: []const mcp.Tool = registry_storage.snapshot().tools;
     // If the metered companion connected, probe its license once so the note below can lean into paid tools (vs the conservative free-codedb note).
     if (!session_start.leanMode(flags.effectiveLean(), init.environ_map) and mcpServerConnected(mcp_tools, "codedbpro")) g_codedbpro_licensed = probeLicensed(gpa, io, arena);
     boot.mark(io, .companion);

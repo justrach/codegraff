@@ -13,12 +13,12 @@ test "retired agent releases reasoning and markdown render storage" {
     const sink_mod = @import("engine_sink.zig");
     const tick = @import("tick_gate.zig");
     const saved_color = main.use_color;
-    const saved_open = main.g_thinking_open;
+    const saved_open = main.g_thinking_open.load(.monotonic);
     const saved_hosted = sink_mod.hosted_frontend;
     const saved_gate = tick.g_gate;
     defer {
         main.use_color = saved_color;
-        main.g_thinking_open = saved_open;
+        main.g_thinking_open.store(saved_open, .monotonic);
         sink_mod.hosted_frontend = saved_hosted;
         tick.g_gate = saved_gate;
     }

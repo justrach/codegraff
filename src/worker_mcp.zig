@@ -95,7 +95,7 @@ test "a spawned child's catalog carries the tools its root loaded" {
     var registry = mcp.Registry.empty(std.testing.allocator, std.testing.io);
     defer registry.deinit();
     const all = try @import("mcp_schema_gate_tests.zig").fixture(a, "wiki", 2, 200);
-    registry.tools = all;
+    registry.setTools(all);
     var child: Agent = .{
         .gpa = std.testing.allocator,
         .arena = a,
