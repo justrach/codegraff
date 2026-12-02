@@ -43,7 +43,7 @@ pub fn alwaysLive(spec: provider.ProviderSpec) bool {
 pub fn fetchToCache(io: Io, gpa: Allocator, home: []const u8, spec: provider.ProviderSpec, key: []const u8, source: provider.Keys.CredentialSource) bool {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
-    const snapshot = fetch(io, gpa, arena_state.allocator(), spec, key, source) orelse return false;
+    const snapshot = fetch(io, gpa, arena_state.allocator(), home, spec, key, source) orelse return false;
     return writeCache(io, arena_state.allocator(), home, spec, snapshot.models);
 }
 
@@ -266,7 +266,7 @@ fn containsName(rows: []const pricing.ModelInfo, name: []const u8) bool {
     return false;
 }
 
-fn fetchPage(io: Io, gpa: Allocator, arena: Allocator, spec: provider.ProviderSpec, key: []const u8, source: provider.Keys.CredentialSource, url: []const u8) ?Snapshot {
+fn fetchPage(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, spec: provider.ProviderSpec, key: []const u8, source: provider.Keys.CredentialSource, url: []const u8) ?Snapshot {
     var client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer client.deinit();
     var headers_buf: [4]std.http.Header = undefined;
@@ -274,6 +274,12 @@ fn fetchPage(io: Io, gpa: Allocator, arena: Allocator, spec: provider.ProviderSp
     // Each page is independently bounded; a later failure leaves any valid
     // earlier pages in fetch()'s prefix, and cached rows remain offline fallback.
     failures.clear(spec.id);
+    // ADR 0384: an expired ChatGPT sign-in nothing renewed would only get a bare 400.
+    if (std.mem.eql(u8, spec.id, "chatgpt-new") and source == .login) switch (@import("oauth_chatgpt.zig").lapse.now(io, arena, home)) {
+        .live => {},
+        .unrenewed => return failures.none(Snapshot, spec.id, failures.signin_unrenewed),
+        .dead => return failures.none(Snapshot, spec.id, failures.signin_expired),
+    };
     const res = buffered_http.get(gpa, arena, io, &client, url, headers, catalog_page_limit, 15_000) catch return null;
     if (res.status != 200) return failures.none(Snapshot, spec.id, res.status);
     return parseModels(arena, spec.id, res.body);
@@ -285,7 +291,7 @@ fn fetchPage(io: Io, gpa: Allocator, arena: Allocator, spec: provider.ProviderSp
 /// A failed later page keeps the rows already gathered rather than
 /// discarding a valid prefix; the page cap only guards against a server
 /// that always answers has_more.
-pub fn fetch(io: Io, gpa: Allocator, arena: Allocator, spec: provider.ProviderSpec, key: []const u8, source: provider.Keys.CredentialSource) ?Snapshot {
+pub fn fetch(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, spec: provider.ProviderSpec, key: []const u8, source: provider.Keys.CredentialSource) ?Snapshot {
     const base = modelsUrl(spec);
     if (base.len == 0) return null;
     var rows: std.ArrayList(pricing.ModelInfo) = .empty;
@@ -293,7 +299,7 @@ pub fn fetch(io: Io, gpa: Allocator, arena: Allocator, spec: provider.ProviderSp
     var pages: usize = 0;
     while (pages < 16) : (pages += 1) {
         const url = pageUrl(arena, base, cursor) orelse break;
-        const page = fetchPage(io, gpa, arena, spec, key, source, url) orelse break;
+        const page = fetchPage(io, gpa, arena, home, spec, key, source, url) orelse break;
         for (page.models) |m| {
             if (containsName(rows.items, m.name)) continue;
             rows.append(arena, m) catch return null;
@@ -369,7 +375,7 @@ fn loadSpec(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, spec: pr
         const usable = alwaysLive(spec) or (age >= 0 and age <= cache_ttl_ms);
         if (usable and activate(arena, spec, snapshot.models)) return true;
     };
-    if (fetch(io, gpa, arena, spec, key, source)) |snapshot| {
+    if (fetch(io, gpa, arena, home, spec, key, source)) |snapshot| {
         if (activate(arena, spec, snapshot.models)) {
             if (home.len != 0 or isAdditional(spec)) _ = writeCache(io, arena, home, spec, snapshot.models);
             return true;
@@ -423,7 +429,7 @@ fn retainModels(arena: Allocator, rows: []const pricing.ModelInfo) ?[]const pric
 fn fetchSpecTask(io: Io, gpa: Allocator, home: []const u8, spec: provider.ProviderSpec, key: []const u8, source: provider.Keys.CredentialSource) FetchOutcome {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     const a = arena_state.allocator();
-    const snapshot = fetch(io, gpa, a, spec, key, source) orelse {
+    const snapshot = fetch(io, gpa, a, home, spec, key, source) orelse {
         arena_state.deinit();
         return .{ .spec = spec };
     };

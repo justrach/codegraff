@@ -15,7 +15,7 @@ const Value = std.json.Value;
 const tools = @import("tools.zig");
 const ToolOutput = tools.ToolOutput;
 const AgentUsage = @import("subagent_run.zig").AgentUsage;
-const agentStatusText = @import("subagent.zig").agentStatusText;
+const agentStatusTextLabeled = @import("subagent.zig").agentStatusTextLabeled;
 
 const Entry = struct {
     id: u32,
@@ -120,7 +120,7 @@ pub fn missing(gpa: Allocator, io: Io, id: u32) !ToolOutput {
         return .{ .text = try missingText(gpa, id, false, ""), .is_error = true };
     };
     if (e.done) {
-        const text = try agentStatusText(gpa, id, true, e.is_error, e.usage, e.result);
+        const text = try agentStatusTextLabeled(gpa, id, e.label, true, e.is_error, e.usage, e.result);
         return .{ .text = text, .is_error = e.is_error };
     }
     return .{ .text = try missingText(gpa, id, true, e.label), .is_error = true };

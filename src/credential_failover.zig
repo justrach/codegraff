@@ -40,7 +40,7 @@ fn indexOf(provider_id: []const u8) ?usize {
 
 /// Parked credentials per provider. Agents on several threads can hit a quota
 /// cap at once, so every read and the promote check-and-set happen under the
-/// lock (ADR 0383).
+/// lock (ADR 0385).
 const Table = struct {
     value: [n_providers]?[]const u8 = @splat(null),
     source: [n_providers]Keys.CredentialSource = @splat(.none),

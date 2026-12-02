@@ -21,7 +21,7 @@ const State = struct {
     known: std.ArrayList(u64) = .empty,
 };
 /// Every agent's beforeRequest polls, subagents from their own threads, so
-/// the state is reached only under the lock (ADR 0383). A parking lock, not
+/// the state is reached only under the lock (ADR 0385). A parking lock, not
 /// a spinning one: recording a name may allocate. It is never held across
 /// the stat, the config load or the join.
 var g: checked.Locked(State) = .init(.{});

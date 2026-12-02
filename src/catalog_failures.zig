@@ -13,6 +13,11 @@ const Io = std.Io;
 const provider = @import("provider.zig");
 
 const none_recorded: u16 = 0;
+/// Not HTTP statuses: the fetch was not sent because the saved sign-in is
+/// past its expiry (ADR 0384), and nothing renewed it (`signin_expired`) or a
+/// renewal failed for now (`signin_unrenewed`).
+pub const signin_expired: u16 = 1;
+pub const signin_unrenewed: u16 = 2;
 
 /// One slot per baked provider, plus the workspace's additional router.
 var slots: [provider.provider_specs.len + 1]std.atomic.Value(u16) = @splat(.init(none_recorded));
@@ -38,6 +43,8 @@ pub fn none(comptime T: type, id: []const u8, status: u16) ?T {
 
 fn reason(buf: []u8, status: u16) []const u8 {
     return switch (status) {
+        signin_expired => "the sign-in has expired; sign in again (`graff login chatgpt`), then run `graff refresh`",
+        signin_unrenewed => "the sign-in has expired and could not be renewed just now; try again shortly, or sign in again (`graff login chatgpt`)",
         401, 403 => std.fmt.bufPrint(buf, "the key was rejected (HTTP {d}); replace it, then run `graff refresh`", .{status}) catch "the key was rejected",
         429 => "the provider rate-limited the request (HTTP 429)",
         else => std.fmt.bufPrint(buf, "the provider answered HTTP {d}", .{status}) catch "the provider answered an error",
@@ -84,6 +91,13 @@ test "a rejected key is named once, and a later fetch clears it" {
 
     clear("anthropic");
     clear("xai");
+    aw.clearRetainingCapacity();
+    // ADR 0384: an expired sign-in is named as one, never as the 400 it would get.
+    defer clear("chatgpt-new");
+    try std.testing.expect(none(u8, "chatgpt-new", signin_expired) == null);
+    try report(&aw.writer);
+    try std.testing.expectEqualStrings("chatgpt-new: live model list not refreshed, the sign-in has expired; sign in again (`graff login chatgpt`), then run `graff refresh`. Showing the cached list.\n", aw.written());
+    clear("chatgpt-new");
     aw.clearRetainingCapacity();
     try report(&aw.writer);
     try std.testing.expectEqualStrings("", aw.written());

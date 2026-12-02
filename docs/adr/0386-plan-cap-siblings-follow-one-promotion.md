@@ -14,7 +14,7 @@ separate threads, and hit its cap together. Only the first agent to reach
 `promote` got the key. Every other agent got null, which meant "nothing to
 promote", and failed its turn with the quota error although a working
 credential was now active. With `promote` a locked single-winner
-check-and-set (ADR 0383), that happened every time several agents hit the cap.
+check-and-set (ADR 0385), that happened every time several agents hit the cap.
 
 ## Decision
 
