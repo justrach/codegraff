@@ -115,6 +115,9 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
         error.OutOfMemory => return err,
     };
     if (recipe != null and (ctx.depth != 0 or ctx.batch_member or @import("worker_handoff.zig").interrupted(ctx))) return refusal(ctx.gpa, "subagent then_first: only a current direct parent request can launch this group; no workers started");
+    if (recipe) |plan| {
+        if (try plan.seatRefusal(arena.allocator(), ctx, obj, inputs)) |why| return refusal(ctx.gpa, why);
+    }
     const expected = inputs.len + @intFromBool(recipe != null);
     if (ctx.run_budget) |budget| {
         // Leave room for a tool turn and a reply per worker, and for the root
@@ -315,11 +318,34 @@ test "subagent recipe reserves all sources, collection and consumer before dispa
     try std.testing.expectEqual(@as(u64, 4), cost(.{ .id = "call", .name = "subagent", .input = .{ .object = obj } }));
     var budget: @import("run_budget.zig").RunBudget = .{ .max_tool_calls = 3 };
     _ = try budget.reserveTool();
-    const ctx: tools.ToolCtx = .{ .gpa = a, .io = std.testing.io, .client = undefined, .provider = undefined, .registry = null, .tracer = null, .approvals = null, .from_sub = false, .run_budget = &budget };
+    const ctx = recipeTestCtx(a, &budget);
     const denied = try exec(ctx, obj);
     defer a.free(denied.text);
     try std.testing.expect(denied.is_error and std.mem.indexOf(u8, denied.text, "exhausted") != null);
     try std.testing.expectEqual(@as(u64, 3), budget.tool_calls.load(.acquire));
+}
+
+fn recipeTestCtx(a: A, budget: *@import("run_budget.zig").RunBudget) tools.ToolCtx {
+    const ladder = @import("subagent_tier_ladder.zig").ladders[0];
+    const provider: @import("provider.zig").Provider = .{ .id = ladder.provider, .model = ladder.frontier, .kind = .responses, .auth = .bearer, .url = "https://example.invalid", .api_key = "test", .context = 100_000 };
+    return .{ .gpa = a, .io = std.testing.io, .client = undefined, .provider = provider, .registry = null, .tracer = null, .approvals = null, .from_sub = false, .run_budget = budget };
+}
+
+test "subagent batch refuses a then_first source on a different resolved tier before dispatch" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const obj = try parse(arena.allocator(),
+        \\{"tasks":[{"description":"aligned","prompt":"Inspect A."},{"description":"audit","prompt":"Inspect B.","tier":"small"}],"then_first":{"field":"ticket","description":"follow","prompt":"Verify the ticket."}}
+    );
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_tool_calls = 1 };
+    _ = try budget.reserveTool();
+    const denied = try exec(recipeTestCtx(a, &budget), obj);
+    defer a.free(denied.text);
+    try std.testing.expect(denied.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, denied.text, "task 2 (audit)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, denied.text, "pin a shared model; no workers started") != null);
+    try std.testing.expectEqual(@as(u64, 1), budget.tool_calls.load(.acquire));
 }
 
 test "subagent recipe rejects ambiguous or unsafe extras and leaves ordinary batches alone" {

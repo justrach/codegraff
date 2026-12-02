@@ -14,6 +14,7 @@ current is part of cutting a release.
 
 ### Subagents
 
+- Batches check model-call headroom and dependent workers’ routes before launch; joined reports also flag overlapping edits in a shared checkout (ADR 0383).
 - A `/swarm` turn's agent cap now lasts until your next own prompt. The wake that reports a parked swarm's workers, a `&` side request, an `@agent` steer and a follow-up typed while the turn ran used to lift it, so the root could launch past N after the first wake. `--json` follows the same rule (ADR 0383).
 - A dependent `after_first` launch is counted against the swarm cap when it registers, and a refused batch says how many agents are still running and how many can start now instead of asking to merge pieces (ADR 0383).
 - `agent_output` with `ids` starts with one outcome line (`3 completed, 1 failed (ids 4), 1 running (ids 5)`) and ends with a per-agent table: task, state (with whether a retry is safe), duration, tool calls, context tokens and any kept worktree, plus a line for each path two kept worktrees both changed. Every report header names its task (ADR 0383).

@@ -107,3 +107,16 @@ agent would touch every edit tool, so it is left out. Overlaps are found
 among the twelve paths a kept-tree line names. A per-task `tier` can seat a
 member on a different model than its `then_first` consumer; that handoff
 then stops with its existing "same model and credential route" message.
+
+## Addendum: batch admission and shared-checkout writes
+
+- Before launching any member, a finite model-call budget must have two
+  calls per member (including a `then_first` consumer) plus two for the
+  root. This checks headroom at admission; it does not prepay model calls.
+- A shared-checkout worker records up to 64 distinct paths modified by
+  `edit_file` or `write_file`. Joined reports compare those paths and use
+  the same twelve-line overlap limit as kept trees. Reads and shell writes
+  do not enter this list.
+- Every `then_first` source must resolve to the consumer's model and
+  credential route before dispatch. A mismatch names the source and how
+  to align it; the handoff still checks the actual route at runtime.
