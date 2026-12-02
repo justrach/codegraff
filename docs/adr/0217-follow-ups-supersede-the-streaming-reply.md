@@ -40,3 +40,17 @@ request as a reason to cut that request and rebuild it with the input.
 - The partial reply on screen is replaced by the new one. That is the point:
   the user asked for something different.
 - Revisit for ACP once a client can say that a prompt joins the running turn.
+
+## Amendment (2026-12-02)
+
+A follow-up only cuts the stream when delivery will take it. Delivery leaves a
+slash command at the head of the queue to run as a command after the turn
+(#1859), but the cut check still counted it, so every rebuilt request was cut
+at its first line and sent again without limit. The cut check and delivery
+now share one rule (`turn_inbox.softHead`): a slash command, and anything
+queued behind it, waits for the turn to end and then runs as before.
+
+Backstop: a cut that neither added to history nor took from the queue latches
+the queue depth (`Agent.steer_idle_depth`, reset each turn). The rebuilt reply
+then streams to its end; only a line queued after the latch can cut again, so
+each new line costs at most one restart.

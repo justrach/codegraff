@@ -25,6 +25,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     var bounced_answer: empty_completion.BounceAnswer = .{};
     var length: @import("agent_length.zig").State = .{};
     self.empty_completion_retries = 0;
+    self.steer_idle_depth = 0; // steer_now backstop: each turn starts able to cut for a follow-up
     self.length_cutoffs = 0; // agent_length_cutoff.zig: rewinds this turn
     self.last_request_ladder_spent = false;
     self.completed = null;

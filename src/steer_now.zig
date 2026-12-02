@@ -21,26 +21,51 @@ pub fn pending(self: *const Agent) bool {
     if (self.sub or self.call_kind != .root or self.compaction_request) return false;
     // Early-started tools (ADR 0177) own this stream's results; let it finish.
     if (@import("agent_async_tools.zig").started(self)) return false;
+    // A cut that delivered nothing: only a newly queued line may cut again.
+    if (self.steer_idle_depth != 0 and depth() <= self.steer_idle_depth) return false;
     return queued();
 }
 
-/// The head of the follow-up queue is a soft one.
+/// The head of the follow-up queue is one delivery will take: soft, and not
+/// a slash command (#1859 leaves those queued to run as commands after the
+/// turn). Shares turn_inbox.softHead so cutting and delivery cannot disagree.
 pub fn queued() bool {
     repl_glue.steerLock();
     defer repl_glue.steerUnlock();
-    const q = &main_mod.g_steer_queue;
-    return q.items.len > 0 and !q.items[0].force;
+    return @import("turn_inbox.zig").softHead(main_mod.g_steer_queue.items);
+}
+
+fn depth() usize {
+    repl_glue.steerLock();
+    defer repl_glue.steerUnlock();
+    return main_mod.g_steer_queue.items.len;
 }
 
 /// The stream was cut for a follow-up: hand it (and anything else waiting)
 /// to the conversation and rebuild the request. Always true: the caller
-/// rebuilds even when delivery found nothing left to add.
+/// rebuilds even when delivery found nothing left to add, because the cut
+/// already dropped the partial reply.
 pub fn supersede(self: *Agent) bool {
     self.partial_text.clearRetainingCapacity(); // the fresh stream restarts the reply, no concat
+    const messages_before = self.messages.items.len;
+    const depth_before = depth();
     @import("turn_inbox.zig").deliver(self) catch {};
+    settleCut(self, messages_before, depth_before);
     self.closeCodexWs(); // a codex WS chain is keyed on the abandoned response
-    if (self.tracer) |t| t.note("steer", "a follow-up superseded the streaming reply; request rebuilt");
+    if (self.tracer) |t| t.note("steer", if (self.steer_idle_depth != 0)
+        "a follow-up cut delivered nothing; no further cuts until another line is queued"
+    else
+        "a follow-up superseded the streaming reply; request rebuilt");
     return true;
+}
+
+/// Backstop: a cut that neither added to history nor took from the queue
+/// would repeat on every rebuilt request. Latch the queue depth so the
+/// rebuilt reply streams to its end; a line typed after it may still cut.
+fn settleCut(self: *Agent, messages_before: usize, depth_before: usize) void {
+    const now = depth();
+    const delivered = self.messages.items.len != messages_before or now < depth_before;
+    self.steer_idle_depth = if (delivered) 0 else @max(now, 1);
 }
 
 /// The TUI hands a mid-turn follow-up to the running turn. Page-allocated,
@@ -115,6 +140,7 @@ test "only a soft follow-up at the head supersedes a root turn request" {
     root.call_kind = .root;
     root.compaction_request = false;
     root.async_tools = null;
+    root.steer_idle_depth = 0;
     try std.testing.expect(!pending(&root));
 
     try std.testing.expect(send("also run the tests"));
@@ -135,6 +161,67 @@ test "only a soft follow-up at the head supersedes a root turn request" {
     try main_mod.g_steer_queue.append(std.heap.page_allocator, .{ .text = force, .force = true });
     repl_glue.steerUnlock();
     try std.testing.expect(!pending(&root)); // force interrupts; it never rebuilds
+}
+
+test "a queued slash command never cuts the reply; it stays queued for the REPL" {
+    clearQueue();
+    defer clearQueue();
+    var root: Agent = undefined;
+    root.sub = false;
+    root.call_kind = .root;
+    root.compaction_request = false;
+    root.async_tools = null;
+    root.steer_idle_depth = 0;
+
+    // Delivery leaves a slash command queued (#1859), so a cut for it would
+    // deliver nothing and repeat on every rebuilt request.
+    try std.testing.expect(send("/help"));
+    try std.testing.expect(!queued());
+    try std.testing.expect(!pending(&root));
+    try std.testing.expect(@import("turn_inbox.zig").popSteerSoft() == null);
+    try std.testing.expectEqual(@as(usize, 1), depth());
+
+    // Text behind it waits too: delivery is head-first, so cutting would not help.
+    try std.testing.expect(send("and then the tests"));
+    try std.testing.expect(!pending(&root));
+
+    // An absolute path is a prompt, not a command, and still supersedes.
+    clearQueue();
+    try std.testing.expect(send("/Users/me/notes.txt summarize this"));
+    try std.testing.expect(queued());
+    try std.testing.expect(pending(&root));
+}
+
+test "a cut that delivered nothing does not cut again until another line is queued" {
+    clearQueue();
+    defer clearQueue();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var root: Agent = undefined;
+    root.sub = false;
+    root.call_kind = .root;
+    root.compaction_request = false;
+    root.async_tools = null;
+    root.steer_idle_depth = 0;
+    root.messages = std.json.Array.init(arena_state.allocator());
+
+    try std.testing.expect(send("an entry delivery could not take"));
+    try std.testing.expect(pending(&root));
+    settleCut(&root, root.messages.items.len, depth()); // nothing added, nothing taken
+    try std.testing.expectEqual(@as(usize, 1), root.steer_idle_depth);
+    try std.testing.expect(!pending(&root)); // the rebuilt reply streams to its end
+
+    try std.testing.expect(send("a newer follow-up"));
+    try std.testing.expect(pending(&root)); // a new line may still cut once
+
+    // A cut that delivered (history grew) clears the latch.
+    try root.messages.append(.{ .string = "delivered" });
+    settleCut(&root, 0, depth());
+    try std.testing.expectEqual(@as(usize, 0), root.steer_idle_depth);
+    // So does one that took from the queue without adding to history.
+    root.steer_idle_depth = 2;
+    settleCut(&root, root.messages.items.len, depth() + 1);
+    try std.testing.expectEqual(@as(usize, 0), root.steer_idle_depth);
 }
 
 test "reclaim moves undelivered soft follow-ups out and leaves force behind" {
