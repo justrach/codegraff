@@ -143,6 +143,7 @@ pub fn streamThinking(self: *Agent, chunk: []const u8) void {
         // math — a child's tick printed inside it would be erased with the
         // block (or shift the erase onto real output). Hold until it closes.
         tick_gate.hold();
+        @import("console.zig").setHold(.thinking, true); // ADR 0388: no notice inside rows the collapse rewinds
     }
     if (self.thinking_folded) return; // folded: buffer only, don't draw the live block
     w.writeAll(visible) catch return;
@@ -167,6 +168,7 @@ pub fn closeThinkingBlock(self: *Agent) void {
         };
     }
     self.thinking_open = false;
+    defer @import("console.zig").setHold(.thinking, false); // after the collapse below
     main_mod.g_thinking_open.store(false, .monotonic);
     self.thinking_folded = false;
     const w = self.out orelse return;
