@@ -78,3 +78,7 @@ within the fixed twelve-model-call budget.
 Coverage limits: synthetic ref handling and action effects do not test the real
 AX walker, native click delivery, Spaces, changing app trees, or arbitrary
 third-party accessibility roles. Those need a separate controlled desktop test.
+
+The lines-versus-compact comparison (ADR 0384) is that test: the same tasks on
+real AppKit controls in the eval's own fixture app, through nanocua's backend.
+See [LIVE.md](LIVE.md).

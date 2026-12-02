@@ -20,6 +20,7 @@ test {
     _ = @import("axtext_tests_diff.zig");
     _ = @import("axtext_tests_shape.zig");
     _ = @import("target.zig");
+    _ = @import("eval_confine.zig");
     _ = @import("control.zig");
     _ = @import("server.zig");
     _ = @import("sockpath.zig");

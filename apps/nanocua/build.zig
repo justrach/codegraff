@@ -21,6 +21,13 @@ pub fn build(b: *std.Build) void {
     }) });
     b.step("utility-eval", "Build the headless utility comparison adapter").dependOn(&b.addInstallArtifact(utility, .{}).step);
 
+    // The live utility eval's MCP server (evals/utility/LIVE.md): the
+    // production backend, confined to the one app the eval launched.
+    if (mac) {
+        const driver = b.addExecutable(.{ .name = "nanocua-eval-driver", .root_module = module(b, "src/eval_driver.zig", target, optimize, nanoui, mac) });
+        b.step("live-eval", "Build the live utility eval's confined driver (macOS)").dependOn(&b.addInstallArtifact(driver, .{}).step);
+    }
+
     const tests = b.addTest(.{ .root_module = module(b, "src/tests.zig", target, optimize, nanoui, mac) });
     b.step("test", "Run nanocua tests").dependOn(&b.addRunArtifact(tests).step);
     // The tests as a program, for another machine (Linux in a container).
