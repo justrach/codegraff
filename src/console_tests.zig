@@ -13,96 +13,11 @@ const main_mod = @import("main.zig");
 const io = std.testing.io;
 const gpa = std.testing.allocator;
 
-const Pipe = struct {
-    read_fd: posix.fd_t,
-    write_fd: posix.fd_t,
-
-    fn open() !Pipe {
-        const fds = try Io.Threaded.pipe2(.{ .CLOEXEC = true });
-        return .{ .read_fd = fds[0], .write_fd = fds[1] };
-    }
-
-    fn file(p: Pipe) Io.File {
-        return .{ .handle = p.write_fd, .flags = .{ .nonblocking = false } };
-    }
-
-    fn closeWrite(p: *Pipe) void {
-        if (p.write_fd < 0) return;
-        _ = posix.system.close(p.write_fd);
-        p.write_fd = -1;
-    }
-
-    fn closeRead(p: *Pipe) void {
-        if (p.read_fd < 0) return;
-        _ = posix.system.close(p.read_fd);
-        p.read_fd = -1;
-    }
-
-    /// Fills the pipe until a write would block, so the next blocking write
-    /// to it waits until someone reads. Returns how many bytes it took.
-    fn fill(p: Pipe) !usize {
-        const fl = posix.system.fcntl(p.write_fd, posix.F.GETFL, @as(usize, 0));
-        if (posix.errno(fl) != .SUCCESS) return error.Fcntl;
-        const nonblock: usize = 1 << @bitOffsetOf(posix.O, "NONBLOCK");
-        if (posix.errno(posix.system.fcntl(p.write_fd, posix.F.SETFL, @as(usize, @intCast(fl)) | nonblock)) != .SUCCESS) return error.Fcntl;
-        defer _ = posix.system.fcntl(p.write_fd, posix.F.SETFL, @as(usize, @intCast(fl)));
-        const block: [4096]u8 = @splat('#');
-        var total: usize = 0;
-        while (true) {
-            const rc = posix.system.write(p.write_fd, &block, block.len);
-            switch (posix.errno(rc)) {
-                .SUCCESS => total += @intCast(rc),
-                .AGAIN => return total,
-                .INTR => continue,
-                else => return error.Write,
-            }
-        }
-    }
-};
-
-/// Reads a pipe to EOF on its own thread.
-const Collector = struct {
-    fd: posix.fd_t,
-    bytes: std.ArrayList(u8) = .empty,
-    thread: ?std.Thread = null,
-
-    fn start(self: *Collector) !void {
-        self.thread = try std.Thread.spawn(.{}, run, .{self});
-    }
-
-    fn run(self: *Collector) void {
-        var buf: [4096]u8 = undefined;
-        while (true) {
-            const rc = posix.system.read(self.fd, &buf, buf.len);
-            switch (posix.errno(rc)) {
-                .SUCCESS => {
-                    const n: usize = @intCast(rc);
-                    if (n == 0) return;
-                    self.bytes.appendSlice(gpa, buf[0..n]) catch return;
-                },
-                .INTR => continue,
-                else => return,
-            }
-        }
-    }
-
-    fn join(self: *Collector) void {
-        if (self.thread) |t| t.join();
-        self.thread = null;
-    }
-
-    fn deinit(self: *Collector) void {
-        self.bytes.deinit(gpa);
-    }
-};
-
-fn nowMs() i64 {
-    return Io.Timestamp.now(io, .awake).toMilliseconds();
-}
-
-fn sleepMs(ms: u64) void {
-    io.sleep(.fromMilliseconds(@intCast(ms)), .awake) catch {};
-}
+const pipe_util = @import("console_test_pipe.zig");
+const Pipe = pipe_util.Pipe;
+const Collector = pipe_util.Collector;
+const nowMs = pipe_util.nowMs;
+const sleepMs = pipe_util.sleepMs;
 
 /// Builds `n` lines "· tag-i\n" one at a time into a notice.
 fn noticeLine(buf: []u8, tag: usize, i: usize) []const u8 {
@@ -127,14 +42,14 @@ test "notices from many threads arrive whole, in order and exactly once while th
     defer pipe.closeRead();
     defer pipe.closeWrite();
     var collector: Collector = .{ .fd = pipe.read_fd };
-    defer collector.deinit();
+    defer collector.finish(&pipe);
     try collector.start();
 
     var c: Console = .init(io, pipe.file(), .joinable);
     c.startDrainer();
     var buf: [4096]u8 = undefined;
     var stdout: console.Stdout = .over(&c, &buf);
-    const w = &stdout.interface;
+    const w = &stdout.file.interface;
 
     var expected_root: std.ArrayList(u8) = .empty;
     defer expected_root.deinit(gpa);
@@ -191,12 +106,12 @@ test "single-threaded output through the console is byte-identical to the writes
     defer pipe.closeRead();
     defer pipe.closeWrite();
     var collector: Collector = .{ .fd = pipe.read_fd };
-    defer collector.deinit();
+    defer collector.finish(&pipe);
     try collector.start();
     var c: Console = .init(io, pipe.file(), .manual);
     var buf: [64]u8 = undefined; // small, so writes overflow and drain with data
     var stdout: console.Stdout = .over(&c, &buf);
-    const w = &stdout.interface;
+    const w = &stdout.file.interface;
     var want: Io.Writer.Allocating = .init(gpa);
     defer want.deinit();
     for ([_]*Io.Writer{ w, &want.writer }) |out| {
@@ -222,12 +137,12 @@ test "a notice waits for the end of the row and goes in at the last line boundar
     defer pipe.closeRead();
     defer pipe.closeWrite();
     var collector: Collector = .{ .fd = pipe.read_fd };
-    defer collector.deinit();
+    defer collector.finish(&pipe);
     try collector.start();
     var c: Console = .init(io, pipe.file(), .manual);
     var buf: [256]u8 = undefined;
     var stdout: console.Stdout = .over(&c, &buf);
-    const w = &stdout.interface;
+    const w = &stdout.file.interface;
 
     try w.writeAll("abc");
     try w.flush();
@@ -255,17 +170,17 @@ test "a flood past the queue drops the oldest notices and says how many" {
     defer pipe.closeRead();
     defer pipe.closeWrite();
     var collector: Collector = .{ .fd = pipe.read_fd };
-    defer collector.deinit();
+    defer collector.finish(&pipe);
     try collector.start();
     var c: Console = .init(io, pipe.file(), .manual);
     var buf: [256]u8 = undefined;
     var stdout: console.Stdout = .over(&c, &buf);
-    try stdout.interface.writeAll("mid-row");
-    try stdout.interface.flush();
+    try stdout.file.interface.writeAll("mid-row");
+    try stdout.file.interface.flush();
     var line: [64]u8 = undefined;
     for (0..console.line_slots + 6) |i| c.line(noticeLine(&line, 0, i));
-    try stdout.interface.writeAll("\n");
-    try stdout.interface.flush();
+    try stdout.file.interface.writeAll("\n");
+    try stdout.file.interface.flush();
     pipe.closeWrite();
     collector.join();
     const got = collector.bytes.items;
@@ -280,7 +195,7 @@ test "echo bytes keep their order and carry the steering row state" {
     defer pipe.closeRead();
     defer pipe.closeWrite();
     var collector: Collector = .{ .fd = pipe.read_fd };
-    defer collector.deinit();
+    defer collector.finish(&pipe);
     try collector.start();
     var c: Console = .init(io, pipe.file(), .manual);
     c.raw("\n", .on);
@@ -512,7 +427,7 @@ test "a spinner stuck on a blocked terminal stalls neither producers nor the ste
 
     Agent.g_spin_stop.store(true, .release);
     var collector: Collector = .{ .fd = pipe.read_fd };
-    defer collector.deinit();
+    defer collector.finish(&pipe);
     try collector.start();
     spinner.join();
     c.stop();

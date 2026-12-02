@@ -50,7 +50,7 @@ const learn_eval = @import("learn_eval.zig");
 const learn_cli = @import("learn_cli.zig");
 test {
     _ = .{ @import("http2_buffered.zig"), @import("clipboard_native.zig"), @import("clipboard_edge_tests.zig"), @import("clipboard_failure_tests.zig"), @import("process_runner_clipboard_tests.zig") };
-    _ = .{ @import("server_orphan.zig"), @import("term_sender.zig"), @import("linux_landlock.zig"), @import("console.zig"), @import("console_tests.zig") };
+    _ = .{ @import("server_orphan.zig"), @import("term_sender.zig"), @import("linux_landlock.zig"), @import("console.zig"), @import("console_bytes.zig"), @import("console_tests.zig"), @import("console_cursor_tests.zig") };
     _ = .{ @import("repo_transaction.zig"), @import("compact_send_gate.zig"), @import("agent_request_budget.zig") };
     _ = .{ @import("pr_command.zig"), @import("pr_evidence.zig"), @import("artifact_repository.zig"), @import("artifact_claim_ledger.zig"), @import("artifact_claim_store.zig"), @import("artifact_claim_stale.zig"), @import("artifact_claim_unresolved.zig"), @import("artifact_claim_inventory.zig") };
     _ = .{ @import("argstream_citation_tests.zig"), @import("acp_reauth_tests.zig"), @import("auth_recovery.zig") }; // unit_tests' root is main.zig only, so reference every split-out module or its tests silently never run
@@ -300,8 +300,8 @@ pub fn main(init: std.process.Init) !void {
     const client = &client_runtime.client;
     boot.mark(io, .client);
     var stdout_buf: [4096]u8 = undefined;
-    var stdout_writer: @import("console.zig").Stdout = .init(io, &stdout_buf); // ADR 0388: the one stdout cursor; other threads queue through it
-    const out = &stdout_writer.interface;
+    var stdout_writer: @import("console.zig").Stdout = .init(io, &stdout_buf); // ADR 0388: the line REPL attaches its console here; other modes keep a plain writer
+    const out = stdout_writer.register();
     g_out = out;
     const in = @import("acp_early.zig").arm(io, gpa, out, flags.positionals.items); // the one stdin reader; ACP may answer `initialize` from it before the root exists
     if (try session_start.runTitleCommand(io, gpa, arena, client, default_provider, out, flags, &invocation_budget)) return;
