@@ -91,7 +91,8 @@ def main() -> None:
             harness_dir = os.path.join(tmp, ".harness")
             os.makedirs(harness_dir)
             with open(os.path.join(harness_dir, "settings.json"), "w", encoding="utf-8") as fh:
-                json.dump({"ai_title": False, "skills": {"codedbpro": False}}, fh)
+                # Title/recap calls would add requests to the two-request tool loop.
+                json.dump({"ai_title": False, "session_recap": False, "skills": {"codedbpro": False}}, fh)
 
             env = {
                 "HOME": tmp,
@@ -143,7 +144,7 @@ def main() -> None:
                 raise AssertionError(f"model-facing preview is {len(preview)} chars")
             # #440: preview + handle path + byte count + shape hint, in one marker.
             match = re.search(
-                r"\[tool result handle: (\d+) bytes, (.+?) — the COMPLETE result is at (.+?)\. Slice",
+                r"\[tool result handle: (\d+) bytes, (.+?) — handle \S+ at (.+?)\. Page it",
                 preview,
             )
             if match is None:
