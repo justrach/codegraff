@@ -5,6 +5,7 @@ const main_mod = @import("main.zig");
 const repl_glue = @import("repl_glue.zig");
 const state = @import("steer_input_state.zig");
 const style = &@import("ansi.zig").style;
+const console = @import("console.zig");
 const page = std.heap.page_allocator;
 
 /// `input.read` is nonblocking and returns at most buf.len bytes; `poll`
@@ -156,7 +157,7 @@ fn finishPaste(echo: bool) void {
 fn startEcho() void {
     if (main_mod.g_steer_echoed) return;
     main_mod.g_steer_visible.store(true, .release);
-    repl_glue.steerEchoUnlocked("\n");
+    console.rawBytes("\n", .on); // the steering row is on screen once this lands
     repl_glue.steerEchoUnlocked(style.accent);
     repl_glue.steerEchoUnlocked("↳ steer ›");
     repl_glue.steerEchoUnlocked(style.reset);
@@ -193,6 +194,7 @@ fn enter(echo: bool) bool {
             repl_glue.steerEchoUnlocked("\n");
         }
     }
+    if (echo) console.rawBytes("", .off); // after the line above lands, the row is gone
     main_mod.g_steer_echoed = false;
     main_mod.g_steer_visible.store(false, .release);
     return forced;
