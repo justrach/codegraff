@@ -158,7 +158,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
         return err;
     }
     if (status_code == 429 or status_code >= 500) {
-        http.captureRetryAfter(response); // #retry-after: honor the provider's requested backoff
+        self.retry_after_ms = @import("http_retry_after.zig").ofResponse(response); // #retry-after: honor the provider's requested backoff
         // The head task captured the quota snippet under the watchdog.
         if (req.connection) |conn| conn.closing = true;
         return if (status_code == 429) error.RateLimited else error.ServerError;

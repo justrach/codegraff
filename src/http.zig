@@ -62,49 +62,9 @@ pub fn capture5xxBodyStream(gpa: Allocator, response: *std.http.Client.Response)
     }
 }
 
-/// Max backoff we honor from a provider's Retry-After (429/503), mirroring
-/// opencode's default cap. A larger server value is clamped to this.
-pub const retry_after_cap_ms: u64 = 30_000;
-
-/// Pure: resolve Retry-After headers to a backoff in ms (0 = none/unparseable).
-/// Prefers the millisecond form (`retry-after-ms`, which Anthropic/OpenAI send on
-/// 429s); `retry-after` is integer seconds — the HTTP-date form is ignored (0),
-/// falling back to our own exponential backoff. Capped at retry_after_cap_ms.
-pub fn retryAfterMs(retry_after: ?[]const u8, retry_after_ms: ?[]const u8) u64 {
-    if (retry_after_ms) |v| {
-        if (std.fmt.parseInt(u64, std.mem.trim(u8, v, " \t"), 10)) |ms| return @min(ms, retry_after_cap_ms) else |_| {}
-    }
-    if (retry_after) |v| {
-        if (std.fmt.parseInt(u64, std.mem.trim(u8, v, " \t"), 10)) |secs| return @min(secs *| 1000, retry_after_cap_ms) else |_| {}
-    }
-    return 0;
-}
-
-/// Capture a 429/503 response's Retry-After into g_retry_after_ms so request()'s
-/// throttle backoff waits exactly as long as the server asked (#retry-after).
-pub fn captureRetryAfter(response: *std.http.Client.Response) void {
-    var ra: ?[]const u8 = null;
-    var ra_ms: ?[]const u8 = null;
-    var it = response.head.iterateHeaders();
-    while (it.next()) |h| {
-        if (std.ascii.eqlIgnoreCase(h.name, "retry-after")) {
-            ra = h.value;
-        } else if (std.ascii.eqlIgnoreCase(h.name, "retry-after-ms")) {
-            ra_ms = h.value;
-        }
-    }
-    root.g_retry_after_ms = retryAfterMs(ra, ra_ms);
-}
-
-test "retryAfterMs: seconds, ms preferred, cap, HTTP-date/none -> 0 (#retry-after)" {
-    try std.testing.expectEqual(@as(u64, 5000), retryAfterMs("5", null)); // integer seconds
-    try std.testing.expectEqual(@as(u64, 1500), retryAfterMs(null, "1500")); // millisecond form
-    try std.testing.expectEqual(@as(u64, 1500), retryAfterMs("60", "1500")); // ms preferred over seconds
-    try std.testing.expectEqual(@as(u64, retry_after_cap_ms), retryAfterMs("120", null)); // 120s clamped to 30s
-    try std.testing.expectEqual(@as(u64, 3000), retryAfterMs(" 3 ", null)); // whitespace-trimmed
-    try std.testing.expectEqual(@as(u64, 0), retryAfterMs(null, null)); // no header -> our backoff
-    try std.testing.expectEqual(@as(u64, 0), retryAfterMs("Wed, 21 Oct 2025 07:28:00 GMT", null)); // HTTP-date form ignored
-}
+const retry_after = @import("http_retry_after.zig"); // #retry-after: per-agent, never a process global
+pub const retry_after_cap_ms = retry_after.cap_ms;
+pub const retryAfterMs = retry_after.parse;
 
 /// POST the request body; returns the raw response body (caller frees).
 /// Built on client.request, NOT client.fetch: fetch never exposes the
@@ -112,6 +72,11 @@ test "retryAfterMs: seconds, ms preferred, cap, HTTP-date/none -> 0 (#retry-afte
 /// dead connection across later retries, compaction, titles, and subagents
 /// (#177). Mirrors postStream's errdefer poison (agent_stream.zig).
 fn post(gpa: Allocator, client: *std.http.Client, provider: Provider, body: []const u8, conv_id: ?[]const u8) ![]u8 {
+    return postRetry(gpa, client, provider, body, conv_id, null);
+}
+
+/// `post`, also storing a 429/5xx response's Retry-After in `retry_after_ms`.
+fn postRetry(gpa: Allocator, client: *std.http.Client, provider: Provider, body: []const u8, conv_id: ?[]const u8, retry_after_ms: ?*u64) ![]u8 {
     http_client.waitForReady(client.io);
     var lease = http_client.acquire(client);
     defer lease.release();
@@ -158,7 +123,7 @@ fn post(gpa: Allocator, client: *std.http.Client, provider: Provider, body: []co
     if (code == 429 or code >= 500) {
         // Drain a snippet for quota classifiers, then poison: the connection
         // still holds unread body bytes.
-        captureRetryAfter(&response); // #retry-after: honor the provider's requested backoff
+        if (retry_after_ms) |sink| sink.* = retry_after.ofResponse(&response); // #retry-after: honor the provider's requested backoff
         capture5xxBodyStream(gpa, &response);
         if (req.connection) |conn| conn.closing = true;
         return if (code == 429) error.RateLimited else error.ServerError;
@@ -339,8 +304,8 @@ pub fn headStallTask(io: Io, poll_stdin: bool) WatchdogFired {
 }
 
 /// Select-arm wrapper for `post` (pins the member type to anyerror![]u8).
-fn postTask(gpa: Allocator, client: *std.http.Client, provider: Provider, body: []const u8, conv_id: ?[]const u8) anyerror![]u8 {
-    return post(gpa, client, provider, body, conv_id);
+fn postTask(gpa: Allocator, client: *std.http.Client, provider: Provider, body: []const u8, conv_id: ?[]const u8, retry_after_ms: ?*u64) anyerror![]u8 {
+    return postRetry(gpa, client, provider, body, conv_id, retry_after_ms);
 }
 
 /// Cancel the remaining select arms, freeing a late-arriving response body
@@ -361,10 +326,16 @@ fn drainPostSelect(gpa: Allocator, sel: anytype) void {
 /// error.HungRequest, which request()'s retry loop treats as a transport
 /// flake. Falls back to a bare post when no spare concurrency exists.
 pub fn postWatched(gpa: Allocator, io: Io, client: *std.http.Client, provider: Provider, body: []const u8, conv_id: ?[]const u8) ![]u8 {
+    return postWatchedRetry(gpa, io, client, provider, body, conv_id, null);
+}
+
+/// `postWatched` for an agent's request(): a 429/5xx's Retry-After lands in
+/// that agent's `retry_after_ms`, written before the post arm is awaited.
+pub fn postWatchedRetry(gpa: Allocator, io: Io, client: *std.http.Client, provider: Provider, body: []const u8, conv_id: ?[]const u8, retry_after_ms: ?*u64) ![]u8 {
     const Done = union(enum) { posted: anyerror![]u8, watchdog: WatchdogFired };
     var done_buf: [2]Done = undefined;
     var sel: Io.Select(Done) = .init(io, &done_buf);
-    sel.concurrent(.posted, postTask, .{ gpa, client, provider, body, conv_id }) catch
+    sel.concurrent(.posted, postTask, .{ gpa, client, provider, body, conv_id, retry_after_ms }) catch
         return error.HungRequest; // #56 Fix-B: pool exhausted — don't fall back to a bare blocking post() that can hang a subagent turn with no Esc path; return retryable so request() retries + backs off
     sel.concurrent(.watchdog, deadlineStallTask, .{ io, false, stall.postBudgetMs(provider.url, post_deadline_ms) }) catch {
         const r = sel.await() catch |e| { // posted is the only arm

@@ -101,6 +101,7 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
     }
     if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
     if (@import("agent_request_quota.zig").httpError(head.status)) |err| return err;
+    self.retry_after_ms = head.retry_after_ms;
     if (head.status == 429) return error.RateLimited;
     if (head.status >= 500) return error.ServerError;
     if (head.status == 404 and head.openai) return error.OpenAiFlaky404;
@@ -213,6 +214,7 @@ const Head = struct {
     lines: ?http_zig.LineStream = null,
     tap: http2_reset.FrameTap = .{},
     status: u16 = 0,
+    retry_after_ms: u64 = 0, // a throttled head's Retry-After, handed to the agent once the race ends
 
     fn deinit(self: *Head, keep: bool) void {
         if (self.lines) |*l| l.deinit();
@@ -425,7 +427,7 @@ fn headTask(head: *Head, watch: *http_send.Watch, fresh_only: bool) anyerror!voi
     // Error bodies are read here, still under the head watchdog: request()
     // classifies quota/overflow from the snippet and honours Retry-After.
     const throttled = head.status == 429 or head.status >= 500;
-    if (throttled) main_mod.g_retry_after_ms = http.retryAfterMs(lines.header("retry-after"), lines.header("retry-after-ms"));
+    if (throttled) head.retry_after_ms = http.retryAfterMs(lines.header("retry-after"), lines.header("retry-after-ms"));
     if (throttled or (head.status == 404 and head.openai)) captureErrorBody(lines);
 }
 
