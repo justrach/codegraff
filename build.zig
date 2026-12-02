@@ -500,6 +500,42 @@ pub fn build(b: *std.Build) void {
     external_tui_test.addArtifactArg(exe);
     test_step.dependOn(&external_tui_test.step);
 
+    // `zig build graff-tsan -Dsanitize-thread` installs bin/graff-tsan: the CLI
+    // with graff, std and graff's own modules built with ThreadSanitizer and
+    // symbols kept, for running integration scripts against (ADR 0383). It is
+    // a separate artifact; the `graff` binary and the default install are
+    // unchanged. Placed last so app_mod's import table is complete.
+    const tsan_step = b.step("graff-tsan", "Build and install bin/graff-tsan, the CLI built with ThreadSanitizer (needs -Dsanitize-thread)");
+    if (!sanitize_thread) {
+        tsan_step.dependOn(&b.addFail("the graff-tsan step needs -Dsanitize-thread").step);
+    } else if (windows_target) {
+        tsan_step.dependOn(&b.addFail("-Dsanitize-thread is not available on Windows targets").step);
+    } else {
+        const tsan_app = testModule(app_mod, true);
+        tsan_app.strip = false;
+        tsan_app.unwind_tables = null;
+        tsan_app.omit_frame_pointer = false;
+        tsan_app.error_tracing = null;
+        tsan_app.addImport("accord", testModule(accord_mod, true));
+        tsan_app.addImport("http_zig", testModule(http_zig_mod, true));
+        tsan_app.addImport("models_rank", testModule(models_rank_mod, true));
+        tsan_app.addImport("slash_suggest", testModule(slash_suggest_mod, true));
+        const tsan_exe = b.addExecutable(.{
+            .name = "graff-tsan",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/entry.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+                .sanitize_thread = true,
+                .strip = false,
+                .omit_frame_pointer = false,
+            }),
+        });
+        tsan_exe.root_module.addImport("graff", tsan_app);
+        tsan_step.dependOn(&b.addInstallArtifact(tsan_exe, .{}).step);
+    }
+
     // In-process ACP (fx-shaped embed). Off the default install so the
     // tagged CLI cut does not grow a .so / .wasm. `zig build libgraff`
     // and `zig build -Dwasm-surface=core`.

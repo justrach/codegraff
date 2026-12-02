@@ -39,7 +39,7 @@ pub const Inbox = struct {
     mutex: Io.Mutex = .init,
     ready: Io.Condition = .init,
     lines: std.ArrayList([]u8) = .empty,
-    eof: bool = false,
+    eof: std.atomic.Value(bool) = .init(false),
     session_id: ?[]u8 = null,
     cancelled: bool = false,
     /// Who the pending cancel came from (#1611).
@@ -85,7 +85,7 @@ pub const Inbox = struct {
     pub fn next(self: *Inbox, arena: std.mem.Allocator) !?[]const u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        while (self.lines.items.len == 0 and !self.eof)
+        while (self.lines.items.len == 0 and !self.eof.load(.monotonic))
             self.ready.waitUncancelable(self.io, &self.mutex);
         if (self.lines.items.len == 0) return null;
         const line = self.lines.orderedRemove(0);
@@ -98,7 +98,7 @@ pub const Inbox = struct {
     pub fn wait(self: *Inbox, arena: std.mem.Allocator) !?Event {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        while (self.lines.items.len == 0 and !self.eof and !self.tick)
+        while (self.lines.items.len == 0 and !self.eof.load(.monotonic) and !self.tick)
             self.ready.waitUncancelable(self.io, &self.mutex);
         if (self.lines.items.len > 0) {
             const line = self.lines.orderedRemove(0);
@@ -117,7 +117,7 @@ pub const Inbox = struct {
     pub fn nudge(self: *Inbox) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.eof) return;
+        if (self.eof.load(.monotonic)) return;
         self.tick = true;
         self.ready.broadcast(self.io);
     }
@@ -301,7 +301,7 @@ pub const Inbox = struct {
             }
         }
         self.mutex.lockUncancelable(self.io);
-        self.eof = true;
+        self.eof.store(true, .monotonic);
         if (self.permission) |bridge| bridge.cancel();
         self.ready.broadcast(self.io);
         self.mutex.unlock(self.io);
@@ -314,11 +314,11 @@ pub const Inbox = struct {
             while (n < 4) : (n += 1) {
                 if (accord.takePing()) break;
                 self.io.sleep(.fromMilliseconds(50), .awake) catch return;
-                if (self.eof) return;
+                if (self.eof.load(.monotonic)) return;
             }
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            if (self.eof) break;
+            if (self.eof.load(.monotonic)) break;
             if (self.active) continue;
             self.tick = true;
             self.ready.broadcast(self.io);
