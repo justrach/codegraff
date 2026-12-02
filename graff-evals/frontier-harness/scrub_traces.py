@@ -55,7 +55,7 @@ RULES: list[tuple[str, re.Pattern, object]] = [
     ("auth-header", re.compile(r"(?i)(\b(?:proxy-)?authorization\b[\"']?\s*[:=]\s*[\"']?)(?:(?:bearer|basic|token)\s+)?"
                                r"(?!<)[^\s\"',}\\]+"), r"\1<REDACTED>"),
     ("bearer", re.compile(r"(?i)\b(bearer|basic)\s+(?!<)[A-Za-z0-9._~+/=-]{8,}"), r"\1 <REDACTED>"),
-    ("cookie", re.compile(r"(?i)(\b(?:set-)?cookie\b[\"']?\s*[:=]\s*[\"']?)(?!<)[^\"\n\\]{4,}"), r"\1<REDACTED>"),
+    ("cookie", re.compile(r"(?i)(\b(?:set-)?cookie\b[\"']?\s*[:=](?!\s*[\"']?<REDACTED>)\s*[\"']?)[^\"\n\\]{4,}"), r"\1<REDACTED>"),
     ("api-key", re.compile(r"\b(?:sk-(?:ant-)?[A-Za-z0-9_-]{16,}|cg_sk_[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9]{20,}"
                            r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|A[KS]IA[0-9A-Z]{16}"
                            r"|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}"
