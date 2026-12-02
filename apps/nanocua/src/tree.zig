@@ -18,19 +18,41 @@ pub const Node = struct {
     selected: bool = false,
 };
 
+/// How get_ui_tree writes: these lines, or the compact tree with diffs (axtext*.zig).
+pub const Format = enum { lines, compact };
+
 /// Keep all readable content by default; geometry is opt-in for coordinate work.
 pub const Options = struct {
     max_nodes: usize = 400,
     menus: bool = false,
     interactive_only: bool = false,
     include_frames: bool = false,
+    format: Format = .lines,
+    /// False: a format nanocua doesn't know was asked for.
+    format_known: bool = true,
+    /// Compact only: compare with this agent's previous read.
+    diff: bool = true,
 
     pub fn fromArgs(a: @import("tools.zig").Args) Options {
+        const named = a.string("format");
+        const format: ?Format = if (named) |f| std.meta.stringToEnum(Format, f) else .lines;
         return .{
             .max_nodes = @intCast(std.math.clamp(a.int("max_nodes") orelse 400, 1, 2000)),
             .interactive_only = a.boolean("interactive_only") orelse false,
             .include_frames = a.boolean("include_frames") orelse false,
+            .format = format orelse .lines,
+            .format_known = format != null,
+            .diff = a.boolean("diff") orelse true,
         };
+    }
+
+    /// Why these options can't be honored, if they can't.
+    pub fn problem(o: Options) ?[]const u8 {
+        if (!o.format_known) return "format is \"lines\" (the default) or \"compact\".";
+        if (o.format != .compact) return null;
+        if (o.include_frames) return "The compact format has no coordinates: leave out include_frames, or use format \"lines\" with it. Refs work in either.";
+        if (o.interactive_only) return "The compact format prunes on its own: leave out interactive_only, or use format \"lines\" with it.";
+        return null;
     }
 
     pub fn includes(o: Options, n: Node) bool {
@@ -170,6 +192,29 @@ test "tree read options preserve defaults and clamp limits" {
         try std.testing.expectEqual(case.max, opts.max_nodes);
         try std.testing.expectEqual(case.interactive, opts.interactive_only);
         try std.testing.expectEqual(case.frames, opts.include_frames);
+    }
+}
+
+test "the compact format is opt-in, diffs by default, and refuses options it can't honor" {
+    const Args = @import("tools.zig").Args;
+    const defaults = Options.fromArgs(.{ .obj = null });
+    try std.testing.expectEqual(Format.lines, defaults.format);
+    try std.testing.expect(defaults.diff and defaults.problem() == null);
+    const cases = [_]struct { json: []const u8, format: Format, diff: bool, ok: bool }{
+        .{ .json = "{\"format\":\"compact\"}", .format = .compact, .diff = true, .ok = true },
+        .{ .json = "{\"format\":\"compact\",\"diff\":false}", .format = .compact, .diff = false, .ok = true },
+        .{ .json = "{\"format\":\"lines\",\"include_frames\":true}", .format = .lines, .diff = true, .ok = true },
+        .{ .json = "{\"format\":\"compact\",\"include_frames\":true}", .format = .compact, .diff = true, .ok = false },
+        .{ .json = "{\"format\":\"compact\",\"interactive_only\":true}", .format = .compact, .diff = true, .ok = false },
+        .{ .json = "{\"format\":\"percepisco\"}", .format = .lines, .diff = true, .ok = false },
+    };
+    for (cases) |case| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, case.json, .{});
+        defer parsed.deinit();
+        const opts = Options.fromArgs(Args.of(parsed.value));
+        try std.testing.expectEqual(case.format, opts.format);
+        try std.testing.expectEqual(case.diff, opts.diff);
+        try std.testing.expectEqual(case.ok, opts.problem() == null);
     }
 }
 
