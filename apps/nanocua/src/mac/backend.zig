@@ -18,6 +18,8 @@ const apps = @import("apps.zig");
 const windows = @import("windows.zig");
 const hit = @import("hit.zig");
 const target = @import("../target.zig");
+const session_mod = @import("session.zig");
+const ax_compact = @import("ax_compact.zig");
 
 extern "c" fn dispatch_queue_create(label: [*:0]const u8, attr: ?*anyopaque) objc.dispatch_queue_t;
 extern "c" fn dispatch_async_f(queue: objc.dispatch_queue_t, ctx: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void;
@@ -26,42 +28,8 @@ extern "c" fn usleep(us: c_uint) c_int;
 
 const off_this_space = "That app's window isn't on the user's current Space, or is minimized, so macOS shows nanocua neither its picture nor its elements. Tell the user once; don't retry.";
 
-/// What one agent is working on. Agents connect one socket each: refs from
-/// one's tree mean nothing to another, and neither moves the other's target.
-pub const Session = struct {
-    refs: ax.Refs,
-    last: ?i32 = null,
-};
-
-pub const Sessions = struct {
-    gpa: std.mem.Allocator,
-    map: std.AutoHashMapUnmanaged(u64, *Session) = .empty,
-
-    pub fn get(s: *Sessions, conn: u64) !*Session {
-        const gop = try s.map.getOrPut(s.gpa, conn);
-        if (gop.found_existing) return gop.value_ptr.*;
-        errdefer _ = s.map.remove(conn);
-        const session = try s.gpa.create(Session);
-        session.* = .{ .refs = .{ .gpa = s.gpa } };
-        gop.value_ptr.* = session;
-        return session;
-    }
-
-    pub fn remove(s: *Sessions, conn: u64) void {
-        const kv = s.map.fetchRemove(conn) orelse return;
-        kv.value.refs.deinit();
-        s.gpa.destroy(kv.value);
-    }
-
-    pub fn deinit(s: *Sessions) void {
-        var it = s.map.valueIterator();
-        while (it.next()) |v| {
-            v.*.refs.deinit();
-            s.gpa.destroy(v.*);
-        }
-        s.map.deinit(s.gpa);
-    }
-};
+pub const Session = session_mod.Session;
+pub const Sessions = session_mod.Sessions;
 
 pub const Mac = struct {
     gpa: std.mem.Allocator,
@@ -287,8 +255,17 @@ const Job = struct {
                 const pid = named orelse j.session.last orelse
                     ax.focusedPid() orelse return j.fail("No app has the keyboard focus: pass pid or app.", .{});
                 if (pid == m.self_pid) return j.fail("That is nanocua itself, which agents don't see. Pass pid or app (see list_apps).", .{});
+                if (j.tree_options.problem()) |msg| return j.fail("{s}", .{msg});
                 var ax_err: [256]u8 = undefined;
-                if ((try ax.writeTree(&j.session.refs, w, pid, j.tree_options)).formatError(&ax_err, pid)) |msg| return j.fail("{s}", .{msg});
+                const o = j.tree_options;
+                const outcome = if (o.format == .compact)
+                    try ax_compact.write(&j.session.compact, &j.session.refs, w, pid, .{ .max_nodes = o.max_nodes, .diff = o.diff })
+                else blk: {
+                    // Refs are renumbered, so the next compact read is whole again.
+                    j.session.compact.reset();
+                    break :blk try ax.writeTree(&j.session.refs, w, pid, o);
+                };
+                if (outcome.formatError(&ax_err, pid)) |msg| return j.fail("{s}", .{msg});
                 if (windows.main(pid)) |win| if (!win.onscreen) try w.print("\n{s}\n", .{off_this_space});
                 j.session.last = pid;
             },
@@ -584,17 +561,3 @@ const Job = struct {
         try j.out.writer.print("The image is {d}x{d} px of the region at {d:.0},{d:.0} sized {d:.0}x{d:.0} points: pixel (px, py) is the point ({d:.0} + px*{d:.4}, {d:.0} + py*{d:.4}).", .{ shot.width, shot.height, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, rect.origin.x, sx, rect.origin.y, sy });
     }
 };
-
-test "agents don't share refs or a target; a closed agent's are freed" {
-    var s: Sessions = .{ .gpa = std.testing.allocator };
-    defer s.deinit();
-    const a = try s.get(1);
-    const b = try s.get(2);
-    try std.testing.expect(a != b);
-    a.last = 42;
-    try std.testing.expectEqual(@as(?i32, null), b.last);
-    try std.testing.expectEqual(a, try s.get(1));
-    s.remove(1);
-    s.remove(1);
-    try std.testing.expectEqual(@as(?i32, null), (try s.get(1)).last);
-}

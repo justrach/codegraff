@@ -62,6 +62,29 @@ errors and child labels. Leave it off when reading or verifying results. Every
 tree refresh replaces refs as before. Permissions and Space restrictions are
 unchanged; smaller observations are not equivalent whole-session cost savings.
 
+`format: "compact"` writes the app's focused window and its menu bar in a text
+format compatible with [Percepisco](https://github.com/julianschiavo/Percepisco)'s
+(see `THIRD_PARTY_NOTICES.md`): one tab-indented line per element, its number
+being its ref, with the app's own role names, traits, help, identifiers and
+secondary actions. Later compact reads of the same app say only what changed,
+with the focused or selected element only when that changed too, and unchanged
+numbers stay valid refs; `diff: false` asks for the whole tree:
+
+```
+Window: "Groceries", App: Notes.
+0 standard window Groceries
+	1 button New Note
+	2 search text field (settable) Search
+	3 text entry area (settable) eggs
+...
+Diff for Window: "Groceries".
+~	3 text entry area (settable) eggs milk
+```
+
+The default stays the lines format (ADR 0384). Compact has no coordinates
+(`include_frames` stays with the lines format), and secure fields show a mask,
+never their text.
+
 Agents work **inside one app, in the background**: the app they last read or
 named. `click` with a ref presses the element through accessibility when it can;
 otherwise, and for keys, text and scrolling, events are posted to that app alone,

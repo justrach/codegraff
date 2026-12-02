@@ -12,6 +12,13 @@ test {
     _ = @import("mcp.zig");
     _ = @import("keys.zig");
     _ = @import("tree.zig");
+    _ = @import("axtext.zig");
+    _ = @import("axtext_tree.zig");
+    _ = @import("axtext_diff.zig");
+    _ = @import("axtext_shape.zig");
+    _ = @import("axtext_tests.zig");
+    _ = @import("axtext_tests_diff.zig");
+    _ = @import("axtext_tests_shape.zig");
     _ = @import("target.zig");
     _ = @import("control.zig");
     _ = @import("server.zig");
@@ -32,7 +39,8 @@ test {
         _ = @import("mac/hit.zig");
         _ = @import("mac/pointer.zig");
         _ = @import("mac/backend.zig");
-        inline for (.{ @import("mac/backend.zig"), @import("mac/ax.zig"), @import("mac/input.zig"), @import("mac/capture.zig"), @import("mac/apps.zig"), @import("mac/windows.zig"), @import("mac/hotkey.zig"), @import("proxy.zig") }) |m| std.testing.refAllDecls(m);
+        _ = @import("mac/session.zig");
+        inline for (.{ @import("mac/backend.zig"), @import("mac/ax.zig"), @import("mac/ax_read.zig"), @import("mac/ax_compact.zig"), @import("mac/input.zig"), @import("mac/capture.zig"), @import("mac/apps.zig"), @import("mac/windows.zig"), @import("mac/hotkey.zig"), @import("proxy.zig") }) |m| std.testing.refAllDecls(m);
         std.testing.refAllDecls(@import("mac/backend.zig").Mac);
         std.testing.refAllDecls(@import("mac/hotkey.zig").HotKey);
     }
