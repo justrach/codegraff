@@ -29,8 +29,9 @@ pub const background_notice = background_lead ++ " Do not redo its task meanwhil
 pub const batch_notice = "Do not redo their tasks meanwhile; steer with agent_message if needed. ";
 pub const batch_check = "Check each report before relaying it as fact. ";
 
-/// The child's opening context when it runs in a fresh worktree.
-pub const child_worktree_note = "You are in a git worktree cut from the last commit (HEAD). The parent's uncommitted changes are not in it; if your task depends on them, say so in your report instead of recreating them.";
+/// The child's opening context when it runs in a fresh worktree. The parent
+/// merges the branch, so work left uncommitted never reaches it (ADR 0383).
+pub const child_worktree_note = "You are in a git worktree on your own branch, cut from the last commit (HEAD). The parent's uncommitted changes are not in it; if your task depends on them, say so in your report instead of recreating them. If you change files, commit them on this branch before your final report (git add -A, then git commit; never push), so the parent can merge the branch.";
 
 /// Entries in `git status --porcelain` output: one per changed or untracked
 /// path (an untracked directory counts once).
@@ -88,6 +89,10 @@ test "receipt guidance says do not duplicate and check before relaying (ADR 0372
 test "worktree notes: the child is told it is cut from HEAD, the parent gets the count" {
     try std.testing.expect(std.mem.indexOf(u8, child_worktree_note, "HEAD") != null);
     try std.testing.expect(std.mem.indexOf(u8, child_worktree_note, "uncommitted changes are not in it") != null);
+    // ADR 0383: the parent merges the branch, so the child commits before reporting.
+    try std.testing.expect(std.mem.indexOf(u8, child_worktree_note, "commit them on this branch before your final report") != null);
+    try std.testing.expect(std.mem.indexOf(u8, child_worktree_note, "never push") != null);
+    for (child_worktree_note) |c| try std.testing.expect(!std.ascii.isDigit(c)); // byte-stable (ADR 0372)
     try std.testing.expectEqual(@as(usize, 0), countPorcelain(""));
     try std.testing.expectEqual(@as(usize, 3), countPorcelain(" M src/a.zig\n?? notes/\nA  b.zig\n"));
     try std.testing.expectEqual(@as(usize, 1), countPorcelain("\n M a\n\n"));

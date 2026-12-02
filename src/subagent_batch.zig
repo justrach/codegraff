@@ -24,21 +24,31 @@ pub fn cost(call: tools.ToolCall) u64 {
     return @as(u64, @intCast(items.len)) + @as(u64, if (recipe_mod.present(call.input.object)) 2 else 0);
 }
 
+/// A task may name its own persona, isolation, effort and rung (ADR 0383),
+/// so read-only and writing pieces share one batch. Each must be a string;
+/// the scalar path resolves (or ignores, with a trace note) the value.
+const member_options = [_][]const u8{ "agent", "isolation", "effort", "tier" };
+
 /// Normalize and preflight all briefs before registering even the first job.
-/// The brief, explicit read list and permission to send a finding vary by child. Routing,
-/// isolation, fork and retention remain shared, as on a scalar launch.
+/// The brief, explicit read list, permission to send a finding, and the
+/// member options vary by child. Model, fork and retention remain shared, as
+/// on a scalar launch.
 fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]Value {
     if (obj.contains("prompt") or obj.contains("description") or obj.contains("read_files") or obj.contains("after_first")) return error.InvalidBatch;
     if (obj.get("run_in_background")) |v| if (v != .bool or !v.bool) return error.InvalidBatch;
     const items = tools.json_args.arrayOf(obj, "tasks") orelse return error.InvalidBatch;
     if (items.len < 2 or items.len > width) return error.InvalidBatch;
-    if (plan_mode and @import("fleet.zig").resolveIsolation(obj) != .shared_cwd) return error.PlanMode;
     const inputs = try a.alloc(Value, items.len);
     for (inputs, items) |*input, item| {
         if (item != .object) return error.InvalidBatch;
         const early = item.object.get("early_findings");
         const reads = item.object.get("read_files");
-        if (item.object.count() != 2 + @as(usize, @intFromBool(early != null)) + @as(usize, @intFromBool(reads != null))) return error.InvalidBatch;
+        var own: usize = 0;
+        for (member_options) |key| if (item.object.get(key)) |value| {
+            if (value != .string) return error.InvalidBatch;
+            own += 1;
+        };
+        if (item.object.count() != 2 + own + @as(usize, @intFromBool(early != null)) + @as(usize, @intFromBool(reads != null))) return error.InvalidBatch;
         if (early) |value| if (value != .bool and value != .null) return error.InvalidBatch;
         if (reads) |value| if (!@import("worker_resume_reads.zig").validList(value)) return error.InvalidBatch;
         const label = populated(item.object, "description") orelse return error.InvalidBatch;
@@ -50,6 +60,8 @@ fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]
         }
         if (early) |value| if (value == .bool) try input.object.put(a, "early_findings", value);
         if (reads) |value| try input.object.put(a, "read_files", value);
+        for (member_options) |key| if (item.object.get(key)) |value| try input.object.put(a, key, value);
+        if (plan_mode and @import("fleet.zig").resolveIsolation(input.object) != .shared_cwd) return error.PlanMode;
         try input.object.put(a, "description", item.object.get("description").?);
         try input.object.put(a, "prompt", item.object.get("prompt").?);
         try input.object.put(a, "run_in_background", .{ .bool = true });
@@ -89,12 +101,13 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
     var arena = std.heap.ArenaAllocator.init(ctx.gpa);
     defer arena.deinit();
     const inputs = prepare(arena.allocator(), obj, @import("main.zig").plan_mode) catch |err| switch (err) {
-        error.InvalidBatch => return refusal(ctx.gpa, "subagent batch: use tasks (2–8 objects with nonempty description and prompt) instead of a top-level brief. Options are shared; batches run in the background."),
+        error.InvalidBatch => return refusal(ctx.gpa, "subagent batch: use tasks (2–8 objects with nonempty description and prompt) instead of a top-level brief. A task may also set early_findings, read_files, and agent, isolation, effort or tier as strings; other options are shared. Batches run in the background."),
         error.UnsafeTask => return refusal(ctx.gpa, "subagent batch: a cleanup task was refused; no agents started"),
         error.PlanMode => return refusal(ctx.gpa, "subagent batch: plan mode allows only read-only briefs with shared_cwd; no agents started"),
         error.OutOfMemory => return err,
     };
-    if (@import("swarm_cmd.zig").batchRefusal(liveAgents(ctx.io), inputs.len)) |why| return refusal(ctx.gpa, why);
+    var swarm_buf: [320]u8 = undefined;
+    if (@import("swarm_cmd.zig").batchRefusal(&swarm_buf, liveAgents(ctx.io), inputs.len)) |why| return refusal(ctx.gpa, why);
     const recipe = recipe_mod.Recipe.parse(arena.allocator(), obj, inputs, @import("main.zig").plan_mode) catch |err| switch (err) {
         error.InvalidRecipe => return refusal(ctx.gpa, "subagent then_first: use {field,description,prompt,wait_ms?} with final-only source tasks, without fork_from; no workers started"),
         error.PlanMode => return refusal(ctx.gpa, "subagent then_first: unavailable in plan mode; no workers started"),
@@ -102,9 +115,25 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
         error.OutOfMemory => return err,
     };
     if (recipe != null and (ctx.depth != 0 or ctx.batch_member or @import("worker_handoff.zig").interrupted(ctx))) return refusal(ctx.gpa, "subagent then_first: only a current direct parent request can launch this group; no workers started");
-    // Prepay every dispatch, including the final wait and its consumer. Never
-    // start a group we already know cannot fit in the run budget.
+    if (recipe) |plan| {
+        if (try plan.seatRefusal(arena.allocator(), ctx, obj, inputs)) |why| return refusal(ctx.gpa, why);
+    }
     const expected = inputs.len + @intFromBool(recipe != null);
+    if (ctx.run_budget) |budget| {
+        // Leave room for a tool turn and a reply per worker, and for the root
+        // to collect/check the work and answer. This is an admission snapshot,
+        // not prepaid calls: all requests still draw from the shared budget.
+        const per_member: u64 = 2;
+        const root_reserve: u64 = 2;
+        const required = @as(u64, @intCast(expected)) * per_member + root_reserve;
+        const remaining = budget.remaining();
+        if (budget.max_model_calls != 0 and remaining < required) return .{
+            .text = try std.fmt.allocPrint(ctx.gpa, "subagent batch: {d} model calls remain; need {d} ({d} members at {d} calls each plus {d} reserved for the root). Reduce the batch or raise --max-model-calls; no agents started", .{ remaining, required, expected, per_member, root_reserve }),
+            .is_error = true,
+        };
+    }
+    // Prepay every dispatch, including the final wait and its consumer. Never
+    // start a group we already know cannot fit in the tool budget.
     const permits = expected + @intFromBool(recipe != null);
     if (ctx.run_budget) |budget| for (1..permits) |_| {
         if (budget.toolRefusal(ctx.gpa, ctx.tracer)) |denied| return denied;
@@ -202,6 +231,33 @@ test "subagent batch normalizes all briefs into real background calls and preser
     try std.testing.expectEqual(@as(u64, 2), cost(.{ .id = "t", .name = "subagent", .input = .{ .object = obj } }));
 }
 
+test "ADR 0383: a task's own agent, isolation, effort and tier override the batch's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const obj = try parse(a,
+        \\{"tasks":[{"description":"write","prompt":"Edit src/a.zig."},{"description":"review","prompt":"Read src/b.zig and report.","agent":"reviewer","isolation":"shared_cwd","effort":"low","tier":"small"}],"isolation":"worktree","effort":"high"}
+    );
+    const members = try prepare(a, obj, false);
+    try std.testing.expectEqualStrings("worktree", tools.json_args.str(members[0].object, "isolation").?);
+    try std.testing.expectEqualStrings("high", tools.json_args.str(members[0].object, "effort").?);
+    try std.testing.expect(!members[0].object.contains("agent") and !members[0].object.contains("tier"));
+    try std.testing.expectEqualStrings("reviewer", tools.json_args.str(members[1].object, "agent").?);
+    try std.testing.expectEqualStrings("shared_cwd", tools.json_args.str(members[1].object, "isolation").?);
+    try std.testing.expectEqualStrings("low", tools.json_args.str(members[1].object, "effort").?);
+    try std.testing.expectEqualStrings("small", tools.json_args.str(members[1].object, "tier").?);
+    // Non-string options and per-task model or fork are still rejected.
+    for ([_][]const u8{
+        "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"x\",\"tier\":3},{\"description\":\"b\",\"prompt\":\"y\"}]}",
+        "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"x\",\"fork_from\":\"current\"},{\"description\":\"b\",\"prompt\":\"y\"}]}",
+    }) |raw| try std.testing.expectError(error.InvalidBatch, prepare(a, try parse(a, raw), false));
+    // Plan mode reads each task's resolved isolation: one worktree member refuses the batch.
+    const shared = try parse(a, "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"Explain src/a.zig\"},{\"description\":\"b\",\"prompt\":\"Describe the file layout\",\"isolation\":\"worktree\"}],\"isolation\":\"shared_cwd\"}");
+    try std.testing.expectError(error.PlanMode, prepare(a, shared, true));
+    const all_shared = try parse(a, "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"Explain src/a.zig\"},{\"description\":\"b\",\"prompt\":\"Describe the file layout\",\"agent\":\"reviewer\"}],\"isolation\":\"shared_cwd\"}");
+    _ = try prepare(a, all_shared, true);
+}
+
 test "subagent batch only grants early findings to the designated readers" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -262,11 +318,34 @@ test "subagent recipe reserves all sources, collection and consumer before dispa
     try std.testing.expectEqual(@as(u64, 4), cost(.{ .id = "call", .name = "subagent", .input = .{ .object = obj } }));
     var budget: @import("run_budget.zig").RunBudget = .{ .max_tool_calls = 3 };
     _ = try budget.reserveTool();
-    const ctx: tools.ToolCtx = .{ .gpa = a, .io = std.testing.io, .client = undefined, .provider = undefined, .registry = null, .tracer = null, .approvals = null, .from_sub = false, .run_budget = &budget };
+    const ctx = recipeTestCtx(a, &budget);
     const denied = try exec(ctx, obj);
     defer a.free(denied.text);
     try std.testing.expect(denied.is_error and std.mem.indexOf(u8, denied.text, "exhausted") != null);
     try std.testing.expectEqual(@as(u64, 3), budget.tool_calls.load(.acquire));
+}
+
+fn recipeTestCtx(a: A, budget: *@import("run_budget.zig").RunBudget) tools.ToolCtx {
+    const ladder = @import("subagent_tier_ladder.zig").ladders[0];
+    const provider: @import("provider.zig").Provider = .{ .id = ladder.provider, .model = ladder.frontier, .kind = .responses, .auth = .bearer, .url = "https://example.invalid", .api_key = "test", .context = 100_000 };
+    return .{ .gpa = a, .io = std.testing.io, .client = undefined, .provider = provider, .registry = null, .tracer = null, .approvals = null, .from_sub = false, .run_budget = budget };
+}
+
+test "subagent batch refuses a then_first source on a different resolved tier before dispatch" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const obj = try parse(arena.allocator(),
+        \\{"tasks":[{"description":"aligned","prompt":"Inspect A."},{"description":"audit","prompt":"Inspect B.","tier":"small"}],"then_first":{"field":"ticket","description":"follow","prompt":"Verify the ticket."}}
+    );
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_tool_calls = 1 };
+    _ = try budget.reserveTool();
+    const denied = try exec(recipeTestCtx(a, &budget), obj);
+    defer a.free(denied.text);
+    try std.testing.expect(denied.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, denied.text, "task 2 (audit)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, denied.text, "pin a shared model; no workers started") != null);
+    try std.testing.expectEqual(@as(u64, 1), budget.tool_calls.load(.acquire));
 }
 
 test "subagent recipe rejects ambiguous or unsafe extras and leaves ordinary batches alone" {
@@ -305,4 +384,29 @@ test "subagent batch reserves the aggregate budget before any job starts" {
     try std.testing.expect(denied.is_error);
     try std.testing.expect(std.mem.indexOf(u8, denied.text, "exhausted") != null);
     try std.testing.expectEqual(@as(u64, 1), budget.tool_calls.load(.acquire));
+}
+
+test "subagent batch refuses insufficient remaining model calls before any job starts" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const obj = try parse(arena.allocator(),
+        \\{"tasks":[{"description":"first","prompt":"Read a."},{"description":"second","prompt":"Read b."}],"isolation":"shared_cwd"}
+    );
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_model_calls = 6, .max_tool_calls = 1 };
+    var root = try budget.acquire(std.testing.io, 0, .root);
+    root.release();
+    _ = try budget.reserveTool(); // The outer call owns the first reservation.
+    const ctx: tools.ToolCtx = .{ .gpa = gpa, .io = std.testing.io, .client = undefined, .provider = undefined, .from_sub = false, .registry = null, .tracer = null, .approvals = null, .run_budget = &budget };
+    const denied = try exec(ctx, obj);
+    defer gpa.free(denied.text);
+    try std.testing.expect(denied.is_error);
+    try std.testing.expectEqualStrings("subagent batch: 5 model calls remain; need 6 (2 members at 2 calls each plus 2 reserved for the root). Reduce the batch or raise --max-model-calls; no agents started", denied.text);
+    try std.testing.expect(!budget.tool_exhausted.load(.acquire)); // Did not try to prepay launches.
+
+    // Exactly enough model calls passes this gate and reaches the tool ceiling.
+    budget.max_model_calls = 7;
+    const tool_denied = try exec(ctx, obj);
+    defer gpa.free(tool_denied.text);
+    try std.testing.expect(tool_denied.is_error and budget.tool_exhausted.load(.acquire));
 }

@@ -1,4 +1,4 @@
-# 0383. Checked types in the tree; guard pages and ThreadSanitizer are opt-in test modes
+# 0385. Checked types in the tree; guard pages and ThreadSanitizer are opt-in test modes
 
 Status: accepted 2026-12-01
 

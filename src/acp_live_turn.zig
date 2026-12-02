@@ -201,8 +201,9 @@ pub const LiveTurn = struct {
             try self.out.flush();
         }
         const review_prompt = if (commands) review.promptFromLine(text) else null;
-        // /issue and /swarm expand to their briefs (ADR 0380); a non-command prompt disarms any swarm cap.
-        const slash_turn = try @import("slash_turns.zig").expand(arena, if (commands) text else "", null);
+        // /issue and /swarm expand to their briefs (ADR 0380). A new prompt disarms a swarm cap; an
+        // idle wake, `&` side request or `@agent` steer keeps it (ADR 0383).
+        const slash_turn = try @import("slash_turns.zig").expand(arena, if (commands) text else "", .{ .tracer = self.root.tracer });
         if (slash_turn) |st| if (st.swarm) |req| try self.writeNotice(arena, &output_lock, try @import("swarm_cmd.zig").notice(arena, req, false), "\n\n");
         const parent_override = self.root.sys_override;
         const parent_review_mode = self.root.review_mode;
