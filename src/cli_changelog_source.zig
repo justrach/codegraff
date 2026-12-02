@@ -6,6 +6,9 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.90
+    \\  • A slash command typed while a reply streams waits for the turn to end instead of resending the request in a loop (#1979).
+    \\
     \\0.302.74.89
     \\  • /swarm keeps its agent cap for the whole swarm, wake turns included; joined reports end in one summary and per-agent table (#1967).
     \\  • Kept worktrees are committed on mergeable branches; each batch task can set its own agent, isolation, effort and tier (#1967).
