@@ -61,7 +61,7 @@ code opts in.
   conversion to a locked console was tried and dropped: it held the lock
   across waits that already exist (the spinner join, MCP progress under the
   registry mutex, the foreground-bash interrupt check) and still left the
-  root's direct writes unlocked. This race is open.
+  root's direct writes unlocked. ADR 0388 closes this race.
 - **`-Dguard-tests`** swaps the unit tests' runner for the guard-page runner
   in `scripts/guard_runner/`. It routes `std.testing.allocator` through an
   allocator that gives each allocation its own pages between inaccessible

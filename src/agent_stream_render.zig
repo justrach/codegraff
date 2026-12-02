@@ -53,27 +53,29 @@ pub fn spinnerStopSeq(steer_visible: bool) []const u8 {
 }
 
 pub fn spinnerTask(io: Io) void {
+    // ADR 0388: frames go through the console under its terminal lock, the
+    // same lock the steering echo lands under, and never under steerLock — a
+    // frame stuck on a blocked terminal cannot stall the keystroke scanner.
+    const term = @import("console.zig").installed() orelse return;
     var i: usize = 0;
-    var buf: [512]u8 = undefined;
-    var w = Io.File.stdout().writer(io, &buf);
-    const glue = @import("repl_glue.zig");
+    var buf: [1024]u8 = undefined;
     while (!Agent.g_spin_stop.load(.acquire)) {
-        const steer = main_mod.g_steer_visible.load(.acquire);
-        glue.steerLock();
+        const g = term.lockTerm();
         // Clear-then-draw each frame: animations may vary in width. ?7l:
         // autowrap off so a wide spinner truncates instead of wrapping.
+        const steer = g.steerRow();
+        var w: Io.Writer = .fixed(&buf);
         const drew = blk: {
-            w.interface.writeAll(spinnerFramePrefix(steer)) catch break :blk false;
+            w.writeAll(spinnerFramePrefix(steer)) catch break :blk false;
             if (@import("compact_status.zig").isActive()) {
-                w.interface.writeAll(@import("compact_status.zig").label) catch break :blk false;
+                w.writeAll(@import("compact_status.zig").label) catch break :blk false;
             } else {
-                anim.anims[anim.g_anim_current].frame(&w.interface, i) catch break :blk false;
+                anim.anims[anim.g_anim_current].frame(&w, i) catch break :blk false;
             }
-            w.interface.writeAll(spinnerFrameSuffix(steer)) catch break :blk false;
-            w.interface.flush() catch break :blk false;
-            break :blk true;
+            w.writeAll(spinnerFrameSuffix(steer)) catch break :blk false;
+            break :blk g.frame(w.buffered());
         };
-        glue.steerUnlock();
+        g.release();
         if (!drew) return;
         i += 1;
         const frame_ticks = @max(@as(usize, 1), @as(usize, anim.anims[anim.g_anim_current].frame_ms) / 20);
@@ -82,11 +84,9 @@ pub fn spinnerTask(io: Io) void {
             io.sleep(.fromMilliseconds(20), .awake) catch break;
         }
     }
-    const steer = main_mod.g_steer_visible.load(.acquire);
-    glue.steerLock();
-    w.interface.writeAll(spinnerStopSeq(steer)) catch {};
-    w.interface.flush() catch {};
-    glue.steerUnlock();
+    const g = term.lockTerm();
+    g.clearFrame(spinnerStopSeq(g.steerRow()));
+    g.release();
 }
 
 pub fn spinnerStart(self: *Agent) void {

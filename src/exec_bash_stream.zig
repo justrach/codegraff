@@ -65,12 +65,12 @@ fn emitOne(ctx: ?*anyopaque, which: u8, chunk: []const u8) void {
         w.flush() catch {};
         return;
     }
-    const w = main_mod.g_out orelse return;
     // Line REPL: live bytes are inspectable via /debug, not conversational.
-    // The hosted TUI sink (above) still streams into the fold.
+    // The hosted TUI sink (above) still streams into the fold. This runs on
+    // the tool's thread, so the bytes are queued for the terminal (ADR 0388)
+    // rather than written into the root's writer.
     if (!@import("repl.zig").g_debug) return;
-    w.writeAll(chunk) catch return;
-    w.flush() catch {};
+    @import("console.zig").rawBytes(chunk, .keep);
 }
 
 test "bash progress shares contiguous JSON sequencing with core events and resume" {
