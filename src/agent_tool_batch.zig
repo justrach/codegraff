@@ -92,6 +92,7 @@ pub fn context(self: *Agent) ToolCtx {
         .lsp_registry = self.lsp_registry,
         .hard_policy = @import("hard_policy_context.zig").captureAgent(self),
         .subagent_feedback = self.feedback,
+        .subagent_changes = self.subagent_changes,
         .read_miss = &self.read_miss,
         .parent_effort = self.reasoning,
         .parent_messages = self.messages.items,

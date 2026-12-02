@@ -2,13 +2,14 @@
 //! line before the reports ("3 completed, 1 failed (ids 4), 1 running
 //! (ids 5)") and a compact per-agent table after them, built only from what
 //! the job registry already holds. A root collecting a swarm reads the
-//! outcome without scanning every report, and sees which kept worktrees
-//! changed the same paths.
+//! outcome without scanning every report, and sees overlapping changes
+//! between kept trees or shared-checkout writers.
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const subagent = @import("subagent.zig");
+const ChangedPath = @import("subagent_changes.zig").Path;
 const AgentUsage = @import("subagent_run.zig").AgentUsage;
 
 pub const State = enum { running, completed, failed, unknown };
@@ -27,6 +28,7 @@ pub const Row = struct {
     usage: AgentUsage = .{},
     retry_safe: bool = true,
     tree: ?Tree = null,
+    shared_changed: []const ChangedPath = &.{},
 };
 
 /// Overlap lines past this are counted, not listed.
@@ -72,13 +74,17 @@ pub fn snapshot(a: Allocator, io: Io, ids: []const u32) ![]Row {
             row.* = .{ .id = id, .state = .unknown };
             continue;
         };
+        const shared = if (job.done) job.changes.items() else &.{};
+        const changed = try a.alloc(ChangedPath, shared.len);
+        for (changed, shared) |*dst, path| dst.* = .{ .key = try a.dupe(u8, path.key), .display_start = path.display_start };
         row.* = .{
             .id = id,
             .label = try a.dupe(u8, job.label),
             .state = if (!job.done) .running else if (job.is_error) .failed else .completed,
             .usage = job.usage,
             .retry_safe = !job.done or @import("subagent_failure.zig").failureAllowsRetry(job.result),
-            .tree = if (job.done) try parseTree(a, try a.dupe(u8, job.result)) else null,
+            .tree = if (job.done and job.isolation != .shared_cwd) try parseTree(a, try a.dupe(u8, job.result)) else null,
+            .shared_changed = changed,
         };
     }
     return rows;
@@ -115,7 +121,21 @@ fn stateLabel(row: Row) []const u8 {
     };
 }
 
-/// The per-agent table, then one line per path two kept trees both changed.
+const Overlaps = struct {
+    shown: usize = 0,
+    extra: usize = 0,
+
+    fn add(self: *Overlaps, w: *Io.Writer, left: u32, right: u32, path: []const u8) !void {
+        if (self.shown == max_overlaps) {
+            self.extra += 1;
+            return;
+        }
+        try w.print("overlap: agents {d} and {d} both changed {s}\n", .{ left, right, path });
+        self.shown += 1;
+    }
+};
+
+/// The per-agent table, followed by overlaps between comparable checkouts.
 pub fn table(w: *Io.Writer, rows: []const Row) !void {
     try w.writeAll("\n\n[agents: id | task | state | ms | tool calls | context tokens | kept worktree]\n");
     for (rows) |row| {
@@ -126,24 +146,21 @@ pub fn table(w: *Io.Writer, rows: []const Row) !void {
             try w.writeAll(")\n");
         } else try w.writeAll("-\n");
     }
-    var shown: usize = 0;
-    var extra: usize = 0;
+    var overlaps: Overlaps = .{};
     for (rows, 0..) |left, i| {
-        const lt = left.tree orelse continue;
         for (rows[i + 1 ..]) |right| {
-            const rt = right.tree orelse continue;
-            for (lt.changed) |path| for (rt.changed) |other| {
-                if (!std.mem.eql(u8, path, other)) continue;
-                if (shown == max_overlaps) {
-                    extra += 1;
-                    continue;
-                }
-                try w.print("overlap: agents {d} and {d} both changed {s}\n", .{ left.id, right.id, path });
-                shown += 1;
+            if (left.id == right.id) continue;
+            if (left.tree != null and right.tree != null) {
+                for (left.tree.?.changed) |path| for (right.tree.?.changed) |other| {
+                    if (std.mem.eql(u8, path, other)) try overlaps.add(w, left.id, right.id, path);
+                };
+            }
+            for (left.shared_changed) |path| for (right.shared_changed) |other| {
+                if (std.mem.eql(u8, path.key, other.key)) try overlaps.add(w, left.id, right.id, path.display());
             };
         }
     }
-    if (extra > 0) try w.print("overlap: +{d} more\n", .{extra});
+    if (overlaps.extra > 0) try w.print("overlap: +{d} more\n", .{overlaps.extra});
     try w.writeAll("[end of agents]");
 }
 
@@ -193,4 +210,85 @@ test "agent_output header names the task after the bracket, one line, capped" {
     const bare = try subagent.agentStatusTextLabeled(gpa, 7, "", false, false, .{}, "");
     defer gpa.free(bare);
     try std.testing.expectEqualStrings("[agent 7: running]", bare);
+}
+
+test "rollup: shared-checkout overlaps use path identity and share the twelve-line cap with kept trees" {
+    const a = std.testing.allocator;
+    const shared = [_]ChangedPath{.{ .key = "/checkout/src/a.zig", .display_start = "/checkout/".len }};
+    const elsewhere = [_]ChangedPath{.{ .key = "/elsewhere/src/a.zig", .display_start = "/elsewhere/".len }};
+    const tree: Tree = .{ .path = "/tree", .branch = "branch", .changed = &.{ "src/a.zig", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12" } };
+    const rows = [_]Row{
+        .{ .id = 1, .state = .completed, .shared_changed = &shared },
+        .{ .id = 2, .state = .failed, .shared_changed = &shared },
+        .{ .id = 3, .state = .completed, .shared_changed = &elsewhere },
+        .{ .id = 4, .state = .completed, .tree = tree },
+        .{ .id = 5, .state = .completed, .tree = tree },
+    };
+    var aw: Io.Writer.Allocating = .init(a);
+    defer aw.deinit();
+    try table(&aw.writer, &rows);
+    const text = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, text, "overlap: agents 1 and 2 both changed src/a.zig\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "overlap: agents 4 and 5 both changed 11\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "overlap: +1 more\n") != null);
+    try std.testing.expectEqual(max_overlaps, std.mem.count(u8, text, "overlap: agents "));
+}
+
+test "rollup: native mutations record owned unique paths and ignore a refused edit" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buf[0..try tmp.dir.realPath(io, &cwd_buf)];
+    var changes: @import("subagent_changes.zig").Changes = .{};
+    defer changes.deinit(a);
+    var client: std.http.Client = undefined;
+    const ctx: @import("tools.zig").ToolCtx = .{
+        .gpa = a,
+        .io = io,
+        .client = &client,
+        .provider = undefined,
+        .registry = null,
+        .from_sub = true,
+        .approvals = null,
+        .tracer = null,
+        .agent_cwd = cwd,
+        .subagent_changes = &changes,
+    };
+    var args: std.json.ObjectMap = .empty;
+    defer args.deinit(a);
+    try args.put(a, "path", .{ .string = "note.txt" });
+    try args.put(a, "old_string", .{ .string = "alpha" });
+    try args.put(a, "new_string", .{ .string = "beta" });
+    const failed = try @import("edit_verify.zig").execEdit(ctx, .{ .object = args });
+    defer a.free(failed.text);
+    try std.testing.expect(failed.is_error);
+    try std.testing.expectEqual(@as(usize, 0), changes.items().len);
+
+    try args.put(a, "content", .{ .string = "alpha\n" });
+    const created = try @import("write_file.zig").exec(ctx, .{ .object = args });
+    defer a.free(created.text);
+    try std.testing.expect(!created.is_error);
+    try std.testing.expectEqual(@as(usize, 1), changes.items().len);
+    try std.testing.expectEqualStrings("note.txt", changes.items()[0].display());
+
+    var edited_changes: @import("subagent_changes.zig").Changes = .{};
+    defer edited_changes.deinit(a);
+    var editor = ctx;
+    editor.subagent_changes = &edited_changes;
+    const edited = try @import("edit_verify.zig").execEdit(editor, .{ .object = args });
+    defer a.free(edited.text);
+    try std.testing.expect(!edited.is_error);
+    try std.testing.expectEqual(@as(usize, 1), edited_changes.items().len);
+    try std.testing.expectEqualStrings(changes.items()[0].key, edited_changes.items()[0].key);
+    edited_changes.note(a, io, changes.items()[0]);
+    try std.testing.expectEqual(@as(usize, 1), edited_changes.items().len);
+
+    const cap = @import("subagent_changes.zig").max_paths;
+    for (0..cap) |i| {
+        var buf: [32]u8 = undefined;
+        edited_changes.note(a, io, .{ .key = try std.fmt.bufPrint(&buf, "/test/{d}", .{i}) });
+    }
+    try std.testing.expectEqual(cap, edited_changes.items().len);
 }

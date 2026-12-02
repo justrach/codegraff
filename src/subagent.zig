@@ -190,6 +190,7 @@ pub const AgentJob = struct {
     owner: ?[]const u8 = null,
     notified: bool = false,
     admitted: bool = false,
+    changes: @import("subagent_changes.zig").Changes = .{},
     done: bool = false,
     feedback: @import("subagent_feedback.zig").Inbox = .{},
     mailbox: @import("worker_events.zig").Mailbox = .{},
@@ -359,6 +360,7 @@ pub fn agentJobsReap(gpa: Allocator, io: Io) void {
     for (list) |job| {
         if (job.admitted) job.future.await(io) else @import("subagent_acp_job.zig").retireUnadmitted(io, job);
         job.feedback.deinit(gpa);
+        job.changes.deinit(gpa);
         job.mailbox.deinit(job.ctx.gpa);
         if (job.ctx.retained_worker) |state| state.deinit(gpa, io);
         if (job.owned) |owned| {

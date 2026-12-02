@@ -124,6 +124,7 @@ pub const ToolCtx = struct {
     jev_effort_pending: ?*@import("jev_effort_state.zig").Pending = null,
     subagent_provider: ?Provider = null,
     subagent_cross_provider: bool = false,
+    subagent_changes: ?*@import("subagent_changes.zig").Changes = null,
     subagent_feedback: ?*@import("subagent_feedback.zig").Inbox = null,
     early_findings: bool = false, // opt in for this direct background launch only
     batch_member: bool = false, // batch makes one park/wait decision after registering its children

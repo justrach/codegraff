@@ -24,7 +24,7 @@ pub const Stamp = struct { len: usize, seat: [32]u8, start: usize = 0 }; // star
 pub const Outcome = union(enum) { data: Data, stop: tools.ToolOutput };
 
 // Process-local comparison only. Do not persist, trace, or return this digest.
-fn seat(p: Provider) [32]u8 {
+pub fn seat(p: Provider) [32]u8 {
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     for ([_][]const u8{ p.id, p.url, p.account, p.model, @tagName(p.kind), @tagName(p.auth), @tagName(p.source), p.api_key }) |part| {
         const len: u64 = @intCast(part.len);
