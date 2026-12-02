@@ -9,7 +9,8 @@
 //!   2026-07-28 stdio server only sends that after `subscriptions/listen`,
 //!   which `listen` requests at connect. `refreshStale` re-lists each stale
 //!   server before the next model request so the catalog is not frozen at
-//!   connect time.
+//!   connect time. It never waits for a call in flight (ADR 0387): a stale
+//!   server that is busy stays stale and is re-listed on a later request.
 
 const std = @import("std");
 const Io = std.Io;
@@ -20,6 +21,7 @@ const mcp_rpc = @import("mcp_rpc.zig");
 const mcp_protocol = @import("mcp_protocol.zig");
 const mcp_stdio = @import("mcp_stdio.zig");
 const Server = mcp_rpc.Server;
+const mcp_conn = @import("mcp_conn.zig");
 const Tool = mcp.Tool;
 
 pub const max_pages = 32;
@@ -197,11 +199,11 @@ const first_request_budget_ms: u32 = 100;
 fn settle(reg: *mcp.Registry, budget_ms: u32) void {
     var waited: u32 = 0;
     while (waited < budget_ms) : (waited += 5) {
-        reg.mutex.lockUncancelable(reg.io);
+        const admin = reg.admin.lock(reg.io);
         const busy = for (reg.pending_starts) |t| {
             if (t.ready) |flag| if (!flag.load(.acquire)) break true;
         } else false;
-        reg.mutex.unlock(reg.io);
+        admin.release(reg.io);
         if (!busy) return;
         reg.io.sleep(.fromMilliseconds(5), .awake) catch return;
     }
@@ -209,22 +211,23 @@ fn settle(reg: *mcp.Registry, budget_ms: u32) void {
 
 /// Re-list every server that announced a tool change. True when the
 /// registry's tools changed, so the caller rebuilds the model's catalog.
+/// Holds no registry lock across the re-list, only that server's call lock,
+/// and only if it is free: a server busy with a call keeps its stale mark.
 pub fn refreshStale(reg: *mcp.Registry) bool {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
     var changed = false;
-    for (reg.servers, 0..) |server, i| {
-        if (!server.notes.tools_stale.swap(false, .acq_rel)) continue;
+    for (reg.snapshot().servers, 0..) |server, i| {
+        if (!server.notes.tools_stale.load(.acquire)) continue;
+        const held = mcp_conn.tryLockNow(server) orelse continue;
+        defer held.release(reg.io);
+        if (server.conn.retired or !server.notes.tools_stale.swap(false, .acq_rel)) continue;
         const a = reg.arena();
         const resp = mcp_rpc.handshakeRequest(server, a, reg.io, "{}", "tools/list") catch continue;
         if (resp != .object) continue;
         const first = resp.object.get("result") orelse continue;
         const listed = complete(server, a, reg.io, first) catch continue;
-        var tools: std.ArrayList(Tool) = .empty;
-        for (reg.tools) |t| if (t.server_index != i) tools.append(a, t) catch return changed;
-        appendTools(a, &tools, i, server, listed.tools) catch continue;
-        reg.tools = tools.items;
-        changed = true;
+        var fresh: std.ArrayList(Tool) = .empty;
+        appendTools(a, &fresh, i, server, listed.tools) catch continue;
+        if (@import("mcp_registry_state.zig").replaceTools(reg, i, server, fresh.items) catch return changed) changed = true;
     }
     return changed;
 }

@@ -118,16 +118,24 @@ pub const LiveResult = union(enum) {
 };
 
 /// Restart `name` inside the session. The caller re-renders its catalog.
+/// The replaced server is torn down after `admin` is let go, once a call
+/// still using it has finished (ADR 0387).
 pub fn live(reg: *mcp.Registry, merged: mcp_config.Merged, name: []const u8) LiveResult {
     if (@import("mcp_boot.zig").alreadyStarting(reg, name) and !present(reg, name)) return .still_connecting;
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
+    var replaced: ?*mcp_rpc.Server = null;
+    const result = liveLocked(reg, merged, name, &replaced);
+    if (replaced) |old| @import("mcp_conn.zig").retire(old, reg.io, .init(reg.io, mcp_teardown.teardown_grace));
+    return result;
+}
+
+fn liveLocked(reg: *mcp.Registry, merged: mcp_config.Merged, name: []const u8, replaced: *?*mcp_rpc.Server) LiveResult {
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
     const a = reg.arena();
     if (mcp_state.load(reg.io, a, reg.home).isDisabled(name)) return .switched_off;
-    const index: ?usize = for (reg.servers, 0..) |s, i| {
-        if (std.mem.eql(u8, s.name, name)) break i;
-    } else null;
-    const cfg = configFor(reg, merged, name, index) orelse return .not_configured;
+    const cat = reg.snapshot();
+    const index = cat.serverIndex(name);
+    const cfg = configFor(reg, cat, merged, name, index) orelse return .not_configured;
     mcp_cache.forget(reg.io, a, reg.home, mcp_cache.keyFor(a, cfg));
 
     var servers: std.ArrayList(*mcp_rpc.Server) = .empty;
@@ -142,52 +150,27 @@ pub fn live(reg: *mcp.Registry, merged: mcp_config.Merged, name: []const u8) Liv
     };
     mcp_start.clear(name);
     @import("mcp_failures.zig").clearCfg(reg.io, reg.gpa, reg.home, cfg);
-    return swapIn(reg, index, servers.items[0], tools.items) catch |err| .{ .failed = err };
+    replaced.* = @import("mcp_registry_state.zig").swapIn(reg, index, servers.items[0], tools.items) catch |err| return .{ .failed = err };
+    return if (index != null) .{ .reconnected = tools.items.len } else .{ .connected = tools.items.len };
 }
 
 fn present(reg: *mcp.Registry, name: []const u8) bool {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
-    for (reg.servers) |s| if (std.mem.eql(u8, s.name, name)) return true;
-    return false;
-}
-
-fn swapIn(reg: *mcp.Registry, index: ?usize, server: *mcp_rpc.Server, fresh: []mcp.Tool) !LiveResult {
-    const a = reg.arena();
-    var servers: std.ArrayList(*mcp_rpc.Server) = .empty;
-    try servers.appendSlice(a, reg.servers);
-    const at = index orelse servers.items.len;
-    if (index) |i| {
-        mcp_rpc.deinitServer(servers.items[i], reg.io, .init(reg.io, mcp_teardown.teardown_grace));
-        servers.items[i] = server;
-    } else try servers.append(a, server);
-    var tools: std.ArrayList(mcp.Tool) = .empty;
-    for (reg.tools) |t| if (t.server_index != at) try tools.append(a, t);
-    for (fresh) |t| {
-        var copy = t;
-        copy.server_index = at;
-        try tools.append(a, copy);
-    }
-    // Tools withdrawn after an earlier close are back.
-    var withdrawn: std.ArrayList(@import("mcp_call.zig").Withdrawn) = .empty;
-    for (reg.withdrawn) |w| if (!std.mem.eql(u8, w.server, server.name)) try withdrawn.append(a, w);
-    reg.servers = servers.items;
-    reg.tools = tools.items;
-    reg.withdrawn = withdrawn.items;
-    reg.catalog_dirty.store(true, .release);
-    return if (index != null) .{ .reconnected = fresh.len } else .{ .connected = fresh.len };
+    return reg.snapshot().serverIndex(name) != null;
 }
 
 /// The config to start `name` from: its config entry, else how the session
-/// launched it (`/mcp add`, a client-provided server).
-fn configFor(reg: *mcp.Registry, merged: mcp_config.Merged, name: []const u8, index: ?usize) ?std.json.ObjectMap {
+/// launched it (`/mcp add`, a client-provided server). Reads the server's
+/// view, so a call in flight on it does not hold this up.
+fn configFor(reg: *mcp.Registry, cat: mcp.Catalog, merged: mcp_config.Merged, name: []const u8, index: ?usize) ?std.json.ObjectMap {
     if (merged.servers.get(name)) |v| if (v == .object) return v.object;
     const i = index orelse return null;
     const a = reg.arena();
-    return switch (reg.servers[i].transport) {
-        .stdio => |s| if (s.relaunch) |r| r.cfg else null,
-        .dormant => |d| d.cfg,
-        .http => |h| blk: {
+    const server = cat.servers[i];
+    const seen = @import("mcp_conn.zig").view(server);
+    return switch (seen.kind) {
+        .stdio, .dormant => seen.launch_cfg,
+        .http => blk: {
+            const h = &server.transport.http; // url and headers never change after connect
             var cfg: std.json.ObjectMap = .empty;
             cfg.put(a, "url", .{ .string = h.url }) catch break :blk null;
             if (h.headers.len > 0) {
@@ -229,21 +212,23 @@ test "live reconnect swaps a server in place and brings back withdrawn tools" {
     ;
     _ = try reg.addServer("first", "/bin/sh", &.{ "-c", script });
     _ = try reg.addServer("second", "/bin/sh", &.{ "-c", script });
-    const old_second = reg.servers[1];
-    reg.withdrawn = try reg.arena().dupe(@import("mcp_call.zig").Withdrawn, &.{.{ .qualified_name = "mcp__second__ping", .server = "second", .reason = "McpClosed" }});
+    const old_second = reg.snapshot().servers[1];
+    {
+        const g = reg.catalog.lock(io);
+        defer g.release(io);
+        g.get().withdrawn = try reg.arena().dupe(@import("mcp_call.zig").Withdrawn, &.{.{ .qualified_name = "mcp__second__ping", .server = "second", .reason = "McpClosed" }});
+    }
 
     const merged: mcp_config.Merged = .{};
     const result = live(&reg, merged, "second");
     try std.testing.expectEqual(@as(usize, 1), result.reconnected);
-    try std.testing.expectEqual(@as(usize, 2), reg.servers.len);
-    try std.testing.expect(reg.servers[1] != old_second);
-    try std.testing.expectEqualStrings("second", reg.servers[1].name);
-    try std.testing.expectEqual(@as(usize, 0), reg.withdrawn.len);
-    var second_tools: usize = 0;
-    for (reg.tools) |t| if (t.server_index == 1) {
-        second_tools += 1;
-    };
-    try std.testing.expectEqual(@as(usize, 1), second_tools);
+    const cat = reg.snapshot();
+    try std.testing.expectEqual(@as(usize, 2), cat.servers.len);
+    try std.testing.expect(cat.servers[1] != old_second);
+    try std.testing.expect(old_second.conn.retired);
+    try std.testing.expectEqualStrings("second", cat.servers[1].name);
+    try std.testing.expectEqual(@as(usize, 0), cat.withdrawn.len);
+    try std.testing.expectEqual(@as(usize, 1), cat.toolCount(1));
     const args: std.json.Value = .{ .object = .empty };
     const out = try reg.call(gpa, "mcp__second__ping", args);
     defer gpa.free(out.text);

@@ -48,7 +48,7 @@ test "#867 session save load preserves the loaded catalog and clears legacy sele
         .{ .server_index = 0, .original_name = "a", .qualified_name = "mcp__fixture__a", .description = "A", .input_schema = spec },
         .{ .server_index = 0, .original_name = "b", .qualified_name = "mcp__fixture__b", .description = "B", .input_schema = spec },
     };
-    registry.tools = &tools;
+    registry.setTools(&tools);
     root.registry = &registry;
     // Save before loading schemas: unchanged messages must not suppress the next save.
     try session.saveSessionTo(&root, arena, tmp.dir, "catalog-867");
@@ -113,7 +113,7 @@ test "#867 malformed catalog state resets selections and validates saved names" 
     var tools = [_]Tool{
         .{ .server_index = 0, .original_name = "current", .qualified_name = "mcp__fixture__current", .description = "Current registry schema", .input_schema = spec },
     };
-    registry.tools = &tools;
+    registry.setTools(&tools);
     root.registry = &registry;
     for ([_][]const u8{
         "{}",
@@ -151,18 +151,17 @@ test "#867 malformed catalog state resets selections and validates saved names" 
 }
 
 fn connected(root: *const Agent) []const Tool {
-    return if (root.registry) |r| r.tools else &.{};
+    return if (root.registry) |r| r.snapshot().tools else &.{};
 }
 
 pub fn mixFingerprint(root: *const Agent, f: anytype) void {
-    if (root.registry) |reg| reg.mutex.lockUncancelable(reg.io);
-    defer if (root.registry) |reg| reg.mutex.unlock(reg.io);
+    const mcp_tools = connected(root); // one catalog snapshot (ADR 0387)
     f.flag(native.listed());
     for (native.loadedNames()) |name| {
         f.text(name);
         f.num(native.loadSeq(name).?);
     }
-    for (connected(root)) |tool| {
+    for (mcp_tools) |tool| {
         if (gate.loadSeq(tool.qualified_name)) |seq| {
             f.text(tool.qualified_name);
             f.num(seq);
@@ -171,8 +170,7 @@ pub fn mixFingerprint(root: *const Agent, f: anytype) void {
 }
 
 pub fn write(root: *const Agent, s: *std.json.Stringify) !void {
-    if (root.registry) |reg| reg.mutex.lockUncancelable(reg.io);
-    defer if (root.registry) |reg| reg.mutex.unlock(reg.io);
+    const mcp_tools = connected(root); // one catalog snapshot (ADR 0387)
     try s.objectField("loaded_tools");
     try s.beginObject();
     try s.objectField("native");
@@ -186,7 +184,7 @@ pub fn write(root: *const Agent, s: *std.json.Stringify) !void {
     while (true) {
         var next: ?Tool = null;
         var best: usize = std.math.maxInt(usize);
-        for (connected(root)) |tool| {
+        for (mcp_tools) |tool| {
             const seq = gate.loadSeq(tool.qualified_name) orelse continue;
             if (seq > previous and seq < best) {
                 next = tool;
@@ -211,7 +209,7 @@ pub fn write(root: *const Agent, s: *std.json.Stringify) !void {
                 best = seq;
             }
         }
-        for (connected(root)) |tool| {
+        for (mcp_tools) |tool| {
             const seq = gate.loadSeq(tool.qualified_name) orelse continue;
             if (seq > previous and seq < best) {
                 next = tool.qualified_name;
@@ -254,15 +252,14 @@ fn restoreName(root: *Agent, name: std.json.Value) !void {
         if (try native.canLoadFoldedSpec(root.arena, name.string) != null) native.markLoaded(name.string);
         return;
     }
-    if (root.registry) |reg| reg.mutex.lockUncancelable(reg.io);
-    defer if (root.registry) |reg| reg.mutex.unlock(reg.io);
-    for (connected(root)) |tool| {
+    const mcp_tools = connected(root); // one catalog snapshot (ADR 0387)
+    for (mcp_tools) |tool| {
         if (!std.mem.eql(u8, tool.qualified_name, name.string)) continue;
         var input: std.json.ObjectMap = .empty;
         var list: std.json.Array = .init(root.arena);
         try list.append(name);
         try input.put(root.arena, "tools", .{ .array = list });
-        _ = try gate.loadInto(root.arena, connected(root), .{ .object = input });
+        _ = try gate.loadInto(root.arena, mcp_tools, .{ .object = input });
         break;
     }
 }

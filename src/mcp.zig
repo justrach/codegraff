@@ -7,10 +7,11 @@
 //! transport). Both run the initialize -> initialized -> tools/list handshake
 //! and expose discovered tools to the agent.
 //!
-//! Concurrency: tool calls arrive from agent pool threads, but transport state
-//! (stdio pipes, HTTP session IDs) is sequential, so every request/response
-//! round trip holds `mutex`. MCP calls are rare relative to LLM calls, so
-//! registry-wide serialization is fine.
+//! Concurrency (ADR 0387): tool calls arrive from agent pool threads. A
+//! server's transport state (stdio pipes, HTTP session IDs) is sequential, so
+//! each round trip holds that server's call lock (mcp_conn.zig) and nothing
+//! else; the catalog, the staged results and connect/merge bookkeeping each
+//! have their own lock, and none of them is held across a call.
 
 const std = @import("std");
 const Io = std.Io;
@@ -27,6 +28,9 @@ const mcp_rpc = @import("mcp_rpc.zig");
 const mcp_cache = @import("mcp_cache.zig");
 const util = @import("util.zig");
 const vision = @import("vision.zig"); // #249: MCP image results become staged vision blocks
+const checked = @import("checked.zig");
+const registry_state = @import("mcp_registry_state.zig");
+pub const Catalog = registry_state.Catalog;
 
 const rewriteOneOf = mcp_protocol.rewriteOneOf;
 const HttpTransport = mcp_http.HttpTransport;
@@ -50,16 +54,23 @@ pub const Tool = struct {
 };
 
 pub const Registry = struct {
-    last_app_path: ?[]const u8 = null,
     gpa: Allocator,
     io: Io,
     home: []const u8,
     arena_state: std.heap.ArenaAllocator,
-    mutex: Io.Mutex = .init,
-    servers: []*Server = &.{},
-    tools: []Tool = &.{},
-    /// Tools withdrawn after their connection closed (#1523, mcp_call.zig).
-    withdrawn: []const @import("mcp_call.zig").Withdrawn = &.{},
+    /// Connect, merge and reconnect bookkeeping: `pending_starts`,
+    /// `pending_names`, `first_request_join_skipped`, `connect_notices`,
+    /// `task_arenas`, and `lazy_stdio` while a reconnect overrides it. Every
+    /// change to the server list holds it. It may be held across a NEW
+    /// server's handshake, never across a call, and whoever holds it never
+    /// waits for a server's call lock (ADR 0387).
+    admin: checked.Locked(void) = .init({}),
+    /// Servers, tools and withdrawn tools: read with `snapshot`, written
+    /// through mcp_registry_state.zig. Short sections, no I/O.
+    catalog: checked.Locked(Catalog) = .init(.{}),
+    /// What tool results leave for the session (staged images, the last MCP
+    /// app view). Short sections, no I/O.
+    results: checked.Locked(registry_state.Results) = .init(.{}),
     /// Transport failure withdrew tools; owner thread rebuilds its next catalog.
     catalog_dirty: std.atomic.Value(bool) = .init(false),
     /// Startup connection/failure lines are developer diagnostics, not normal REPL output.
@@ -81,17 +92,6 @@ pub const Registry = struct {
     /// Cached stdio servers start on first use (mcp_lazy.zig). Only
     /// `Registry.init` reads `GRAFF_MCP_EAGER`; verification paths set false.
     lazy_stdio: bool = true,
-    /// Images tools staged, waiting for the batch checkpoint to collect them
-    /// (#249, #1866). Written under `mutex` by `call` and native image reads,
-    /// drained by `image_inbox.handoff` — the registry cannot reach the agent itself.
-    pending_images: @import("image_inbox.zig").Inbox = .{},
-    /// The batch position of the MCP call in flight. Written and read under
-    /// `mutex`, which `callAt` holds for the whole call.
-    staging_seq: u32 = @import("image_inbox.zig").unsequenced,
-    /// Whether the active model accepts image blocks. The registry cannot see
-    /// the provider, so the same per-turn handoff refreshes it; false until it
-    /// does, so a result explains the drop rather than promising an attachment.
-    vision_capable: bool = false,
     /// Resolved user-level MCP config (`~/.codegraff/mcp.json` or the
     /// `GRAFF_MCP_CONFIG` override), borrowed from the caller. Null when there
     /// is no global config. Kept on the registry because `/mcp trust` re-reads
@@ -122,9 +122,20 @@ pub const Registry = struct {
     /// published here so a discard can end the handshake (boot_prewarm.Watch).
     spawn_watch: ?*@import("boot_prewarm.zig").Watch = null,
 
+    /// Thread-safe (the arena over a thread-safe gpa); frees nothing before `deinit`.
     pub fn arena(self: *Registry) Allocator {
         return self.arena_state.allocator();
     }
+
+    /// The catalog as it is now. Its slices are never changed in place, so
+    /// the copy stays consistent after the lock is let go.
+    pub fn snapshot(reg: *Registry) Catalog {
+        return registry_state.snapshot(reg);
+    }
+    /// Fixtures and private registries; live writers use mcp_registry_state.zig.
+    pub const setTools = registry_state.setTools;
+    pub const setServers = registry_state.setServers;
+    pub const setWithdrawn = registry_state.setWithdrawn;
 
     /// Load the workspace `.mcp.json` merged with the user-level global config
     /// at `global_path` (see mcp_config.zig; project entries win on a name
@@ -154,15 +165,14 @@ pub const Registry = struct {
     /// callers must re-render their tool list afterward. Run between turns only
     /// (no tool calls in flight).
     pub fn addServer(reg: *Registry, name: []const u8, command: []const u8, args: []const []const u8) !usize {
-        reg.mutex.lockUncancelable(reg.io);
-        defer reg.mutex.unlock(reg.io);
-        for (reg.servers) |server| if (std.mem.eql(u8, server.name, name)) return error.McpServerAlreadyConnected;
+        const admin = reg.admin.lock(reg.io);
+        defer admin.release(reg.io);
+        const cat = reg.snapshot();
+        if (cat.serverIndex(name) != null) return error.McpServerAlreadyConnected;
         const a = reg.arena();
         var servers: std.ArrayList(*Server) = .empty;
-        try servers.appendSlice(a, reg.servers);
-        var tools: std.ArrayList(Tool) = .empty;
-        try tools.appendSlice(a, reg.tools);
-        const before = tools.items.len;
+        try servers.appendSlice(a, cat.servers);
+        var tools: std.ArrayList(Tool) = .empty; // the new server's only
 
         var cfg: std.json.ObjectMap = .empty;
         try cfg.put(a, "command", .{ .string = try a.dupe(u8, command) });
@@ -171,23 +181,21 @@ pub const Registry = struct {
         try cfg.put(a, "args", .{ .array = argv });
 
         try reg.startServer(a, &servers, &tools, try a.dupe(u8, name), cfg);
-        reg.servers = try a.dupe(*Server, servers.items);
-        reg.tools = try a.dupe(Tool, tools.items);
-        return tools.items.len - before;
+        try registry_state.append(reg, servers.items, tools.items);
+        return tools.items.len;
     }
 
     /// Connect a Streamable HTTP server at runtime. `headers` are copied into
     /// registry storage and sent on every request (for example Authorization).
     pub fn addRemoteServer(reg: *Registry, name: []const u8, url: []const u8, headers: []const std.http.Header) !usize {
-        reg.mutex.lockUncancelable(reg.io);
-        defer reg.mutex.unlock(reg.io);
-        for (reg.servers) |server| if (std.mem.eql(u8, server.name, name)) return error.McpServerAlreadyConnected;
+        const admin = reg.admin.lock(reg.io);
+        defer admin.release(reg.io);
+        const cat = reg.snapshot();
+        if (cat.serverIndex(name) != null) return error.McpServerAlreadyConnected;
         const a = reg.arena();
         var servers: std.ArrayList(*Server) = .empty;
-        try servers.appendSlice(a, reg.servers);
-        var tools: std.ArrayList(Tool) = .empty;
-        try tools.appendSlice(a, reg.tools);
-        const before = tools.items.len;
+        try servers.appendSlice(a, cat.servers);
+        var tools: std.ArrayList(Tool) = .empty; // the new server's only
 
         var cfg: std.json.ObjectMap = .empty;
         try cfg.put(a, "url", .{ .string = try a.dupe(u8, url) });
@@ -198,9 +206,8 @@ pub const Registry = struct {
         }
 
         try reg.startServer(a, &servers, &tools, try a.dupe(u8, name), cfg);
-        reg.servers = try a.dupe(*Server, servers.items);
-        reg.tools = try a.dupe(Tool, tools.items);
-        return tools.items.len - before;
+        try registry_state.append(reg, servers.items, tools.items);
+        return tools.items.len;
     }
 
     /// Connect any configured server not already running — the in-session
@@ -214,15 +221,15 @@ pub const Registry = struct {
     /// connected. Caller must re-render its tool list. Run between turns only
     /// (no tool calls in flight).
     pub fn trustWorkspace(reg: *Registry, config_path: []const u8) !usize {
-        reg.mutex.lockUncancelable(reg.io);
-        defer reg.mutex.unlock(reg.io);
+        const admin = reg.admin.lock(reg.io);
+        defer admin.release(reg.io);
         const a = reg.arena();
         const merged = mcp_config.load(reg.io, a, Io.Dir.cwd(), config_path, reg.global_config_path, reg.home, reg.global_is_override);
 
+        const cat = reg.snapshot();
         var servers: std.ArrayList(*Server) = .empty;
-        try servers.appendSlice(a, reg.servers);
-        var tools: std.ArrayList(Tool) = .empty;
-        try tools.appendSlice(a, reg.tools);
+        try servers.appendSlice(a, cat.servers);
+        var tools: std.ArrayList(Tool) = .empty; // the new servers' only
         const before = servers.items.len;
 
         const state = @import("mcp_state.zig").load(reg.io, a, reg.home);
@@ -232,42 +239,29 @@ pub const Registry = struct {
             if (entry.value_ptr.* != .object or state.isDisabled(name)) continue; // switched off: graff mcp disable
             if (!state.isEnabled(name) and @import("mcp_state.zig").offInConfig(entry.value_ptr.*.object)) continue; // off in its own file
             // Already connected (auto-activated muonry, or a prior /mcp trust)? skip.
-            var present = false;
-            for (reg.servers) |s| if (std.mem.eql(u8, s.name, name)) {
-                present = true;
-                break;
-            };
-            if (present) continue;
+            if (cat.serverIndex(name) != null) continue;
             reg.startServer(a, &servers, &tools, try a.dupe(u8, name), entry.value_ptr.*.object) catch |err| {
                 if (reg.show_diagnostics) std.debug.print("  [mcp:{s}] failed to start: {t}\n", .{ name, err });
                 @import("mcp_start.zig").note(name, err); // /mcp says why
             };
         }
-        reg.servers = try a.dupe(*Server, servers.items);
-        reg.tools = try a.dupe(Tool, tools.items);
+        try registry_state.append(reg, servers.items, tools.items);
         return servers.items.len - before;
     }
 
     /// Number of tools a given server (by index) contributed — for `/mcp`.
+    /// Pair it with the server list of the same `snapshot` when iterating.
     pub fn toolCount(reg: *Registry, server_index: usize) usize {
-        var n: usize = 0;
-        for (reg.tools) |t| if (t.server_index == server_index) {
-            n += 1;
-        };
-        return n;
+        return reg.snapshot().toolCount(server_index);
     }
     /// Whether the server declared this qualified tool read-only (ADR 0228).
     pub fn declaresReadOnly(reg: *Registry, qualified: []const u8) bool {
-        reg.mutex.lockUncancelable(reg.io);
-        defer reg.mutex.unlock(reg.io);
-        for (reg.tools) |t| if (std.mem.eql(u8, t.qualified_name, qualified)) return t.read_only;
-        return false;
+        const tool = reg.snapshot().find(qualified) orelse return false;
+        return tool.read_only;
     }
 
     pub fn snapshotTools(reg: *Registry, allocator: Allocator) ![]Tool {
-        reg.mutex.lockUncancelable(reg.io);
-        defer reg.mutex.unlock(reg.io);
-        return allocator.dupe(Tool, reg.tools);
+        return allocator.dupe(Tool, reg.snapshot().tools);
     }
     /// Spawn a stdio child and wire up its transport. Factored out of
     /// `startServer` so the `GRAFF_MCP_PROBE` path can call it a second
@@ -458,7 +452,7 @@ pub const Registry = struct {
         if (reg.retry_abort) |event| reg.gpa.destroy(event);
         reg.retry_abort = null;
         const budget: mcp_teardown.Budget = .init(reg.io, mcp_teardown.teardown_grace);
-        for (reg.servers) |server| deinitServer(server, reg.io, budget);
+        for (reg.snapshot().servers) |server| deinitServer(server, reg.io, budget);
         for (reg.task_arenas) |*ta| ta.deinit();
         reg.arena_state.deinit();
     }
@@ -467,7 +461,7 @@ pub const Registry = struct {
         return std.mem.startsWith(u8, name, "mcp__");
     }
 
-    /// Calls and runtime registration share one lock, including tool lookup.
+    /// A call holds only its server's call lock for the round trip (ADR 0387).
     pub fn call(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value) !@import("mcp_call.zig").CallResult {
         return reg.callAt(out_alloc, qualified, input, @import("image_inbox.zig").unsequenced, null);
     }
@@ -475,11 +469,7 @@ pub const Registry = struct {
     /// `call` from position `seq` of a tool batch: an image the result
     /// carries is delivered in that call's place (#1866).
     pub fn callAt(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, seq: u32, turn: ?*@import("nanocua_turn.zig").Turn) !@import("mcp_call.zig").CallResult {
-        reg.mutex.lockUncancelable(reg.io);
-        defer reg.mutex.unlock(reg.io);
-        reg.staging_seq = seq;
-        defer reg.staging_seq = @import("image_inbox.zig").unsequenced;
-        return @import("mcp_call.zig").call(reg, out_alloc, qualified, input, turn);
+        return @import("mcp_call.zig").call(reg, out_alloc, qualified, input, seq, turn);
     }
 };
 
@@ -496,4 +486,7 @@ test {
     _ = @import("mcp_listing.zig");
     _ = @import("mcp_failures.zig");
     _ = @import("mcp_list_json.zig");
+    _ = @import("mcp_conn.zig");
+    _ = @import("mcp_concurrency_tests.zig"); // ADR 0387
+    _ = @import("mcp_lock_tests.zig");
 }

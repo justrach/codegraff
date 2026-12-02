@@ -168,7 +168,7 @@ fn enforcementActive(ctx: tools.ToolCtx) bool {
     if (!main_mod.g_codedbpro_licensed or main_mod.plan_mode) return false;
     if (fallbackOpen()) return false;
     const reg = ctx.registry orelse return false;
-    return skills.mcpServerConnected(reg.tools, server_name);
+    return skills.mcpServerConnected(reg.snapshot().tools, server_name);
 }
 
 /// What a blocked call is pointed at. Shell searches go to zigrep — the
@@ -286,7 +286,7 @@ pub const daemon_splice_max_bytes: usize = 4 << 20;
 pub fn spliceViaDaemon(gpa: Allocator, ctx: tools.ToolCtx, file: []const u8, display_path: []const u8, old: []const u8, new: []const u8, count: usize, file_bytes: usize) ?[]u8 {
     if (file_bytes > daemon_splice_max_bytes) return null;
     const reg = ctx.registry orelse return null;
-    if (!skills.mcpServerConnected(reg.tools, server_name)) return null;
+    if (!skills.mcpServerConnected(reg.snapshot().tools, server_name)) return null;
     var payload = splicePayload(gpa, file, old, new, count) orelse return null;
     defer payload.object.deinit(gpa);
     const r = reg.call(gpa, "mcp__codedbpro__edit", payload) catch return null;
@@ -395,7 +395,7 @@ fn gateTestCtx(a: Allocator, reg: *mcp.Registry) tools.ToolCtx {
 
 fn licensedRegistry() mcp.Registry {
     var reg = mcp.Registry.emptyWithOAuthHome(std.testing.allocator, std.testing.io, "");
-    reg.tools = @constCast(&[_]mcp.Tool{.{ .server_index = 0, .original_name = "read", .qualified_name = "mcp__codedbpro__read", .description = "", .input_schema = .null }});
+    reg.setTools(@constCast(&[_]mcp.Tool{.{ .server_index = 0, .original_name = "read", .qualified_name = "mcp__codedbpro__read", .description = "", .input_schema = .null }}));
     return reg;
 }
 

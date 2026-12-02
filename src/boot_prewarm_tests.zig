@@ -57,12 +57,12 @@ fn testRegistry() mcp.Registry {
 
 fn toolsJson(a: Allocator, reg: *mcp.Registry) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
-    for (reg.tools) |t| {
+    for (reg.snapshot().tools) |t| {
         try out.writer.print("{s}|{s}|{s}|{d}|{any}|", .{ t.qualified_name, t.serverName(), t.description, t.server_index, t.read_only });
         try std.json.Stringify.value(t.input_schema, .{}, &out.writer);
         try out.writer.writeByte('\n');
     }
-    for (reg.servers) |s| try out.writer.print("server {s} {s}\n", .{ s.name, s.protocol_version });
+    for (reg.snapshot().servers) |s| try out.writer.print("server {s} {s}\n", .{ s.name, s.protocol_version });
     return out.written();
 }
 
@@ -84,7 +84,7 @@ test "boot prewarm: the adopted companion matches the inline addServer catalog b
     const adopted = try (take(&warm_reg, "codedbpro") orelse return error.TestExpectedPrewarm);
     try testing.expectEqual(bp.Adopted.connected, adopted);
     try testing.expect(!pending());
-    try testing.expectEqual(@as(usize, 2), warm_reg.tools.len);
+    try testing.expectEqual(@as(usize, 2), warm_reg.snapshot().tools.len);
     try testing.expectEqualStrings(try toolsJson(a, &inline_reg), try toolsJson(a, &warm_reg));
 }
 
@@ -96,7 +96,7 @@ test "boot prewarm: a registry with other settings is not adopted" {
     start(testing.io, testing.allocator, fixtureSpec("codedbpro", &fixture_argv));
     try testing.expect(take(&reg, "codedbpro") == null);
     try testing.expect(!pending());
-    try testing.expectEqual(@as(usize, 0), reg.tools.len);
+    try testing.expectEqual(@as(usize, 0), reg.snapshot().tools.len);
 }
 
 /// A scratch directory with a spawn log the fixtures append their pid to.
@@ -147,9 +147,9 @@ test "boot prewarm: a cwd change between start and consumer discards it and the 
     bp.testSetCwdKey(1); // as if recorded in another directory ("/")
     try testing.expect(take(&reg, "codedbpro") == null);
     try testing.expect(!pending());
-    try testing.expectEqual(@as(usize, 0), reg.servers.len); // nothing adopted; caller connects inline
+    try testing.expectEqual(@as(usize, 0), reg.snapshot().servers.len); // nothing adopted; caller connects inline
     _ = try reg.addServer("codedbpro", "/bin/sh", &.{ "-c", fixture_script });
-    try testing.expectEqual(@as(usize, 2), reg.tools.len);
+    try testing.expectEqual(@as(usize, 2), reg.snapshot().tools.len);
 }
 
 test "boot prewarm: a failing companion is started exactly as often as the inline path starts it" {
@@ -176,7 +176,7 @@ test "boot prewarm: a failing companion is started exactly as often as the inlin
     try testing.expectError(error.McpClosed, connect(&warm_reg, "codedbpro", "/bin/sh", &argv));
     try testing.expect(!pending());
     try testing.expectEqual(inline_spawns, warm_log.pids(&buf).len);
-    try testing.expectEqual(@as(usize, 0), warm_reg.servers.len);
+    try testing.expectEqual(@as(usize, 0), warm_reg.snapshot().servers.len);
 }
 
 /// `main` between the prewarm start and the registry's deferred teardown:
@@ -250,7 +250,7 @@ test "boot prewarm: the settings opt-out is read the way loadSkillSettings reads
     try testing.expect(!bp.optedOutIn(a, "not json", "codedbpro"));
 }
 
-/// Tools the registry currently advertises, taken under its mutex.
+/// Tools the registry currently advertises, from a catalog snapshot.
 fn toolCount(reg: *mcp.Registry) !usize {
     const snap = try reg.snapshotTools(testing.allocator);
     defer testing.allocator.free(snap);
@@ -258,9 +258,7 @@ fn toolCount(reg: *mcp.Registry) !usize {
 }
 
 fn serverCount(reg: *mcp.Registry) usize {
-    reg.mutex.lockUncancelable(reg.io);
-    defer reg.mutex.unlock(reg.io);
-    return reg.servers.len;
+    return reg.snapshot().servers.len;
 }
 
 /// The fixture, silent for a while before it answers: over budget at the

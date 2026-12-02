@@ -10,19 +10,16 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Registry = @import("mcp.zig").Registry;
 const mcp_stdio = @import("mcp_stdio.zig");
+const Server = @import("mcp_rpc.zig").Server;
 
 /// Restarts per server per session before its tools are withdrawn.
 pub const max_restarts: u8 = 2;
 
-/// After a transport failure on `qualified`'s server: return a stdio server
-/// that can be relaunched to dormant and answer with the call's error text.
-/// Null when it cannot restart (HTTP, no launch config, budget spent), so the
-/// caller withdraws its tools. The registry lock is held by the caller.
-pub fn closeForRestart(reg: *Registry, out_alloc: Allocator, qualified: []const u8, reason: []const u8) !?[]u8 {
-    const tool = for (reg.tools) |t| {
-        if (std.mem.eql(u8, t.qualified_name, qualified)) break t;
-    } else return null;
-    const server = reg.servers[tool.server_index];
+/// After a transport failure on `server`: return a stdio server that can be
+/// relaunched to dormant and answer with the call's error text. Null when it
+/// cannot restart (HTTP, no launch config, budget spent), so the caller
+/// withdraws its tools. The caller holds the server's call lock (ADR 0387).
+pub fn closeForRestart(reg: *Registry, out_alloc: Allocator, server: *Server, reason: []const u8) !?[]u8 {
     if (server.transport != .stdio) return null;
     const relaunch = server.transport.stdio.relaunch orelse return null;
     if (relaunch.restarts >= max_restarts) return null;

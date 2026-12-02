@@ -113,37 +113,33 @@ pub fn joinWithin(reg: *mcp.Registry, arena: Allocator, specs: []const Spec, bud
         const list_ok = if (mcp_boot.queueConfig(reg, spec.name, spec.cfg)) queued.append(arena, spec.name) else direct.append(arena, spec);
         list_ok catch return false;
     }
-    const before = reg.servers.len;
+    const before = reg.snapshot().servers.len;
     _ = connect(reg, direct.items, null);
     // Also consumes failed handshakes, which add nothing.
     if (queued.items.len > 0) _ = mcp_boot.joinNamedWithin(reg, queued.items, budget_ms);
-    return reg.servers.len > before;
+    return reg.snapshot().servers.len > before;
 }
 
 /// Connect each server the registry does not already have by name, in order.
 /// Returns how many joined; one that fails to start is reported on `notice`
 /// and skipped, so a bad entry never costs the session. Run between turns.
 pub fn connect(reg: *mcp.Registry, specs: []const Spec, notice: ?*std.Io.Writer) usize {
+    const admin = reg.admin.lock(reg.io); // every change to the server list (ADR 0387)
+    defer admin.release(reg.io);
     var added: usize = 0;
     for (specs) |spec| {
-        var present = false;
-        for (reg.servers) |server| if (std.mem.eql(u8, server.name, spec.name)) {
-            present = true;
-            break;
-        };
-        if (present) continue;
+        const cat = reg.snapshot();
+        if (cat.serverIndex(spec.name) != null) continue;
         const a = reg.arena();
         var servers: std.ArrayList(*Server) = .empty;
-        var tools: std.ArrayList(mcp.Tool) = .empty;
-        servers.appendSlice(a, reg.servers) catch continue;
-        tools.appendSlice(a, reg.tools) catch continue;
+        var tools: std.ArrayList(mcp.Tool) = .empty; // the new server's only
+        servers.appendSlice(a, cat.servers) catch continue;
         const name = a.dupe(u8, spec.name) catch continue;
         reg.startServer(a, &servers, &tools, name, spec.cfg) catch |err| {
             if (notice) |w| w.print("[mcp:{s}] failed to start: {t}\n", .{ spec.name, err }) catch {};
             continue;
         };
-        reg.servers = a.dupe(*Server, servers.items) catch continue;
-        reg.tools = a.dupe(mcp.Tool, tools.items) catch continue;
+        @import("mcp_registry_state.zig").append(reg, servers.items, tools.items) catch continue;
         added += 1;
     }
     return added;
@@ -201,13 +197,13 @@ test "connect: a server the registry already has by name is kept, not respawned"
     var existing: Server = undefined;
     existing.name = "files";
     var list = [_]*Server{&existing};
-    reg.servers = &list;
+    reg.setServers(&list);
     var cfg: std.json.ObjectMap = .empty;
     try cfg.put(a, "command", .{ .string = "/nonexistent/should-not-spawn" });
     const specs = [_]Spec{.{ .name = "files", .cfg = cfg }};
     try std.testing.expectEqual(@as(usize, 0), connect(&reg, &specs, null));
-    try std.testing.expectEqual(@as(usize, 1), reg.servers.len);
-    reg.servers = &.{}; // not the registry's to free
+    try std.testing.expectEqual(@as(usize, 1), reg.snapshot().servers.len);
+    reg.setServers(&.{}); // not the registry's to free
 }
 
 fn stdioSpec(a: Allocator, name: []const u8, command: []const u8, args: []const []const u8) !Spec {
@@ -230,7 +226,7 @@ test "joinWithin (#1291): a server that fails fast ends the wait early" {
     const t0 = std.Io.Timestamp.now(io, .awake);
     try std.testing.expect(!joinWithin(&reg, a, &specs, 10_000));
     try std.testing.expect(t0.untilNow(io, .awake).toMilliseconds() < 5_000);
-    try std.testing.expectEqual(@as(usize, 0), reg.servers.len);
+    try std.testing.expectEqual(@as(usize, 0), reg.snapshot().servers.len);
 }
 
 test "joinWithin (#1291): a stalled handshake returns at the budget and stays queued" {
