@@ -7,7 +7,8 @@ batch runs its children concurrently on one seat; and the root's final turn
 sees every report framed as unverified. Surfaces: ACP slash command, --json
 `{"type":"swarm"}`, and the piped line REPL. Over ACP, a parked swarm's idle
 wake keeps the cap, and the joined collection leads with a summary line and
-ends with the per-agent table, a failed member included (ADR 0383).
+ends with the per-agent table, a failed member included (ADR 0383). The
+same wake runs over a PTY: piped input has no idle wake polling.
 
 Run: python3 scripts/test-swarm.py --graff PATH
 """
@@ -135,16 +136,17 @@ class SwarmModel(ScriptedModel):
 
 
 class WakeModel(ScriptedModel):
-    """ADR 0383 over ACP: the root launches a 2-member batch under a cap of 3
+    """ADR 0383: the root launches a 2-member batch under a cap of 3
     and ends its turn; one member fails. The idle wake that reports them must
     keep the cap (an over-cap batch is still refused), and the joined
     agent_output leads with a summary line and closes with the agent table."""
 
-    def __init__(self):
+    def __init__(self, release_children=None):
         super().__init__([])
         self.lock = threading.Lock()
         self.errors = []
         self.done = threading.Event()
+        self.release_children = release_children
         self.state = 'launch'
         self.children = set()
         self.ids = []
@@ -159,6 +161,8 @@ class WakeModel(ScriptedModel):
                 with self.lock:
                     assert name in ('ALPHA', 'BETA'), 'a child past the swarm cap started: ' + name
                     self.children.add(name)
+                if self.release_children is not None:
+                    assert self.release_children.wait(TIMEOUT * 3), 'line REPL never returned to its prompt'
                 if name == 'BETA':
                     return {'http_status': 400, 'error': 'invalid request: unsupported parameter'}
                 return {'text': 'SWARM_REPORT_ALPHA'}
@@ -244,8 +248,47 @@ def env_for(home, port):
     return env
 
 
+def line_args(*args):
+    return [*args, '--yolo', '--old', '--no-lean', '--model', 'vercel']
+
+
+def check_line_wake(binary):
+    if os.name != 'posix':
+        print('SKIP line REPL wake: a POSIX PTY is required')
+        return
+    from pty_harness import PtySession
+
+    # A pipe takes the noninteractive input path, not readline's idle poll.
+    # Hold both replies until the editor comes back so this cannot pass via
+    # completion mail delivered during the original turn.
+    with tempfile.TemporaryDirectory(prefix='graff-swarm-line-wake-') as tmp:
+        root = Path(tmp).resolve()
+        home = root / 'home'
+        home.mkdir()
+        for label in ('ALPHA', 'BETA'):
+            (root / (label.lower() + '.txt')).write_text('Synthetic fixture.\n', encoding='utf-8')
+        release = threading.Event()
+        model = WakeModel(release)
+        port = model.start(0)
+        env = env_for(home, port)
+        try:
+            with PtySession(str(binary), line_args('repl'), cwd=str(root), env=env,
+                            unset_env=os.environ.keys() - env.keys(), timeout=TIMEOUT * 3) as client:
+                start = client.wait_for_prompt()
+                client.send_line('/swarm -n %d %s' % (CAP, GOAL))
+                parked = client.wait_for(r'(?s)SWARM_PARKED.*\n›\s*$', start=start)
+                release.set()
+                client.wait_for_literal('SWARM_WAKE_DONE', start=parked)
+                assert not model.errors, '\n'.join(model.errors)
+                assert model.state == 'finished' and model.children == {'ALPHA', 'BETA'}, (model.state, model.children)
+        finally:
+            release.set()
+            model.stop()
+    print('PASS line REPL wake: the parked swarm woke without input, kept its cap and joined the reports')
+
+
 def piped_turn(binary, root, home, port, args, stdin):
-    done = subprocess.run([str(binary), *args, '--yolo', '--old', '--no-lean', '--model', 'vercel'],
+    done = subprocess.run([str(binary), *line_args(*args)],
                           cwd=root, env=env_for(home, port), input=stdin, text=True, encoding='utf-8',
                           capture_output=True, timeout=120)
     assert done.returncode == 0, (done.stdout[-4000:], done.stderr[-2000:])
@@ -294,6 +337,8 @@ def main():
         check(binary, surface)
     if not args.surface or 'acp' in args.surface:
         check_wake(binary)
+    if not args.surface or 'repl' in args.surface:
+        check_line_wake(binary)
 
 
 if __name__ == '__main__':
