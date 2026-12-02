@@ -5,7 +5,18 @@ const main_mod = @import("main.zig");
 const repl_glue = @import("repl_glue.zig");
 const state = @import("steer_input_state.zig");
 const style = &@import("ansi.zig").style;
+const console = @import("console.zig");
 const page = std.heap.page_allocator;
+
+/// The queued follow-up the REPL is about to run, echoed as its own row.
+pub fn printEntry(out: *std.Io.Writer, e: repl_glue.SteerEntry) !void {
+    if (e.force) {
+        try out.print("{s}↳ force ›{s} {s}\n", .{ style.yellow, style.reset, e.text });
+    } else {
+        try out.print("{s}↳ steer ›{s} {s}\n", .{ style.accent, style.reset, e.text });
+    }
+    try out.flush();
+}
 
 /// `input.read` is nonblocking and returns at most buf.len bytes; `poll`
 /// supplies a short continuation for split terminal control sequences.
@@ -22,7 +33,7 @@ pub fn scan(input: anytype, echo: bool) bool {
     }
     if (state.scan.mode == .esc and !state.scan.in_paste) {
         state.scan.mode = .normal;
-        main_mod.g_force_interrupt = false;
+        main_mod.g_force_interrupt.store(false, .monotonic);
         found = true;
     }
     return found;
@@ -52,7 +63,7 @@ fn feed(bytes: []const u8, echo: bool) bool {
                     else => {
                         // ESC DEL/BS is a modified deletion, not cancellation.
                         if (!state.scan.in_paste and c != 0x7f and c != 0x08) {
-                            main_mod.g_force_interrupt = false;
+                            main_mod.g_force_interrupt.store(false, .monotonic);
                             found = true;
                         }
                         if (c == 0x1b) state.scan.mode = .esc else found = normalByte(c, echo) or found;
@@ -73,8 +84,8 @@ fn feed(bytes: []const u8, echo: bool) bool {
                         state.scan.pasted_cr = false;
                     } else if (std.mem.eql(u8, seq, "201~")) {
                         finishPaste(echo);
-                    } else if (main_mod.g_thinking_open and std.mem.startsWith(u8, seq, "<0;") and c == 'M') {
-                        main_mod.g_thinking_fold_request = true;
+                    } else if (main_mod.g_thinking_open.load(.monotonic) and std.mem.startsWith(u8, seq, "<0;") and c == 'M') {
+                        main_mod.g_thinking_fold_request.store(true, .monotonic);
                     }
                     state.scan.mode = .normal;
                     state.scan.csi_len = 0;
@@ -123,7 +134,7 @@ fn normalByte(c: u8, echo: bool) bool {
         return false;
     }
     if (c == 0x14) {
-        main_mod.g_thinking_fold_request = true;
+        main_mod.g_thinking_fold_request.store(true, .monotonic);
         return false;
     }
     if (c < 0x20) return false;
@@ -156,16 +167,18 @@ fn finishPaste(echo: bool) void {
 fn startEcho() void {
     if (main_mod.g_steer_echoed) return;
     main_mod.g_steer_visible.store(true, .release);
-    repl_glue.steerEchoUnlocked("\n");
-    repl_glue.steerEchoUnlocked(style.accent);
-    repl_glue.steerEchoUnlocked("↳ steer ›");
-    repl_glue.steerEchoUnlocked(style.reset);
-    repl_glue.steerEchoUnlocked(" ");
+    // One item: a notice can never land between the row break and its label.
+    var buf: [96]u8 = undefined;
+    const head = std.fmt.bufPrint(&buf, "\n{s}↳ steer ›{s} ", .{ style.accent, style.reset }) catch "\n↳ steer › ";
+    console.rawBytes(head, .on); // the steering row is on screen once this lands
     main_mod.g_steer_echoed = true;
 }
 
 fn enter(echo: bool) bool {
     var forced = false;
+    var closing: []const u8 = "";
+    var force_buf: [96]u8 = undefined;
+    var label: [64]u8 = undefined; // outlives the branch: `closing` may point into it
     if (main_mod.g_steer_buf.items.len > 0) {
         if (main_mod.g_steer_buf.toOwnedSlice(page)) |text| {
             if (repl_glue.steerFlushRedundant(main_mod.g_steer_queue.items, text)) {
@@ -177,22 +190,17 @@ fn enter(echo: bool) bool {
             }
         } else |_| main_mod.g_steer_buf.clearRetainingCapacity();
         if (echo and main_mod.g_steer_echoed) {
-            var label: [64]u8 = undefined;
             const text = std.fmt.bufPrint(&label, "  \x1b[2m[queued · {d} waiting]\x1b[0m\n", .{main_mod.g_steer_queue.items.len}) catch "\n";
-            repl_glue.steerEchoUnlocked(text);
+            closing = text;
         }
     } else if (main_mod.g_steer_queue.items.len > 0) {
         main_mod.g_steer_queue.items[0].force = true;
-        main_mod.g_force_interrupt = true;
+        main_mod.g_force_interrupt.store(true, .monotonic);
         forced = true;
-        if (echo) {
-            if (main_mod.g_steer_echoed) repl_glue.steerEchoUnlocked("\n");
-            repl_glue.steerEchoUnlocked(style.yellow);
-            repl_glue.steerEchoUnlocked("↳ force › interrupting…");
-            repl_glue.steerEchoUnlocked(style.reset);
-            repl_glue.steerEchoUnlocked("\n");
-        }
+        if (echo) closing = std.fmt.bufPrint(&force_buf, "{s}{s}↳ force › interrupting…{s}\n", .{ if (main_mod.g_steer_echoed) "\n" else "", style.yellow, style.reset }) catch "\n";
     }
+    // One item that closes the row: once it lands the row is gone.
+    if (echo) console.rawBytes(closing, .off);
     main_mod.g_steer_echoed = false;
     main_mod.g_steer_visible.store(false, .release);
     return forced;

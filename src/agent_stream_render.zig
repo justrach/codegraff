@@ -53,27 +53,29 @@ pub fn spinnerStopSeq(steer_visible: bool) []const u8 {
 }
 
 pub fn spinnerTask(io: Io) void {
+    // ADR 0388: frames go through the console under its terminal lock, the
+    // same lock the steering echo lands under, and never under steerLock — a
+    // frame stuck on a blocked terminal cannot stall the keystroke scanner.
+    const term = @import("console.zig").installed() orelse return;
     var i: usize = 0;
-    var buf: [512]u8 = undefined;
-    var w = Io.File.stdout().writer(io, &buf);
-    const glue = @import("repl_glue.zig");
+    var buf: [1024]u8 = undefined;
     while (!Agent.g_spin_stop.load(.acquire)) {
-        const steer = main_mod.g_steer_visible.load(.acquire);
-        glue.steerLock();
+        const g = term.lockTerm();
         // Clear-then-draw each frame: animations may vary in width. ?7l:
         // autowrap off so a wide spinner truncates instead of wrapping.
+        const steer = g.steerRow();
+        var w: Io.Writer = .fixed(&buf);
         const drew = blk: {
-            w.interface.writeAll(spinnerFramePrefix(steer)) catch break :blk false;
+            w.writeAll(spinnerFramePrefix(steer)) catch break :blk false;
             if (@import("compact_status.zig").isActive()) {
-                w.interface.writeAll(@import("compact_status.zig").label) catch break :blk false;
+                w.writeAll(@import("compact_status.zig").label) catch break :blk false;
             } else {
-                anim.anims[anim.g_anim_current].frame(&w.interface, i) catch break :blk false;
+                anim.anims[anim.g_anim_current].frame(&w, i) catch break :blk false;
             }
-            w.interface.writeAll(spinnerFrameSuffix(steer)) catch break :blk false;
-            w.interface.flush() catch break :blk false;
-            break :blk true;
+            w.writeAll(spinnerFrameSuffix(steer)) catch break :blk false;
+            break :blk g.frame(w.buffered());
         };
-        glue.steerUnlock();
+        g.release();
         if (!drew) return;
         i += 1;
         const frame_ticks = @max(@as(usize, 1), @as(usize, anim.anims[anim.g_anim_current].frame_ms) / 20);
@@ -82,11 +84,9 @@ pub fn spinnerTask(io: Io) void {
             io.sleep(.fromMilliseconds(20), .awake) catch break;
         }
     }
-    const steer = main_mod.g_steer_visible.load(.acquire);
-    glue.steerLock();
-    w.interface.writeAll(spinnerStopSeq(steer)) catch {};
-    w.interface.flush() catch {};
-    glue.steerUnlock();
+    const g = term.lockTerm();
+    g.clearFrame(spinnerStopSeq(g.steerRow()));
+    g.release();
 }
 
 pub fn spinnerStart(self: *Agent) void {
@@ -138,11 +138,12 @@ pub fn streamThinking(self: *Agent, chunk: []const u8) void {
         self.thinking_overflow = false;
         writeThinkingHeader(self) catch return;
         self.thinking_open = true;
-        main_mod.g_thinking_open = true;
+        main_mod.g_thinking_open.store(true, .monotonic);
         // The block owns every row below this one and collapses them by cursor
         // math — a child's tick printed inside it would be erased with the
         // block (or shift the erase onto real output). Hold until it closes.
         tick_gate.hold();
+        @import("console.zig").setHold(.thinking, true); // ADR 0388: no notice inside rows the collapse rewinds
     }
     if (self.thinking_folded) return; // folded: buffer only, don't draw the live block
     w.writeAll(visible) catch return;
@@ -167,7 +168,8 @@ pub fn closeThinkingBlock(self: *Agent) void {
         };
     }
     self.thinking_open = false;
-    main_mod.g_thinking_open = false;
+    defer @import("console.zig").setHold(.thinking, false); // after the collapse below
+    main_mod.g_thinking_open.store(false, .monotonic);
     self.thinking_folded = false;
     const w = self.out orelse return;
     if (!self.thinking_overflow and self.thinking_rows >= 1 and main_mod.use_color) {

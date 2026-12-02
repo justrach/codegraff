@@ -50,7 +50,7 @@ const learn_eval = @import("learn_eval.zig");
 const learn_cli = @import("learn_cli.zig");
 test {
     _ = .{ @import("http2_buffered.zig"), @import("clipboard_native.zig"), @import("clipboard_edge_tests.zig"), @import("clipboard_failure_tests.zig"), @import("process_runner_clipboard_tests.zig") };
-    _ = .{ @import("server_orphan.zig"), @import("term_sender.zig"), @import("linux_landlock.zig") };
+    _ = .{ @import("server_orphan.zig"), @import("term_sender.zig"), @import("linux_landlock.zig"), @import("console.zig"), @import("console_bytes.zig"), @import("console_tests.zig"), @import("console_cursor_tests.zig") };
     _ = .{ @import("repo_transaction.zig"), @import("compact_send_gate.zig"), @import("agent_request_budget.zig") };
     _ = .{ @import("pr_command.zig"), @import("pr_evidence.zig"), @import("artifact_repository.zig"), @import("artifact_claim_ledger.zig"), @import("artifact_claim_store.zig"), @import("artifact_claim_stale.zig"), @import("artifact_claim_unresolved.zig"), @import("artifact_claim_inventory.zig") };
     _ = .{ @import("argstream_citation_tests.zig"), @import("acp_reauth_tests.zig"), @import("auth_recovery.zig") }; // unit_tests' root is main.zig only, so reference every split-out module or its tests silently never run
@@ -212,11 +212,11 @@ pub var g_steer_queue: std.ArrayList(SteerEntry) = .empty; // completed lines
 pub var g_steer_echoed = false; // "↳ steer ›" prefix shown for the current line
 pub var g_steer_visible: std.atomic.Value(bool) = .init(false); // visible live steering row; spinner draws on the line above
 pub var g_steer_lock: std.atomic.Value(bool) = .init(false); // spin-guards g_steer_queue/g_steer_buf mutations across concurrent drainers (main reader + pool esc-watch/watchdog arms) so one submit never flushes as N entries (#129); acquire via repl_glue.steerLock
-pub var g_out: ?*Io.Writer = null; // stdout writer for steer echo (set in main)
+pub var g_out: ?*Io.Writer = null; // the root's stdout writer (set in main); only the root's turn writes it, other threads go through console.zig (ADR 0388)
 pub var g_gui_mu: Io.Mutex = .init; // serializes --json stdout across pool-thread subagent emits (guiEmit + printDelta)
-pub var g_force_interrupt = false; // Force-prompt path caused the last interrupt (Ctrl-F/double-enter).
-pub var g_thinking_fold_request: bool = false; // Ctrl-T in escPressed → fold/unfold the live Thinking block (#92)
-pub var g_thinking_open: bool = false; // a live Thinking block is on screen (gates the mouse-click fold, #92)
+pub var g_force_interrupt: std.atomic.Value(bool) = .init(false); // Force-prompt path caused the last interrupt (Ctrl-F/double-enter).
+pub var g_thinking_fold_request: std.atomic.Value(bool) = .init(false); // Ctrl-T in escPressed → fold/unfold the live Thinking block (#92)
+pub var g_thinking_open: std.atomic.Value(bool) = .init(false); // a live Thinking block is on screen (gates the mouse-click fold, #92)
 pub var g_5xx_body_buf: [600]u8 = undefined; // snippet of the last 5xx/429 error body
 pub var g_5xx_body_len: usize = 0; // 0 = no body captured
 pub var g_retry_after_ms: u64 = 0; // #retry-after: provider Retry-After (429/503) in ms, honored by request()'s throttle backoff; 0 = use our computed backoff
@@ -300,8 +300,8 @@ pub fn main(init: std.process.Init) !void {
     const client = &client_runtime.client;
     boot.mark(io, .client);
     var stdout_buf: [4096]u8 = undefined;
-    var stdout_writer = Io.File.stdout().writer(io, &stdout_buf);
-    const out = &stdout_writer.interface;
+    var stdout_writer: @import("console.zig").Stdout = .init(io, &stdout_buf); // ADR 0388: the line REPL attaches its console here; other modes keep a plain writer
+    const out = stdout_writer.register();
     g_out = out;
     const in = @import("acp_early.zig").arm(io, gpa, out, flags.positionals.items); // the one stdin reader; ACP may answer `initialize` from it before the root exists
     if (try session_start.runTitleCommand(io, gpa, arena, client, default_provider, out, flags, &invocation_budget)) return;
