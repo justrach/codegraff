@@ -13,8 +13,8 @@ extern "c" fn NSAccessibilityRoleDescription(role: *anyopaque, subrole: ?*anyopa
 
 // Children last: a closed menu heading is read without them, since asking can
 // make an app fill the menu.
-pub const names = [_][]const u8{ "AXRole", "AXSubrole", "AXRoleDescription", "AXTitle", "AXDescription", "AXHelp", "AXIdentifier", "AXPlaceholderValue", "AXValue", "AXValueDescription", "AXURL", "AXEnabled", "AXFocused", "AXSelected", "AXDisclosing", "AXRowIndexRange", "AXColumnIndexRange", "AXChildren", "AXVisibleChildren" };
-pub const A = enum { role, subrole, role_description, title, description, help, identifier, placeholder, value, value_description, url, enabled, focused, selected, disclosing, rows, columns, children, visible_children };
+pub const names = [_][]const u8{ "AXRole", "AXSubrole", "AXRoleDescription", "AXTitle", "AXDescription", "AXHelp", "AXIdentifier", "AXPlaceholderValue", "AXValue", "AXValueDescription", "AXURL", "AXEnabled", "AXFocused", "AXSelected", "AXDisclosing", "AXRowIndexRange", "AXColumnIndexRange", "AXServesAsTitleForUIElements", "AXChildren", "AXVisibleChildren" };
+pub const A = enum { role, subrole, role_description, title, description, help, identifier, placeholder, value, value_description, url, enabled, focused, selected, disclosing, rows, columns, titles, children, visible_children };
 pub const without_children = names.len - 2;
 
 pub const Values = struct {

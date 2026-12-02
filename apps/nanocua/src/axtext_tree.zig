@@ -59,6 +59,13 @@ pub const Observation = struct {
     /// The focused element's id and identity, when it has one (it may not be a line).
     focus_id: ?u32 = null,
     focus_identity: ?u64 = null,
+    /// The focused element is one of the lines, whose changes the diff shows.
+    focus_line: bool = false,
+    /// The ids the selected-elements footer lists.
+    selected_ids: []const u32 = &.{},
+    /// A repeat read writes the footer only when it says something new: the
+    /// footer of the read before it was sent, or stood for one that was.
+    footer_changed: bool = true,
 
     pub fn deinit(o: *Observation) void {
         o.arena.deinit();
@@ -81,15 +88,14 @@ pub const Observation = struct {
         try o.writeContext(w);
     }
 
-    /// The tree on a first read; afterwards what changed.
+    /// The tree on a first read; afterwards what changed, and the footer only
+    /// when it changed (the tool's description explains ~ and +).
     pub fn writeText(o: *const Observation, w: *std.Io.Writer) !void {
         switch (o.update) {
             .full => return o.writeFull(w),
-            .unchanged => try w.print("There has been no change in the accessibility tree for Window: \"{s}\".", .{o.window}),
+            .unchanged => try w.print("No change in Window: \"{s}\".", .{o.window}),
             .difference => |d| {
-                try w.print("The following is a diff from the previous accessibility tree for Window: \"{s}\"" ++
-                    " with ~ and + representing changed and added elements, respectively." ++
-                    " Removed elements are summarized by ID range.", .{o.window});
+                try w.print("Diff for Window: \"{s}\".", .{o.window});
                 if (d.removed.len > 0) {
                     try w.writeAll("\nRemoved element IDs: ");
                     for (d.removed, 0..) |r, i| {
@@ -105,6 +111,9 @@ pub const Observation = struct {
                 }
             },
         }
+        if (!o.footer_changed) return;
+        // Silence means unchanged, so a footer that went away is said once.
+        if (o.footer == .none) return w.writeAll("\nNothing is focused or selected.");
         try o.writeContext(w);
     }
 
@@ -262,8 +271,23 @@ pub fn build(gpa: std.mem.Allocator, capture: Capture, previous: ?*const Observa
         l.visible = r.visible;
     }
     try footers(&b, &obs);
-    if (prev) |p| obs.update = try diff.update(a, lines, b.additions.items, same_order, p);
+    if (prev) |p| {
+        obs.update = try diff.update(a, lines, b.additions.items, same_order, p);
+        obs.footer_changed = !sameFooter(p, &obs);
+    }
     return obs;
+}
+
+/// Whether `now`'s footer tells nothing `before`'s didn't. A focused line or a
+/// selected element keeps its id; changes to its own text are in the diff.
+fn sameFooter(before: *const Observation, now: *const Observation) bool {
+    return switch (now.footer) {
+        .none => before.footer == .none,
+        .text => |s| before.footer == .text and axtext.eql(before.footer.text, s),
+        .elements => before.footer == .elements and std.mem.eql(u32, before.selected_ids, now.selected_ids),
+        .focused => |s| before.footer == .focused and before.focus_id == now.focus_id and
+            ((before.focus_line and now.focus_line) or axtext.eql(before.footer.focused, s)),
+    };
 }
 
 /// What the text ends with: selected text, else selected elements, else the focused element.
@@ -276,6 +300,7 @@ fn footers(b: *Builder, obs: *Observation) !void {
         obs.focus_identity = f.identity;
         if (obs.identities.get(f.identity)) |pos| {
             obs.focus_id = lines[pos].id;
+            obs.focus_line = true;
             // A group shows what its line shows; anything else its own fields.
             obs.footer = .{ .focused = if (axtext.eql(f.role, "AXGroup"))
                 try std.fmt.allocPrint(b.a, "{d}{s}", .{ lines[pos].id, lines[pos].rest })
@@ -289,6 +314,7 @@ fn footers(b: *Builder, obs: *Observation) !void {
         focus_node = b.nodes.items[pos];
         obs.focus_id = lines[pos].id;
         obs.focus_identity = lines[pos].identity;
+        obs.focus_line = true;
         obs.footer = .{ .focused = try std.fmt.allocPrint(b.a, "{d}{s}", .{ lines[pos].id, lines[pos].rest }) };
     }
     // A secure field's selection is never shown.
@@ -298,8 +324,13 @@ fn footers(b: *Builder, obs: *Observation) !void {
     };
     if (b.has_menu or b.selected.items.len == 0) return;
     const texts = try b.a.alloc([]const u8, b.selected.items.len);
-    for (b.selected.items, texts) |pos, *t| t.* = try std.fmt.allocPrint(b.a, "{d}{s}", .{ lines[pos].id, lines[pos].rest });
+    const ids = try b.a.alloc(u32, b.selected.items.len);
+    for (b.selected.items, texts, ids) |pos, *t, *id| {
+        t.* = try std.fmt.allocPrint(b.a, "{d}{s}", .{ lines[pos].id, lines[pos].rest });
+        id.* = lines[pos].id;
+    }
     obs.footer = .{ .elements = texts };
+    obs.selected_ids = ids;
 }
 
 fn spelledUrl(a: std.mem.Allocator, n: *const Node) !?[]const u8 {

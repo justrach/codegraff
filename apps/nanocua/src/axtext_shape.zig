@@ -1,6 +1,7 @@
 //! What a captured tree loses before it is numbered: blank labels, decorative
 //! web images, empty unlabeled groups and lists, wrappers around one child;
-//! adjacent labels share a line. After the rules of Percepisco's format (MIT;
+//! a label that names the control after it becomes its title, and the labels
+//! of one row share a line. After the rules of Percepisco's format (MIT;
 //! see THIRD_PARTY_NOTICES.md), re-implemented and simplified: the rules that
 //! need extra accessibility calls (whether a blank element accepts focus) are
 //! decided from the fields already read. Pure.
@@ -57,7 +58,7 @@ pub fn omitted(n: *const Node) bool {
     return false;
 }
 
-/// Text adjacent labels can share; null keeps a label on its own line.
+/// Text the labels of one row can share; null keeps a label on its own line.
 fn joinable(n: *const Node) ?[]const u8 {
     if (!eql(n.role, "AXStaticText") or n.children.len > 0 or marked(n) or n.selected != null) return null;
     const v = n.value orelse return null;
@@ -69,15 +70,61 @@ fn joinable(n: *const Node) ?[]const u8 {
     };
 }
 
+/// A row or cell: the labels in it are one record's fields.
+fn holdsRecord(n: *const Node) bool {
+    return eql(n.role, "AXRow") or eql(n.role, "AXCell");
+}
+
+/// A control a label ending in a colon names when it comes right after it.
+fn control(n: *const Node) bool {
+    for ([_][]const u8{ "AXTextField", "AXTextArea", "AXComboBox", "AXPopUpButton", "AXMenuButton", "AXCheckBox", "AXSlider", "AXIncrementor", "AXDateTimeArea", "AXColorWell", "AXRadioGroup" }) |r|
+        if (eql(n.role, r)) return true;
+    return false;
+}
+
+/// The name `label` gives `next`, the sibling after it, when it labels it:
+/// the app says so (AXServesAsTitleForUIElements), or the label ends in a
+/// colon and `next` is a control. Without its colon; null when `next` has a
+/// title of its own.
+fn nameFor(label: *const Node, next: *const Node) ?[]const u8 {
+    if (!eql(label.role, "AXStaticText") or label.children.len > 0 or marked(label) or label.selected != null) return null;
+    if (!blankText(next.title)) return null;
+    const v = label.value orelse return null;
+    if (v != .string) return null;
+    const s = std.mem.trim(u8, v.string, " \t\r\n");
+    if (s.len == 0) return null;
+    const colon = s[s.len - 1] == ':';
+    const titled = label.title_for != 0 and label.title_for == next.identity;
+    if (!titled and !(colon and control(next))) return null;
+    const name = std.mem.trimEnd(u8, s[0 .. s.len - @intFromBool(colon)], " ");
+    return if (name.len == 0) null else name;
+}
+
+fn endsInColon(s: []const u8) bool {
+    const t = std.mem.trimEnd(u8, s, " \t\r\n");
+    return t.len > 0 and t[t.len - 1] == ':';
+}
+
+/// Whether `nodes[i]` can continue a row's run of labels: not one that names the control after it.
+fn continuesRun(nodes: []const Node, i: usize) bool {
+    if (i >= nodes.len or joinable(&nodes[i]) == null) return false;
+    return i + 1 >= nodes.len or nameFor(&nodes[i], &nodes[i + 1]) == null;
+}
+
 pub const Shaper = struct {
     a: std.mem.Allocator,
 
     /// `nodes` shaped, as the children of `parent` (null: the roots).
     pub fn shape(s: Shaper, nodes: []const Node, parent: ?*const Node) ![]const Node {
+        return s.shapeIn(nodes, parent, if (parent) |p| holdsRecord(p) else false);
+    }
+
+    /// `in_row`: inside a row or cell, through plain groups only.
+    fn shapeIn(s: Shaper, nodes: []const Node, parent: ?*const Node, in_row: bool) ![]const Node {
         var out: std.ArrayList(Node) = .empty;
         for (nodes) |raw| {
             var n = raw;
-            n.children = try s.shape(raw.children, &raw);
+            n.children = try s.shapeIn(raw.children, &raw, holdsRecord(&raw) or (in_row and unlabeledGroup(&raw)));
             if (omitted(&n)) continue;
             if (unlabeledGroup(&n)) {
                 // One child: the wrapper goes. Several, inside another plain group: they move up.
@@ -92,29 +139,44 @@ pub const Shaper = struct {
             }
             try out.append(s.a, n);
         }
-        return s.join(out.items);
+        return s.join(out.items, in_row);
     }
 
-    /// Adjacent labels as one, keeping the first's identity, values joined by a space.
-    fn join(s: Shaper, nodes: []Node) ![]const Node {
+    /// A label that names the control after it becomes that control's title.
+    /// In a row, adjacent labels are one, keeping the first's identity, values
+    /// joined by a space. Elsewhere only a label ending in a colon shares a
+    /// line, with the one plain label after it ("From:" and its sender):
+    /// without the text's layout, a status line and the next field's label
+    /// look alike, so no other two labels join.
+    fn join(s: Shaper, nodes: []Node, in_row: bool) ![]const Node {
         var out: std.ArrayList(Node) = .empty;
         var i: usize = 0;
         while (i < nodes.len) {
             var first = nodes[i];
             i += 1;
+            if (i < nodes.len) if (nameFor(&first, &nodes[i])) |name| {
+                var named = nodes[i];
+                named.title = name;
+                try out.append(s.a, named);
+                i += 1;
+                continue;
+            };
             const lead = joinable(&first) orelse {
                 try out.append(s.a, first);
                 continue;
             };
-            if (i >= nodes.len or joinable(&nodes[i]) == null) {
+            var end = i;
+            if (in_row) {
+                while (continuesRun(nodes, end)) end += 1;
+            } else if (endsInColon(lead) and continuesRun(nodes, i) and !endsInColon(joinable(&nodes[i]).?)) end = i + 1;
+            if (end == i) {
                 try out.append(s.a, first);
                 continue;
             }
             var text: std.ArrayList(u8) = .empty;
             try text.appendSlice(s.a, try valueText(s.a, first.value.?, lead));
-            while (i < nodes.len) : (i += 1) {
-                const next = joinable(&nodes[i]) orelse break;
-                const t = try valueText(s.a, nodes[i].value.?, next);
+            while (i < end) : (i += 1) {
+                const t = try valueText(s.a, nodes[i].value.?, joinable(&nodes[i]).?);
                 if (t.len == 0) continue;
                 if (text.items.len > 0) try text.append(s.a, ' ');
                 try text.appendSlice(s.a, t);

@@ -1,6 +1,8 @@
 //! The compact tree's text, golden: three examples from Percepisco's own tests
-//! (MIT; see THIRD_PARTY_NOTICES.md) re-typed as fixtures, which this format
-//! must reproduce byte for byte, then each element rule on made-up trees.
+//! (MIT; see THIRD_PARTY_NOTICES.md) re-typed as fixtures, then each element
+//! rule on made-up trees. A whole tree matches the reference byte for byte; a
+//! repeat read opens with a shorter line and repeats no unchanged footer, where
+//! the reference explains ~ and + and repeats the footer every time (ADR 0395).
 const std = @import("std");
 const axtext = @import("axtext.zig");
 const axtree = @import("axtext_tree.zig");
@@ -103,7 +105,8 @@ test "Percepisco example 2: opening a context menu, as a diff" {
     const again: Node = .{ .role = "AXStaticText", .role_description = "text", .value = .{ .string = "VirtualBuddy" }, .identity = 30 };
     const sharing: Node = .{ .role = "AXMenuButton", .role_description = "menu button", .title = "Window sharing", .identity = 31 };
     const text = try r.read(.{ .app = "VirtualBuddy", .window = "VirtualBuddy", .roots = &.{ library(&.{ scroll_with_menu, toolbar, again, sharing }), menu_bar } }, .{});
-    try std.testing.expectEqualStrings("The following is a diff from the previous accessibility tree for Window: \"VirtualBuddy\" with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.\n" ++
+    // The focus is where it was, so no footer.
+    try std.testing.expectEqualStrings("Diff for Window: \"VirtualBuddy\".\n" ++
         "Removed element IDs: 6-9\n" ++
         "+\t\t17 menu Secondary Actions: Cancel\n" ++
         "+\t\t\t18 Show in Finder, ID: folder\n" ++
@@ -112,8 +115,7 @@ test "Percepisco example 2: opening a context menu, as a diff" {
         "+\t\t\t21 Rename, ID: menuAction:\n" ++
         "+\t\t\t22 Move to Trash, ID: menuAction:\n" ++
         "+\t23 text VirtualBuddy\n" ++
-        "+\t24 menu button Window sharing\n" ++
-        "The focused UI element is 0 standard window VirtualBuddy, ID: library, Secondary Actions: Raise", text);
+        "+\t24 menu button Window sharing", text);
 }
 
 fn libraryWindow(children: []const Node) Node {
@@ -131,7 +133,7 @@ test "Percepisco example 3: removed ranges, and changes in display order" {
     renamed.title = "Renamed";
     renamed.focused = true;
     const text = try r.read(.{ .app = "Example", .window = "Library", .roots = &.{libraryWindow(&.{ items[1], renamed, button(200, "New") })} }, .{});
-    try std.testing.expectEqualStrings("The following is a diff from the previous accessibility tree for Window: \"Library\" with ~ and + representing changed and added elements, respectively. Removed elements are summarized by ID range.\n" ++
+    try std.testing.expectEqualStrings("Diff for Window: \"Library\".\n" ++
         "Removed element IDs: 1, 3, 6\n" ++
         "~\t4 button Renamed\n" ++
         "~\t5 button New\n" ++
@@ -226,7 +228,8 @@ test "secure fields show a mask, never their text or selection" {
 
 test "collections: the slice read, against the first hundred items" {
     try expectLine("0 outline Description: list view, ID: ListView (showing 20-36 of 100 items)", .{ .role = "AXOutline", .role_description = "outline", .description = "list view", .identifier = "ListView", .visible = axtext.Visible.init(20, 36, 100, "AXOutline") });
-    try expectLine("0 table Jobs (showing 47-52 of 100 items)", .{ .role = "AXTable", .role_description = "table", .title = "Jobs", .visible = axtext.Visible.init(47, 52, 1000, "AXTable") });
+    // The reference prints "of 100 items" here; the true count is printed instead.
+    try expectLine("0 table Jobs (showing 47-52 of 1000 items)", .{ .role = "AXTable", .role_description = "table", .title = "Jobs", .visible = axtext.Visible.init(47, 52, 1000, "AXTable") });
     try expectLine("0 table Jobs", .{ .role = "AXTable", .role_description = "table", .title = "Jobs", .visible = axtext.Visible.init(98, 103, 1000, "AXTable") });
     try expectLine("0 grid (showing 95-116 of 128 items)", .{ .role = "AXGrid", .role_description = "grid", .visible = axtext.Visible.init(95, 116, 128, "AXGrid") });
     try expectLine("0 tab group (showing 103-129 of 129 items)", .{ .role = "AXOpaqueProviderGroup", .role_description = "tab group", .visible = axtext.Visible.init(103, 129, 129, "AXOpaqueProviderGroup") });
@@ -236,6 +239,12 @@ test "collections: the slice read, against the first hundred items" {
         defer gpa.free(l);
         try std.testing.expectEqual(total == 499, std.mem.indexOf(u8, l, "(showing") != null);
     }
+}
+
+test "a long collection's slice states its true total, never the hundred it is measured against" {
+    // A 200-row table at its top, 22 rows on screen.
+    try expectLine("0 table Messages (showing 0-22 of 200 items)", .{ .role = "AXTable", .role_description = "table", .title = "Messages", .visible = axtext.Visible.init(0, 22, 200, "AXTable") });
+    try expectLine("0 list (showing 0-100 of 101 items)", .{ .role = "AXList", .role_description = "list", .visible = axtext.Visible.init(0, 100, 101, "AXList") });
 }
 
 test "addresses: no http scheme or www, other schemes kept, one shared budget" {

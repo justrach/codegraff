@@ -57,7 +57,8 @@ pub const Tool = enum {
             \\interactive_only omits static text; use only for navigation, not reading results or verification.
             \\format:"compact" writes the focused window and menu bar as tab-indented `<id> <role> (<traits>) <details>`
             \\lines; the id is the ref. Later compact reads of the same app say only what changed (~ changed, + added,
-            \\removed ids), and unchanged ids stay valid; diff:false sends the whole tree again.
+            \\removed ids) and repeat the focus or selection only when it changed; unchanged ids stay valid;
+            \\diff:false sends the whole tree again.
             ++ guidance,
             .screenshot =>
             \\A JPEG of an app's main window, even behind other windows (pid or app; else the app you last read).
