@@ -86,6 +86,44 @@ test "qualified route keeps the selected provider and credential" {
     try std.testing.expect(seatFor(keys, "openai/not-in-catalog") == .unknown);
 }
 
+test "chatgpt/ seats the ChatGPT plan; a bare id prefers that plan when signed in" {
+    const original = pricing.active_model_table;
+    defer pricing.active_model_table = original;
+    pricing.active_model_table = &.{
+        .{ .provider = "chatgpt-new", .name = "gpt-6.2-sol", .context = 500_000 },
+        .{ .provider = "codex", .name = "gpt-6.2-sol", .context = 500_000 },
+        .{ .provider = "openai", .name = "gpt-6.2-sol", .context = 1_050_000 },
+    };
+    var both: provider_mod.Keys = .{ .values = @splat(null) };
+    try std.testing.expect(both.set("chatgpt-new", "plan-token", .login));
+    try std.testing.expect(both.set("openai", "sk-rejected", .stored));
+
+    const alias = seatFor(both, "chatgpt/gpt-6.2-sol");
+    try std.testing.expectEqualStrings("chatgpt-new", alias.seat.pid);
+    try std.testing.expectEqual(provider_mod.Keys.CredentialSource.login, alias.seat.source);
+    try std.testing.expectEqual(pricing.Billing.sub, alias.seat.billing);
+    const cased = seatFor(both, "ChatGPT/gpt-6.2-sol");
+    try std.testing.expectEqualStrings("chatgpt-new", cased.seat.pid);
+    const new_id = seatFor(both, "chatgpt-new/gpt-6.2-sol");
+    try std.testing.expectEqualStrings("chatgpt-new", new_id.seat.pid);
+
+    const bare_signed_in = seatFor(both, "gpt-6.2-sol");
+    try std.testing.expectEqualStrings("chatgpt-new", bare_signed_in.seat.pid);
+    try std.testing.expectEqual(pricing.Billing.sub, bare_signed_in.seat.billing);
+
+    const openai = seatFor(both, "openai/gpt-6.2-sol");
+    try std.testing.expectEqualStrings("openai", openai.seat.pid);
+    try std.testing.expectEqual(provider_mod.Keys.CredentialSource.stored, openai.seat.source);
+    try std.testing.expect(openai.seat.billing != .sub);
+
+    var api_only: provider_mod.Keys = .{ .values = @splat(null) };
+    try std.testing.expect(api_only.set("openai", "sk-rejected", .stored));
+    const bare_api = seatFor(api_only, "gpt-6.2-sol");
+    try std.testing.expectEqualStrings("openai", bare_api.seat.pid);
+    try std.testing.expectEqual(provider_mod.Keys.CredentialSource.stored, bare_api.seat.source);
+    try std.testing.expect(seatFor(api_only, "chatgpt/gpt-6.2-sol") == .no_credential);
+}
+
 pub fn billingLabel(b: pricing.Billing) []const u8 {
     return switch (b) {
         .sub => "subscription, flat-rate",

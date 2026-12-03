@@ -78,6 +78,13 @@ test "catalog selection is provider-driven rather than catalog-specific" {
     try std.testing.expect(queryMayUse("kimi", "kimi 3.1 pro"));
     try std.testing.expect(!queryMayUse("codegraff", "k3"));
     try std.testing.expect(queryMayUse("codegraff", "future-router-rollout"));
+    try std.testing.expectEqualStrings("chatgpt-new", explicitProvider("chatgpt").?);
+    try std.testing.expectEqualStrings("chatgpt-new", explicitProvider("chatgpt/gpt-6.2-sol").?);
+    try std.testing.expectEqualStrings("chatgpt-new", explicitProvider("ChatGPT/gpt-6.2-sol").?);
+    try std.testing.expectEqualStrings("openai", explicitProvider("openai/gpt-6.2-sol").?);
+    try std.testing.expectEqualStrings("codex", explicitProvider("codex/gpt-6.2-sol").?);
+    try std.testing.expect(queryMayUse("chatgpt-new", "chatgpt/gpt-6.2-sol"));
+    try std.testing.expect(!queryMayUse("openai", "chatgpt/gpt-6.2-sol"));
 
     var keys: provider.Keys = .{ .values = @splat(null) };
     for (provider.provider_specs, &keys.values) |spec, *value| {

@@ -132,7 +132,7 @@ pub fn qualifiedProvider(keys: provider_mod.Keys, query: []const u8) error{ Miss
     // Key first: a dynamic router's rows are only in the table once its
     // catalog loaded, which needs the key, so a missing credential would
     // otherwise surface as an unknown model.
-    const p = try keys.providerById(pid, model);
+    const p = try keys.providerById(spec.id, model);
     if (!keys_cli.isLocalUrl(spec.url) and !catalog_selection.acceptsExplicitModel(spec, model)) return error.UnknownModel;
     return p;
 }
@@ -157,6 +157,26 @@ test "qualified startup model keeps its catalog provider and validates the exact
     try std.testing.expectError(error.MissingKey, qualifiedProvider(keys, "xiaomi/mimo-v2.6-pro-ultraspeed"));
     // Keyless router whose catalog never loaded: report the credential, not the row.
     try std.testing.expectError(error.MissingKey, qualifiedProvider(keys, "openrouter/xiaomi/not-in-baked-table"));
+}
+
+test "chatgpt/ is the ChatGPT subscription route; openai/ stays the API key" {
+    var keys: provider_mod.Keys = .{ .values = @splat(null) };
+    try std.testing.expect(keys.set("chatgpt-new", "plan-token", .login));
+    try std.testing.expect(keys.set("openai", "sk-rejected", .stored));
+    const plan = (try qualifiedProvider(keys, "chatgpt/gpt-6.2-sol")).?;
+    try std.testing.expectEqualStrings("chatgpt-new", plan.id);
+    try std.testing.expectEqualStrings("gpt-6.2-sol", plan.model);
+    try std.testing.expectEqual(provider_mod.Keys.CredentialSource.login, plan.source);
+    const cased = (try qualifiedProvider(keys, "ChatGPT/gpt-6.2-sol")).?;
+    try std.testing.expectEqualStrings("chatgpt-new", cased.id);
+    const api = (try qualifiedProvider(keys, "openai/gpt-6.2-sol")).?;
+    try std.testing.expectEqualStrings("openai", api.id);
+    try std.testing.expectEqual(provider_mod.Keys.CredentialSource.stored, api.source);
+    try std.testing.expect((try qualifiedProvider(keys, "gpt-6.2-sol")) == null);
+    try std.testing.expectError(error.UnknownModel, qualifiedProvider(keys, "chatgpt/"));
+    var openai_only: provider_mod.Keys = .{ .values = @splat(null) };
+    try std.testing.expect(openai_only.set("openai", "sk-rejected", .stored));
+    try std.testing.expectError(error.MissingKey, qualifiedProvider(openai_only, "chatgpt/gpt-6.2-sol"));
 }
 
 /// Whether one stored credential can affect an explicit startup selection:
@@ -391,7 +411,7 @@ pub fn resolveKeysOptional(io: Io, gpa: Allocator, arena: Allocator, environ_map
     var default_provider = keys.defaultProvider() catch return null;
     var stale_saved_model: ?[]const u8 = null;
     var preferred_provider: ?[]const u8 = null;
-    // `--model <name|provider>` pins the startup model (same resolution as /model).
+    // `--model <name|provider|provider/model>` pins the startup model (same as /model).
     if (model_flag) |mname| pick: {
         if (provider_mod.specFor(mname)) |spec| {
             const model = pricing.providerDefaultModel(spec.id, spec.default_model);

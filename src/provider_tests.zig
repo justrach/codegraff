@@ -107,3 +107,114 @@ test "Keys.build: GRAFF_VERCEL_URL rewires only the Vercel endpoint" {
     const zai = try all.providerById("zai", "glm-5.3");
     try std.testing.expectEqualStrings("https://api.z.ai/api/paas/v4/chat/completions", zai.url);
 }
+
+test "Provider.compactAt: auto-compacts at 80% of the context window (long-horizon trigger)" {
+    const big = Provider{ .id = "x", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "m", .context = 1_000_000 };
+    try std.testing.expectEqual(@as(u64, 800_000), big.compactAt());
+    const small = Provider{ .id = "x", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "m", .context = 200_000 };
+    try std.testing.expectEqual(@as(u64, 160_000), small.compactAt());
+    const zero = Provider{ .id = "x", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "m", .context = 0 };
+    try std.testing.expectEqual(@as(u64, 0), zero.compactAt());
+}
+
+test "Provider.nearContextLimit: destructive recovery starts at 95% without overflow math" {
+    const p: Provider = .{ .id = "x", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "x", .context = 100_000 };
+    try std.testing.expect(!p.nearContextLimit(94_999));
+    try std.testing.expect(p.nearContextLimit(95_000));
+    try std.testing.expect(p.nearContextLimit(std.math.maxInt(u64)));
+    var unknown = p;
+    unknown.context = 0;
+    try std.testing.expect(!unknown.nearContextLimit(std.math.maxInt(u64)));
+}
+
+test "Keys.providerFor: known model, claude/gateway fallbacks, missing key" {
+    const all = Keys{ .values = @splat("k") };
+    const none = Keys{ .values = @splat(null) };
+    try std.testing.expectEqualStrings("anthropic", (try all.providerFor("claude-does-not-exist")).id);
+    try std.testing.expectEqualStrings("codegraff", (try all.providerFor("totally-made-up-model")).id);
+    try std.testing.expectEqualStrings("gpt-5.5", (try all.providerFor("gpt-5.5")).model);
+    try std.testing.expectError(error.MissingKey, none.providerFor("claude-opus-4-8"));
+}
+
+test "Keys.defaultProvider: first keyed provider on its default model" {
+    const all = Keys{ .values = @splat("k") };
+    const p = try all.defaultProvider();
+    try std.testing.expectEqualStrings("anthropic", p.id); // anthropic leads provider_specs
+    try std.testing.expectEqualStrings("claude-opus-5-5", p.model);
+    const none = Keys{ .values = @splat(null) };
+    try std.testing.expectError(error.MissingKey, none.defaultProvider());
+}
+
+test "workspace router behaves like an additional provider" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const saved_router = provider_mod.additional_router;
+    const saved_models = pricing.active_model_table;
+    defer {
+        provider_mod.additional_router = saved_router;
+        pricing.active_model_table = saved_models;
+    }
+    provider_mod.additional_router = .{
+        .id = "myrouter",
+        .display_name = "My Router",
+        .kind = .openai,
+        .auth = .bearer,
+        .url = "https://router.example.com/v1/chat/completions",
+        .env_key = "MYROUTER_API_KEY",
+        .default_model = "example/model",
+        .catalog = .openai,
+        .models_url = "https://router.example.com/v1/models",
+    };
+    const rows = [_]pricing.ModelInfo{
+        .{ .provider = "myrouter", .name = "example/model", .context = 200_000 },
+    };
+    try std.testing.expect(pricing.activateProviderModels(arena_state.allocator(), "myrouter", &rows));
+
+    var keys: Keys = .{ .values = @splat(null) };
+    try std.testing.expect(keys.set("myrouter", "token", .session));
+    try std.testing.expectEqualStrings("token", keys.get("myrouter").?);
+    try std.testing.expectEqual(Keys.CredentialSource.session, keys.source("myrouter"));
+    const explicit = try keys.providerById("myrouter", "example/model");
+    try std.testing.expectEqualStrings("https://router.example.com/v1/chat/completions", explicit.url);
+    try std.testing.expectEqualStrings("myrouter", (try keys.providerFor("example/model")).id);
+    try std.testing.expectEqualStrings("myrouter", (try keys.defaultProvider()).id);
+    var ids: [provider_specs.len + 1][]const u8 = undefined;
+    const serving = provider_mod.catalogProvidersFor(&ids, "example/model");
+    try std.testing.expectEqualStrings("myrouter", serving[0]);
+}
+
+test "codegraff Claude builds as the native Messages wire, bearer auth" {
+    const keys: Keys = .{ .values = @splat("k") };
+    const spec = provider_mod.specFor("codegraff").?;
+    const p = keys.build(spec, "k", "claude-opus-5-5");
+    try std.testing.expectEqual(Provider.Kind.anthropic, p.kind);
+    try std.testing.expectEqual(Provider.Auth.bearer, p.auth);
+    try std.testing.expectEqualStrings(@import("provider_codegraff.zig").messages_url, p.url);
+    try std.testing.expectEqualStrings("claude-opus-5-5", p.model);
+    const g = keys.build(spec, "k", "gpt-6-sol");
+    try std.testing.expectEqual(Provider.Kind.responses, g.kind);
+    const m = keys.build(spec, "k", "mimo-v2.6-pro");
+    try std.testing.expectEqual(Provider.Kind.openai, m.kind);
+    const switched = g.withModel("claude-sonnet-5-5");
+    try std.testing.expectEqual(Provider.Kind.anthropic, switched.kind);
+    try std.testing.expectEqualStrings(@import("provider_codegraff.zig").messages_url, switched.url);
+}
+
+test "chatgpt is a prefix alias for chatgpt-new; openai is not" {
+    try std.testing.expectEqualStrings("chatgpt-new", provider_mod.canonicalId("chatgpt"));
+    try std.testing.expectEqualStrings("chatgpt-new", provider_mod.canonicalId("ChatGPT"));
+    try std.testing.expectEqualStrings("openai", provider_mod.canonicalId("openai"));
+    try std.testing.expectEqualStrings("chatgpt-new", provider_mod.specFor("chatgpt").?.id);
+    try std.testing.expectEqualStrings("chatgpt-new", provider_mod.specFor("CHATGPT").?.id);
+    try std.testing.expectEqualStrings("openai", provider_mod.specFor("openai").?.id);
+    try std.testing.expect(provider_mod.specFor("chatgptt") == null);
+
+    var keys: Keys = .{ .values = @splat(null) };
+    try std.testing.expect(keys.set("chatgpt", "plan-token", .login));
+    try std.testing.expectEqualStrings("plan-token", keys.get("chatgpt-new").?);
+    try std.testing.expectEqualStrings("plan-token", keys.get("chatgpt").?);
+    try std.testing.expectEqual(Keys.CredentialSource.login, keys.source("ChatGPT"));
+    const seated = try keys.providerById("chatgpt", "gpt-6.2-sol");
+    try std.testing.expectEqualStrings("chatgpt-new", seated.id);
+    try std.testing.expectEqualStrings("gpt-6.2-sol", seated.model);
+}
