@@ -276,6 +276,7 @@ pub fn buildRootAgent(
         }
     }
     presence.noteLabelsFrom(io, gpa, arena, root.session_title, root.session_name);
+    @import("job_orphan_preview.zig").start(io); // #941: previews whose session is gone
     @import("presence_accord.zig").listen(io, gpa, presence.registryPath());
     if (flags.eval_cmd_flag) |c| root.eval_cmd = try arena.dupe(u8, c);
     // #502: --output-schema (inline JSON or @file) → structured outputs.
