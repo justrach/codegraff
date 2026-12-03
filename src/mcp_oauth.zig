@@ -23,6 +23,8 @@ const EndpointSet = struct {
     token: []const u8,
     registration: []const u8,
     scope: []const u8 = "",
+    /// RFC 8707 resource indicator the server advertised; "" = the transport URL.
+    audience: []const u8 = "",
 };
 
 const ClientInfo = struct {
@@ -159,8 +161,7 @@ fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8) 
     else
         fetchJson(io, gpa, arena, try discovery.protectedMetadataUrl(arena, resource_url)) catch
             try fetchJson(io, gpa, arena, try discovery.rootProtectedMetadataUrl(arena, resource_url));
-    const advertised_resource = stringField(resource_metadata, "resource") orelse return error.ResourceMetadataMismatch;
-    if (!std.mem.eql(u8, advertised_resource, resource_url)) return error.ResourceMetadataMismatch;
+    const audience = try discovery.boundResource(stringField(resource_metadata, "resource"), resource_url);
 
     const servers = resource_metadata.get("authorization_servers") orelse return error.MissingAuthorizationServer;
     if (servers != .array or servers.array.items.len == 0) return error.MissingAuthorizationServer;
@@ -195,6 +196,7 @@ fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8) 
         }
     }
     endpoints.scope = scope;
+    endpoints.audience = audience;
     return endpoints;
 }
 
@@ -323,13 +325,7 @@ fn secureWindowsCredentials(io: Io, dir: []const u8, path: []const u8) !void {
     // Zig 0.16 does not implement chmod on Windows. Remove inherited ACLs and
     // grant full control only to the file owner, using a fixed SID and a
     // hash-only basename so no shell or user-controlled command text is used.
-    const argv: []const []const u8 = &.{
-        "icacls.exe",
-        std.fs.path.basename(path),
-        "/inheritance:r",
-        "/grant:r",
-        "*S-1-3-4:F",
-    };
+    const argv: []const []const u8 = &.{ "icacls.exe", std.fs.path.basename(path), "/inheritance:r", "/grant:r", "*S-1-3-4:F" };
     var child = try std.process.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = dir },
@@ -350,6 +346,7 @@ fn writeCredentials(io: Io, arena: Allocator, home: []const u8, resource_url: []
     const path = try credentialPath(arena, home, resource_url);
     var obj: std.json.ObjectMap = .empty;
     try obj.put(arena, "resource", .{ .string = resource_url });
+    try obj.put(arena, "audience", .{ .string = endpoints.audience });
     try obj.put(arena, "issuer", .{ .string = endpoints.issuer });
     try obj.put(arena, "authorization_endpoint", .{ .string = endpoints.authorization });
     try obj.put(arena, "token_endpoint", .{ .string = endpoints.token });
@@ -401,7 +398,7 @@ fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server
     try authorization_fields.append(arena, .{ "code_challenge_method", "S256" });
     try authorization_fields.append(arena, .{ "state", state });
     if (endpoints.scope.len != 0) try authorization_fields.append(arena, .{ "scope", endpoints.scope });
-    try authorization_fields.append(arena, .{ "resource", resource_url });
+    try authorization_fields.append(arena, .{ "resource", endpoints.audience });
     const query = try formEncode(arena, authorization_fields.items);
     const authorization_url = try std.fmt.allocPrint(arena, "{s}{c}{s}", .{
         endpoints.authorization,
@@ -436,7 +433,7 @@ fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server
         .{ "code", code },
         .{ "redirect_uri", redirect_uri },
         .{ "code_verifier", verifier },
-        .{ "resource", resource_url },
+        .{ "resource", endpoints.audience },
         .{ "client_secret", client.secret },
     };
     const field_count: usize = if (client.secret.len == 0) fields.len - 1 else fields.len;
@@ -480,6 +477,7 @@ fn readStored(io: Io, arena: Allocator, path: []const u8, resource_url: []const 
             .token = token_ep,
             .registration = stringField(obj, "registration_endpoint") orelse "",
             .scope = stringField(obj, "scope") orelse "",
+            .audience = stringField(obj, "audience") orelse "",
         },
         .client = .{
             .id = stringField(obj, "client_id") orelse "",
@@ -521,7 +519,7 @@ pub fn loadAccessTokenWithPost(io: Io, gpa: Allocator, arena: Allocator, home: [
         .{ "grant_type", "refresh_token" },
         .{ "client_id", cur.client.id },
         .{ "refresh_token", cur.tokens.refresh },
-        .{ "resource", resource_url },
+        .{ "resource", if (cur.endpoints.audience.len != 0) cur.endpoints.audience else resource_url },
         .{ "client_secret", cur.client.secret },
     };
     const field_count: usize = if (cur.client.secret.len == 0) fields.len - 1 else fields.len;

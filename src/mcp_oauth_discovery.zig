@@ -49,6 +49,23 @@ pub fn rootProtectedMetadataUrl(arena: Allocator, resource_url: []const u8) ![]c
 }
 
 /// RFC 8414 section 3: issuer paths follow the well-known component.
+/// The RFC 8707 resource indicator to request tokens for. A server may
+/// advertise a resource identifier that is a parent of its transport URL
+/// (same origin, path prefix on a segment boundary): the token is then still
+/// bound to the origin it is sent to. Anything else is a mismatch.
+pub fn boundResource(advertised: ?[]const u8, transport_url: []const u8) ![]const u8 {
+    const resource = advertised orelse return error.ResourceMetadataMismatch;
+    if (std.mem.eql(u8, resource, transport_url)) return resource;
+    if (std.mem.indexOfAny(u8, resource, "?#") != null) return error.ResourceMetadataMismatch;
+    const parent = splitOrigin(resource) catch return error.ResourceMetadataMismatch;
+    const child = splitOrigin(transport_url) catch return error.ResourceMetadataMismatch;
+    if (!std.ascii.eqlIgnoreCase(parent.origin, child.origin)) return error.ResourceMetadataMismatch;
+    const prefix = std.mem.trimEnd(u8, parent.path, "/");
+    if (!std.mem.startsWith(u8, child.path, prefix)) return error.ResourceMetadataMismatch;
+    if (child.path.len != prefix.len and child.path[prefix.len] != '/') return error.ResourceMetadataMismatch;
+    return resource;
+}
+
 pub fn authorizationMetadataUrl(arena: Allocator, issuer: []const u8) ![]const u8 {
     const p = try splitOrigin(issuer);
     return std.fmt.allocPrint(arena, "{s}/.well-known/oauth-authorization-server{s}", .{
@@ -282,4 +299,24 @@ test "PKCE metadata requires exact S256 array member" {
     try std.testing.expect(supportsS256(good));
     try std.testing.expect(!supportsS256(wrong_case));
     try std.testing.expect(!supportsS256(wrong_type));
+}
+
+test "advertised resource (#1982): a same-origin parent of the transport URL is accepted" {
+    const url = "https://mcp.example/mcp";
+    try std.testing.expectEqualStrings(url, try boundResource(url, url));
+    try std.testing.expectEqualStrings("https://mcp.example", try boundResource("https://mcp.example", url));
+    try std.testing.expectEqualStrings("https://mcp.example/", try boundResource("https://mcp.example/", url));
+    try std.testing.expectEqualStrings("https://MCP.example/mcp/", try boundResource("https://MCP.example/mcp/", url));
+    try std.testing.expectEqualStrings("https://mcp.example/a", try boundResource("https://mcp.example/a", "https://mcp.example/a/b?x=1"));
+
+    const mismatch = error.ResourceMetadataMismatch;
+    try std.testing.expectError(mismatch, boundResource(null, url));
+    try std.testing.expectError(mismatch, boundResource("https://other.example", url));
+    try std.testing.expectError(mismatch, boundResource("https://mcp.example:8443", url));
+    try std.testing.expectError(mismatch, boundResource("https://mcp.example.evil.test", url));
+    try std.testing.expectError(mismatch, boundResource("http://mcp.example", url));
+    try std.testing.expectError(mismatch, boundResource("https://mcp.example/mc", url)); // not a segment boundary
+    try std.testing.expectError(mismatch, boundResource("https://mcp.example/mcp/v2", url)); // a child, not a parent
+    try std.testing.expectError(mismatch, boundResource("https://mcp.example/other", url));
+    try std.testing.expectError(mismatch, boundResource("https://mcp.example?x=1", url));
 }
