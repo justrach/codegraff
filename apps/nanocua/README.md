@@ -212,7 +212,9 @@ The [utility comparison](evals/utility/README.md) checks whether compact reads
 still let an agent finish tasks, not just whether they produce fewer bytes.
 Build its isolated formatter with `zig build utility-eval`; its offline tests
 and opt-in Codegraff runs cover five stateful synthetic tasks across five read
-policies. No part of that benchmark drives the desktop.
+policies. No part of that benchmark drives the desktop. Its
+[live comparison](evals/utility/LIVE.md) of the lines and compact formats does:
+`zig build live-eval` builds a driver confined to the eval's own fixture app.
 
 macOS keeps permissions across updates only for an app signed by the same
 identity. Set `CODESIGN_IDENTITY` for `package.sh`; an ad hoc build is asked again
