@@ -34,7 +34,10 @@ with socket.socket() as listener:
             conn.close()
         except socket.timeout:
             pass
-        print('preview heartbeat', flush=True)
+        try:
+            print('preview heartbeat', flush=True)
+        except OSError:
+            pass    # the session that read this pipe is gone
 """
 
 
@@ -46,7 +49,7 @@ def is_listening(port):
         return False
 
 
-def run(binary, app_writer=False):
+def run(binary, app_writer=False, orphan=False):
     with tempfile.TemporaryDirectory(prefix='graff-preview-expiry-') as home:
         work = Path(home)
         (work / 'listener.py').write_text(LISTENER)
@@ -103,7 +106,24 @@ def run(binary, app_writer=False):
                         state = json.loads((work / 'listener.json').read_text())
                     except (FileNotFoundError, json.JSONDecodeError):
                         time.sleep(.05)
-                if app_writer:
+                if orphan:
+                    # The owning session dies without its defers; a second
+                    # session applies the recorded zero (ADR 0389).
+                    proc.kill()
+                    proc.wait(timeout=5)
+                    time.sleep(1)
+                    assert is_listening(state['port']), 'preview died with its session'
+                    record(0)
+                    time.sleep(5)   # the grace passes with no session running
+                    assert is_listening(state['port']), 'nothing should have stopped it yet'
+                    proc = subprocess.Popen([binary, '--json', '--yolo', '--old', '--model', 'vercel'],
+                                            cwd=home, env=env, stdin=subprocess.PIPE,
+                                            stdout=logs, stderr=logs, text=True)
+                    deadline = time.monotonic() + 15
+                    while is_listening(state['port']) and time.monotonic() < deadline:
+                        time.sleep(.2)
+                    assert not is_listening(state['port']), 'a later session never stopped the orphaned preview'
+                elif app_writer:
                     record(1)       # the app writes once per change, never refreshes
                     time.sleep(7)   # an open tab outlives the grace on an old file
                     assert is_listening(state['port']), 'preview died with a tab open'
@@ -150,3 +170,5 @@ if __name__ == '__main__':
         print('PASS preview expiry preserves active and unknown consumers and stops after continuous empty grace')
         run(binary, app_writer=True)
         print('PASS preview expiry stops after the grace from a zero the app recorded once')
+        run(binary, orphan=True)
+        print('PASS a later session stops an orphaned preview from its recorded zero')

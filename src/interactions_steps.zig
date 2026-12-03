@@ -25,7 +25,11 @@ pub fn userInput(arena: Allocator, text: []const u8) !Value {
 pub fn functionResult(arena: Allocator, call_id: []const u8, name: []const u8, text: []const u8) !Value {
     var part: std.json.ObjectMap = .empty;
     try part.put(arena, "type", .{ .string = "text" });
-    try part.put(arena, "text", .{ .string = try arena.dupe(u8, text) });
+    // An empty text part is rejected ("file data and URI are both empty"),
+    // so an empty result (an empty file, a silent command) uses the shared
+    // placeholder like every other wire.
+    const body = if (text.len == 0) @import("messages.zig").empty_result else text;
+    try part.put(arena, "text", .{ .string = try arena.dupe(u8, body) });
     var result = std.json.Array.init(arena);
     try result.append(.{ .object = part });
     var obj: std.json.ObjectMap = .empty;
@@ -313,6 +317,9 @@ test "userInput and functionResult build the shapes the endpoint requires" {
     try std.testing.expect(list == .array);
     try std.testing.expectEqualStrings("text", list.array.items[0].object.get("type").?.string);
     try std.testing.expectEqualStrings("out", list.array.items[0].object.get("text").?.string);
+    // An empty result never rides as an empty text part.
+    const empty = try functionResult(arena, "call_2", "read_file", "");
+    try std.testing.expectEqualStrings("(no output)", empty.object.get("result").?.array.items[0].object.get("text").?.string);
 }
 
 test "assistantText concatenates model_output text and ignores thoughts" {

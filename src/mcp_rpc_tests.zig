@@ -300,6 +300,28 @@ test "probeStdio: a server that answers with a modern version list negotiates mo
     try std.testing.expect(spawned.server.probe_fallback == null);
 }
 
+test "finishModernStdio (#1983): tools/list carries the modern envelope" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // /bin/sh
+    const io = std.testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    // A strict modern server: the envelope is required on every request.
+    var spawned = try spawnReplying(a, io,
+        \\read line; case "$line" in
+        \\*'"method":"tools/list"'*'"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"'*clientCapabilities*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}';;
+        \\*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"missing _meta"}}';;
+        \\esac; cat >/dev/null
+    );
+    defer mcp_stdio.stopChild(io, &spawned.child);
+
+    const listed = try mcp_rpc.finishModernStdio(spawned.server, a, a, io);
+    try std.testing.expectEqual(mcp_rpc.Era.modern, spawned.server.era);
+    try std.testing.expect(listed.object.get("error") == null);
+    try std.testing.expect(listed.object.get("result").?.object.get("tools") != null);
+}
+
 test "probeStdio: a server that rejects server/discover falls back to legacy, with a reason" {
     if (builtin.os.tag == .windows) return error.SkipZigTest; // /bin/sh
     const io = std.testing.io;

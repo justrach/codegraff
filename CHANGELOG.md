@@ -10,6 +10,27 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.91
+
+### MCP
+
+- A stdio server that negotiates the modern protocol revision gets the request envelope on every request. `tools/list`, later pages and `resources/read` went out with empty `params` after a successful `server/discover`, so a server that requires the envelope answered `-32602` and the connection ended as `BadMcpResponse` with no tools. The legacy `initialize` handshake is unchanged (#1985, fixes #1983).
+- `graff mcp login` accepts protected-resource metadata whose `resource` is a same-origin parent of the server URL (`https://host` for `https://host/mcp`) instead of failing with `ResourceMetadataMismatch` before the browser opens. The advertised identifier is the RFC 8707 `resource` on the authorization, token and refresh requests; MCP requests still go to the configured URL. Another origin, port or scheme, a sibling or child path, or a prefix that does not end on a path segment is still a mismatch (#1986, fixes #1982).
+- A server whose authorization metadata has no registration endpoint is reported as `DynamicRegistrationUnsupported`, with a line saying it needs a pre-registered client, instead of the fetch error of a fallback metadata location (#1982).
+
+### Background servers
+
+- A preview whose starting session has ended still stops when its last tab closes. Every root session sweeps the job ownership records at start and once a minute, and applies the recorded-zero rule of ADR 0379 to a job whose owner is gone: the same snapshots, listener probe, grace and identity-checked stop. A pinned job and one whose consumers cannot be verified are kept and stay listed by `graff servers` (#1987, #941, ADR 0389).
+
+### Providers
+
+- The live model list is requested with the same key header as the chat route. A provider that takes its key in a dedicated header answered the bearer form with 401, so `graff refresh` kept the cached list and models released since were unknown (#1984).
+- A tool that returns no output sends the `(no output)` placeholder on the interactions wire, as the other wires do. An empty result part was rejected as an invalid request and failed the turn (#1984).
+
+### Subagents
+
+- A parent that reports kept worktrees no longer reads freed memory. The changed-path list pointed into the `git status` output, which is freed before the line is written; a run with kept trees could print garbage paths or crash. The paths are copied (#1988).
+
 ## v0.302.74.90
 
 ### Steering
