@@ -83,7 +83,9 @@ pub const usage_text =
     \\  graff changelog                  release history (what's new in each version)
     \\
     \\flags:
-    \\  --model <name>   start on this model (same fuzzy resolution as /model)
+    \\  --model <name|provider/model>
+    \\                   start on this model (same as /model). chatgpt/ is the ChatGPT plan;
+    \\                   openai/ is the API-key route; codex/ and chatgpt-new/ are the same plan
     \\  --service-tier <default|fast|ultrafast>
     \\                   start with this service tier for the current session
     \\  --subagent-model <name>         pin children/workflows/judges on the root provider

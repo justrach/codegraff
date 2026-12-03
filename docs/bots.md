@@ -30,7 +30,7 @@ graff bot show triage          # job, memory, routines, recent log
 A run is one headless graff turn with the bot's job, memory and recent log in
 its system prompt. Approvals are the same as any headless run; create the bot
 with `--yolo` to let its runs edit files and run commands, and with
-`--model <name>` to pin a model.
+`--model <name|provider/model>` to pin a model.
 
 ## Memory and log
 
