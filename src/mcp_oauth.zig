@@ -174,8 +174,9 @@ fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8) 
     }
     const selected = issuer orelse return error.InsecureOAuthEndpoint;
 
-    var endpoints = authorizationEndpoints(io, gpa, arena, selected, try discovery.authorizationMetadataUrl(arena, selected)) catch
-        authorizationEndpoints(io, gpa, arena, selected, try discovery.oidcInsertedMetadataUrl(arena, selected)) catch
+    // A document that was read and has no registration endpoint is the answer;
+    // the other locations would only replace it with their own fetch error.
+    var endpoints = authorizationEndpoints(io, gpa, arena, selected, try discovery.authorizationMetadataUrl(arena, selected)) catch |first| if (first == error.DynamicRegistrationUnsupported) return first else authorizationEndpoints(io, gpa, arena, selected, try discovery.oidcInsertedMetadataUrl(arena, selected)) catch
         try authorizationEndpoints(io, gpa, arena, selected, try discovery.oidcAppendedMetadataUrl(arena, selected));
     var scope = discovery.preferredScope(
         challenge.scope,
@@ -451,7 +452,8 @@ pub fn login(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server_
     var buffer: [4096]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &buffer);
     loginInner(io, gpa, arena, home, server_name, resource_url, &stdout.interface) catch |err| {
-        try stdout.interface.print("✗ MCP OAuth login failed: {t}. Check the server URL and authorization-server metadata, then try again.\n", .{err});
+        const hint = if (err == error.DynamicRegistrationUnsupported) "This server does not register clients itself; graff cannot sign in with a pre-registered client yet." else "Check the server URL and authorization-server metadata, then try again.";
+        try stdout.interface.print("✗ MCP OAuth login failed: {t}. {s}\n", .{ err, hint });
         try stdout.interface.flush();
         return err;
     };
