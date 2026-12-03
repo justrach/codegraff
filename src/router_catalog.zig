@@ -237,6 +237,12 @@ pub fn catalogHeaders(arena: Allocator, spec: provider.ProviderSpec, key: []cons
         buf[3] = .{ .name = "anthropic-beta", .value = "claude-code-20250219,oauth-2025-04-20" };
         return buf[0..if (login) @as(usize, 4) else 3];
     }
+    // The model list wants the same key header as the chat route; a bearer
+    // key is answered 401 and the live list never refreshes.
+    if (spec.auth == .goog_api_key) {
+        buf[1] = .{ .name = "x-goog-api-key", .value = key };
+        return buf[0..2];
+    }
     const bearer = std.fmt.allocPrint(arena, "Bearer {s}", .{key}) catch return null;
     buf[1] = .{ .name = "Authorization", .value = bearer };
     if (std.mem.eql(u8, spec.id, "xai") and source == .login) {

@@ -256,6 +256,13 @@ test "Anthropic catalog is live and authenticates like Messages" {
         return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(usize, 2), bearer.len);
     try std.testing.expectEqualStrings("Authorization", bearer[1].name);
+    // A goog_api_key provider lists models with its own key header.
+    const google = provider.specFor("google") orelse return error.TestUnexpectedResult;
+    const goog = catalogHeaders(state.allocator(), google, "g-key", .environment, &buf) orelse
+        return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 2), goog.len);
+    try std.testing.expectEqualStrings("x-goog-api-key", goog[1].name);
+    try std.testing.expectEqualStrings("g-key", goog[1].value);
 }
 
 test "xAI catalog is live (grok-build parity: fetch /v1/models, never a baked-only list)" {
