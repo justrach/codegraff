@@ -145,6 +145,7 @@ pub fn runAcpCommand(gpa: Allocator, io: Io, environ_map: anytype, root: *agent_
     root.in = null;
     root.out = null; // not stream_quiet: that forces SSE and misses resume cache
     main_mod.g_out = null;
+    @import("job_orphan_preview.zig").start(io); // #941: previews whose session is gone
     engine.implementation_version = main_mod.harness_version;
     engine.cancel_flag.store(false, .release);
     engine.on_cancel = LiveTurn.signalCancel;
