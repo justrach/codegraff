@@ -118,7 +118,7 @@ fn stdioHandshakeTimeoutTask(io: Io) void {
     io.sleep(.fromMilliseconds(stdio_handshake_timeout_ms), .awake) catch {};
 }
 
-/// One legacy-handshake round trip over stdio, bounded. Same Select+deadline
+/// One round trip over stdio in the connection's era, bounded. Same Select+deadline
 /// shape as probeStdio, including its guarantee: `Select.cancel` blocks until
 /// the read task has actually stopped, so nothing is still touching the reader
 /// when this returns.
@@ -127,7 +127,7 @@ fn stdioRequestBounded(server: *Server, a: Allocator, io: Io, params: []const u8
     server.next_id += 1;
     {
         const stdio = &server.transport.stdio;
-        try mcp_stdio.writeRequest(&stdio.stdin_writer.interface, try mcp_protocol.buildRequest(a, id, method, params, false));
+        try mcp_stdio.writeRequest(&stdio.stdin_writer.interface, try mcp_protocol.buildRequest(a, id, method, params, server.era == .modern));
     }
     var done_buf: [2]StdioProbeDone = undefined;
     var select: Io.Select(StdioProbeDone) = .init(io, &done_buf);
