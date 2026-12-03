@@ -87,7 +87,8 @@ and records when each port reached zero is clocked on that record instead
 Before sending TERM the supervisor rechecks the publication and verifies
 the process group's recorded start identity. Pinning exempts a job.
 After the supervisor exits, retained listeners remain discoverable through
-`graff servers`. A matching session can resume supervision of durable jobs.
+`graff servers`. Any live session applies the recorded-zero rule to
+them (ADR 0389). A matching session can resume supervision of durable jobs.
 
 The desktop preview proxy discovers arbitrary listeners and the embedded
 browser sees only its own tabs. Zero requires a publisher with visibility
