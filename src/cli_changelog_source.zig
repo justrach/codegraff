@@ -6,6 +6,13 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.91
+    \\  • A stdio MCP server on the modern revision gets the request envelope on tools/list; no more BadMcpResponse with no tools (#1985).
+    \\  • graff mcp login accepts a resource identifier that is a same-origin parent of the server URL (#1986).
+    \\  • A preview whose session ended still stops when its last tab closes (#1987).
+    \\  • graff refresh lists new models from a provider that takes its key in a dedicated header; empty tool results no longer fail the turn there (#1984).
+    \\  • A subagent run with kept worktrees no longer prints garbage paths or crashes (#1988).
+    \\
     \\0.302.74.90
     \\  • A slash command typed while a reply streams waits for the turn to end instead of resending the request in a loop (#1979).
     \\
