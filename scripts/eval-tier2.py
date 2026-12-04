@@ -167,6 +167,9 @@ def execute(case: dict[str, Any], graff: str, port: int,
                 "GRAFF_FLEET": "off",
                 "GRAFF_NO_SMOLIFY": "1",
                 "NO_COLOR": "1",
+                # Available to evaluator-owned verifiers, never interpreted by graff.
+                "GRAFF_EVAL_BINARY": str(pathlib.Path(graff).resolve()),
+                "GRAFF_EVAL_REPO_ROOT": str(pathlib.Path(__file__).resolve().parents[1]),
             })
             # Per-case environment. A case that needs the harness to reach a
             # state it will not reach on its own - a tiny context window so a
