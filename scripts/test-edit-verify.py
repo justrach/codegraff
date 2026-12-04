@@ -168,7 +168,9 @@ def run_graff(graff: Path, port: int, stub: str | None) -> tuple[list[dict], str
             }
         )
         completed = subprocess.run(
-            [str(graff), "--model", "codex", "--json", "--yolo", "--no-telemetry"],
+            # Orchestrator auto mode would plan "rename beta" read-only first and
+            # refuse the edit before zigpatch runs; this test is about the edit.
+            [str(graff), "--model", "codex", "--json", "--yolo", "--no-telemetry", "--no-orchestrator"],
             cwd=tmp,
             env=env,
             input=json.dumps({"type": "user", "text": "rename beta"}) + "\n",

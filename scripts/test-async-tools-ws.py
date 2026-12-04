@@ -13,6 +13,12 @@ from codex_ws_mock import CodexMock, USAGE
 from pty_harness import PtySession
 
 
+def failure_text(mode):
+    # A context failure is shown as the API error; a rejected sign-in is
+    # reworded to name the credential and how to renew it.
+    return 'codex api error' if mode == 'context-error' else 'sign-in was rejected'
+
+
 def exercise(binary, root, mode):
     case = root / mode
     case.mkdir(mode=0o700)
@@ -111,7 +117,7 @@ def exercise(binary, root, mode):
             elif mode == 'drop':
                 session.wait_for_literal('[turn aborted:', start=cursor)
             else:
-                session.wait_for_literal('codex api error', start=cursor)
+                session.wait_for_literal(failure_text(mode), start=cursor)
             session.wait_for_prompt(start=cursor)
             session.send_key('ctrl-d')
             run = session.read_until_exit(5)
@@ -124,7 +130,9 @@ def exercise(binary, root, mode):
         assert by('advertised')[0]['enabled'] == (mode != 'off'), records
         if mode in ('context-error', 'auth-error'):
             assert len(requests) == 1, records
-            assert by('terminal-failure')[0]['message'] in run.text, run.text
+            assert failure_text(mode) in run.text, run.text
+            if mode == 'context-error':
+                assert by('terminal-failure')[0]['message'] in run.text, run.text
             assert 'AsyncToolStreamFailed' not in run.text, run.text
             assert 'emergency-trimmed' not in run.text, run.text
         elif mode == 'drop':

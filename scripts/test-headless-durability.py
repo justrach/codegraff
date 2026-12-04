@@ -52,8 +52,10 @@ def run_case(binary, script, code=0, reason="completed", extra=(), resume=False,
             assert final["duration_ms"] >= 0 and final["model_calls"] >= 1, final
             if code == 0:
                 assert final["status"] == "completed", final
-                # The fixture route is deliberately unpriced: never fabricate $0.
-                assert final["total_cost_usd"] is None and not final["cost_complete"], final
+                # The fixture route is served from 127.0.0.1, so it bills as a local
+                # seat: a known $0 with a complete total, not an unpriced call.
+                assert final["total_cost_usd"] == 0 and final["cost_complete"], final
+                assert final["unpriced_calls"] == 0, final
             if code in (4, 77):
                 assert len(model.requests) == 1 and not final["retryable"], (final, model.requests)
             if script[0].get("finish") == "length" and code == 0:
