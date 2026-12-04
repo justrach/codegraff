@@ -10,6 +10,12 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.92
+
+### MCP
+
+- `graff mcp login` supports pre-registered OAuth clients for providers that do not offer dynamic registration (#1982). Configure the client on the user-level MCP entry, pin the issuer and token endpoint, and supply any client secret through a local environment variable. See [remote MCP OAuth](docs/mcp-oauth.md) for setup. Dynamic registration remains the default when no client is configured.
+
 ## v0.302.74.91
 
 ### MCP

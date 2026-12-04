@@ -8,6 +8,8 @@ const discovery = @import("mcp_oauth_discovery.zig");
 const credential_store = @import("credential_store.zig");
 const oauth_lock = @import("oauth_lock.zig");
 const callback = @import("oauth_callback.zig");
+const configured_client = @import("mcp_oauth_client.zig");
+pub const ClientConfig = configured_client.Config;
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -17,22 +19,22 @@ const redirect_uri = "http://127.0.0.1:1456/callback";
 const smolify_resource = "https://app.smol.ly/mcp";
 const smolify_read_scopes = "profile email offline_access projects:read docs:read";
 
-const EndpointSet = struct {
+pub const EndpointSet = struct {
     issuer: []const u8,
     authorization: []const u8,
     token: []const u8,
-    registration: []const u8,
+    registration: []const u8 = "",
     scope: []const u8 = "",
     /// RFC 8707 resource indicator the server advertised; "" = the transport URL.
     audience: []const u8 = "",
 };
 
-const ClientInfo = struct {
+pub const ClientInfo = struct {
     id: []const u8,
     secret: []const u8 = "",
 };
 
-const TokenSet = struct {
+pub const TokenSet = struct {
     access: []const u8,
     refresh: []const u8 = "",
     expires_at_ms: i64,
@@ -51,7 +53,7 @@ fn writePercentEncoded(w: *Io.Writer, value: []const u8) !void {
     }
 }
 
-fn formEncode(arena: Allocator, fields: []const struct { []const u8, []const u8 }) ![]const u8 {
+pub fn formEncode(arena: Allocator, fields: []const struct { []const u8, []const u8 }) ![]const u8 {
     var aw: Io.Writer.Allocating = .init(arena);
     for (fields, 0..) |field, i| {
         if (i != 0) try aw.writer.writeByte('&');
@@ -78,7 +80,7 @@ fn integerField(obj: std.json.ObjectMap, name: []const u8) ?i64 {
     return if (v == .integer) v.integer else null;
 }
 
-fn supportedScopes(arena: Allocator, metadata: std.json.ObjectMap) ![]const u8 {
+pub fn supportedScopes(arena: Allocator, metadata: std.json.ObjectMap) ![]const u8 {
     const scopes = metadata.get("scopes_supported") orelse return "";
     if (scopes != .array) return error.BadOAuthResponse;
     var aw: Io.Writer.Allocating = .init(arena);
@@ -131,7 +133,7 @@ fn postForm(io: Io, gpa: Allocator, arena: Allocator, url: []const u8, payload: 
     return postWithType(io, gpa, arena, url, "application/x-www-form-urlencoded", payload);
 }
 
-fn authorizationEndpoints(io: Io, gpa: Allocator, arena: Allocator, issuer: []const u8, metadata_url: []const u8) !EndpointSet {
+fn authorizationEndpoints(io: Io, gpa: Allocator, arena: Allocator, issuer: []const u8, metadata_url: []const u8, config: ?configured_client.Config) !EndpointSet {
     const metadata = try fetchJson(io, gpa, arena, metadata_url);
     const advertised_issuer = stringField(metadata, "issuer") orelse return error.AuthorizationServerMismatch;
     if (!std.mem.eql(u8, advertised_issuer, issuer)) return error.AuthorizationServerMismatch;
@@ -139,10 +141,11 @@ fn authorizationEndpoints(io: Io, gpa: Allocator, arena: Allocator, issuer: []co
 
     const authorization = stringField(metadata, "authorization_endpoint") orelse return error.BadOAuthResponse;
     const token = stringField(metadata, "token_endpoint") orelse return error.BadOAuthResponse;
-    const registration = stringField(metadata, "registration_endpoint") orelse return error.DynamicRegistrationUnsupported;
+    const registration = stringField(metadata, "registration_endpoint") orelse "";
     try requireHttps(authorization);
     try requireHttps(token);
-    try requireHttps(registration);
+    if (registration.len != 0) try requireHttps(registration);
+    if (config) |client| try configured_client.validateMetadata(client, issuer, token, metadata.get("token_endpoint_auth_methods_supported"));
     return .{
         .issuer = issuer,
         .authorization = authorization,
@@ -152,7 +155,14 @@ fn authorizationEndpoints(io: Io, gpa: Allocator, arena: Allocator, issuer: []co
     };
 }
 
-fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8) !EndpointSet {
+fn isClientPinFailure(err: anyerror) bool {
+    return switch (err) {
+        error.AuthorizationServerMismatch, error.OAuthTokenEndpointMismatch, error.UnsupportedTokenAuthenticationMethod => true,
+        else => false,
+    };
+}
+
+fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8, config: ?configured_client.Config) !EndpointSet {
     // RFC 9728 challenges are authoritative hints and must be obtained before
     // attempting either protected-resource well-known location.
     const challenge = try discovery.probe(io, gpa, arena, resource_url);
@@ -169,15 +179,23 @@ fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8) 
     for (servers.array.items) |server| {
         if (server != .string) continue;
         requireHttps(server.string) catch continue;
+        if (config) |client| {
+            if (!std.mem.eql(u8, client.issuer, server.string)) continue;
+        }
         issuer = server.string;
         break;
     }
-    const selected = issuer orelse return error.InsecureOAuthEndpoint;
+    const selected = issuer orelse return if (config != null) error.AuthorizationServerMismatch else error.InsecureOAuthEndpoint;
 
     // A document that was read and has no registration endpoint is the answer;
     // the other locations would only replace it with their own fetch error.
-    var endpoints = authorizationEndpoints(io, gpa, arena, selected, try discovery.authorizationMetadataUrl(arena, selected)) catch |first| if (first == error.DynamicRegistrationUnsupported) return first else authorizationEndpoints(io, gpa, arena, selected, try discovery.oidcInsertedMetadataUrl(arena, selected)) catch
-        try authorizationEndpoints(io, gpa, arena, selected, try discovery.oidcAppendedMetadataUrl(arena, selected));
+    var endpoints = authorizationEndpoints(io, gpa, arena, selected, try discovery.authorizationMetadataUrl(arena, selected), config) catch |first| fallback: {
+        if (config != null and isClientPinFailure(first)) return first;
+        break :fallback authorizationEndpoints(io, gpa, arena, selected, try discovery.oidcInsertedMetadataUrl(arena, selected), config) catch |second| {
+            if (config != null and isClientPinFailure(second)) return second;
+            break :fallback try authorizationEndpoints(io, gpa, arena, selected, try discovery.oidcAppendedMetadataUrl(arena, selected), config);
+        };
+    };
     var scope = discovery.preferredScope(
         challenge.scope,
         try supportedScopes(arena, resource_metadata),
@@ -195,6 +213,12 @@ fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8) 
         } else {
             scope = smolify_read_scopes;
         }
+    }
+    if (config) |client| {
+        const advertised_scopes = try supportedScopes(arena, resource_metadata);
+        if (!configured_client.validateScope(client.scope, advertised_scopes)) return error.OAuthScopeNotSupported;
+        if (std.mem.eql(u8, resource_url, smolify_resource) and !configured_client.validateScope(client.scope, smolify_read_scopes)) return error.SmolifyScopeNotReadOnly;
+        scope = client.scope;
     }
     endpoints.scope = scope;
     endpoints.audience = audience;
@@ -231,7 +255,17 @@ fn b64url(arena: Allocator, bytes: []const u8) ![]const u8 {
     return encoder.encode(result, bytes);
 }
 
-fn openBrowser(io: Io, url: []const u8) void {
+pub fn browserEnvironment(gpa: Allocator, source: *const std.process.Environ.Map, secret_env: ?[]const u8) !std.process.Environ.Map {
+    var sanitized = std.process.Environ.Map.init(gpa);
+    errdefer sanitized.deinit();
+    for (source.keys(), source.values()) |key, value| {
+        if (secret_env != null and std.ascii.eqlIgnoreCase(key, secret_env.?)) continue;
+        try sanitized.put(key, value);
+    }
+    return sanitized;
+}
+
+fn openBrowser(io: Io, gpa: Allocator, url: []const u8, environ_map: ?*const std.process.Environ.Map, secret_env: ?[]const u8) void {
     const argv: []const []const u8 = if (builtin.os.tag == .macos)
         &.{ "open", url }
     else if (builtin.os.tag == .windows)
@@ -240,6 +274,14 @@ fn openBrowser(io: Io, url: []const u8) void {
         &.{ "rundll32.exe", "url.dll,FileProtocolHandler", url }
     else
         &.{ "xdg-open", url };
+    if (environ_map) |source| {
+        var sanitized = browserEnvironment(gpa, source, secret_env) catch return;
+        defer sanitized.deinit();
+        var child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .environ_map = &sanitized }) catch return;
+        _ = child.wait(io) catch {};
+        return;
+    }
+    if (secret_env != null) return;
     var child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
     _ = child.wait(io) catch {};
 }
@@ -287,7 +329,8 @@ fn queryParam(arena: Allocator, request_line: []const u8, name: []const u8) !?[]
     return null;
 }
 
-fn tokenFromResponse(obj: std.json.ObjectMap, io: Io) !TokenSet {
+pub fn tokenFromResponse(obj: std.json.ObjectMap, io: Io) !TokenSet {
+    if (obj.get("ok")) |ok| if (ok == .bool and !ok.bool) return error.OAuthTokenRejected;
     const access = stringField(obj, "access_token") orelse return error.BadOAuthResponse;
     const now = util.unixMs(io);
     const expires_at = if (integerField(obj, "expires_in")) |expires_in|
@@ -306,7 +349,7 @@ fn tokenFromResponse(obj: std.json.ObjectMap, io: Io) !TokenSet {
     };
 }
 
-fn credentialPath(arena: Allocator, home: []const u8, resource_url: []const u8) ![]const u8 {
+pub fn credentialPath(arena: Allocator, home: []const u8, resource_url: []const u8) ![]const u8 {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(resource_url, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
@@ -338,7 +381,7 @@ fn secureWindowsCredentials(io: Io, dir: []const u8, path: []const u8) !void {
     if (term != .exited or term.exited != 0) return error.CredentialPermissionsFailed;
 }
 
-fn writeCredentials(io: Io, arena: Allocator, home: []const u8, resource_url: []const u8, endpoints: EndpointSet, client: ClientInfo, tokens: TokenSet) !void {
+pub fn writeCredentials(io: Io, arena: Allocator, home: []const u8, resource_url: []const u8, endpoints: EndpointSet, client: ClientInfo, tokens: TokenSet) !void {
     const dir = try std.fmt.allocPrint(arena, "{s}/.simple-harness-mcp", .{home});
     Io.Dir.cwd().createDir(io, dir, .default_dir) catch |err| switch (err) {
         error.PathAlreadyExists => {},
@@ -372,14 +415,26 @@ fn writeCredentials(io: Io, arena: Allocator, home: []const u8, resource_url: []
         try Io.Dir.cwd().setFilePermissions(io, path, user_only, .{});
 }
 
-fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server_name: []const u8, resource_url: []const u8, out: *Io.Writer) !void {
+fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server_name: []const u8, resource_url: []const u8, out: *Io.Writer, config: ?configured_client.Config, client_secret: []const u8, environ_map: ?*const std.process.Environ.Map) !void {
     try requireHttps(resource_url);
     try out.print("Discovering OAuth configuration for {s}…\n", .{resource_url});
     try out.flush();
-    const endpoints = try discover(io, gpa, arena, resource_url);
-    try out.print("Registering {s} with {s}…\n", .{ server_name, endpoints.issuer });
-    try out.flush();
-    const client = try registerClient(io, gpa, arena, endpoints.registration, server_name);
+    var endpoints = try discover(io, gpa, arena, resource_url, config);
+    const client = if (config) |configured| blk: {
+        if (configured.client_secret_env != null and client_secret.len == 0) return error.OAuthClientSecretUnavailable;
+        if (configured.client_secret_env == null and client_secret.len != 0) return error.InvalidOAuthClientConfig;
+        break :blk ClientInfo{ .id = configured.client_id, .secret = client_secret };
+    } else blk: {
+        if (try configured_client.useDynamicRegistration(false, endpoints.registration)) {
+            try out.print("Registering {s} with {s}…\n", .{ server_name, endpoints.issuer });
+            try out.flush();
+            break :blk try registerClient(io, gpa, arena, endpoints.registration, server_name);
+        }
+        unreachable;
+    };
+    if (config) |configured| {
+        endpoints.scope = configured.scope;
+    }
 
     var verifier_bytes: [48]u8 = undefined;
     io.random(&verifier_bytes);
@@ -394,7 +449,8 @@ fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server
     var authorization_fields: std.ArrayList(struct { []const u8, []const u8 }) = .empty;
     try authorization_fields.append(arena, .{ "response_type", "code" });
     try authorization_fields.append(arena, .{ "client_id", client.id });
-    try authorization_fields.append(arena, .{ "redirect_uri", redirect_uri });
+    const configured_redirect = if (config) |configured| configured.redirect_uri else redirect_uri;
+    try authorization_fields.append(arena, .{ "redirect_uri", configured_redirect });
     try authorization_fields.append(arena, .{ "code_challenge", challenge });
     try authorization_fields.append(arena, .{ "code_challenge_method", "S256" });
     try authorization_fields.append(arena, .{ "state", state });
@@ -409,10 +465,10 @@ fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server
 
     var listener = try callback.listen(io, 1456);
     defer listener.deinit(io);
-    try out.print("\nOpen this URL to authorize (the browser should open automatically):\n\n{s}\n\nWaiting for the callback on {s} …\n", .{ authorization_url, redirect_uri });
+    try out.print("\nOpen this URL to authorize (the browser should open automatically):\n\n{s}\n\nWaiting for the callback on {s} …\n", .{ authorization_url, configured_redirect });
     try out.flush();
     // GRAFF_NO_BROWSER: a client (the fullscreen TUI) opens the printed URL itself.
-    if (!@import("main.zig").g_no_browser) openBrowser(io, authorization_url);
+    if (!@import("main.zig").g_no_browser) openBrowser(io, gpa, authorization_url, environ_map, if (config) |configured| configured.client_secret_env else null);
 
     // Only this attempt's redirect (its state) ends the wait.
     var read_buffer: [16 * 1024]u8 = undefined;
@@ -432,7 +488,7 @@ fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server
         .{ "grant_type", "authorization_code" },
         .{ "client_id", client.id },
         .{ "code", code },
-        .{ "redirect_uri", redirect_uri },
+        .{ "redirect_uri", configured_redirect },
         .{ "code_verifier", verifier },
         .{ "resource", endpoints.audience },
         .{ "client_secret", client.secret },
@@ -445,14 +501,17 @@ fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server
     try out.flush();
 }
 
-/// Discover, register, and run an OAuth 2.1 authorization-code + PKCE flow for
-/// an MCP protected resource, then persist the resulting credentials.
+/// Discover, register (or use the explicitly configured client), and run OAuth.
 pub fn login(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server_name: []const u8, resource_url: []const u8) !void {
+    return loginWithClient(io, gpa, arena, home, server_name, resource_url, null, "", null);
+}
+
+pub fn loginWithClient(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server_name: []const u8, resource_url: []const u8, config: ?configured_client.Config, client_secret: []const u8, environ_map: ?*const std.process.Environ.Map) !void {
     if (home.len == 0) return error.HomeDirectoryUnavailable;
     var buffer: [4096]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &buffer);
-    loginInner(io, gpa, arena, home, server_name, resource_url, &stdout.interface) catch |err| {
-        const hint = if (err == error.DynamicRegistrationUnsupported) "This server does not register clients itself; graff cannot sign in with a pre-registered client yet." else "Check the server URL and authorization-server metadata, then try again.";
+    loginInner(io, gpa, arena, home, server_name, resource_url, &stdout.interface, config, client_secret, environ_map) catch |err| {
+        const hint = if (err == error.DynamicRegistrationUnsupported) "This server has no dynamic registration; configure a pre-registered OAuth client in the user-level MCP config." else if (err == error.OAuthClientSecretUnavailable) "Set the configured client-secret environment variable, then retry." else "Check the server URL, OAuth client pins, and authorization-server metadata, then try again.";
         try stdout.interface.print("✗ MCP OAuth login failed: {t}. {s}\n", .{ err, hint });
         try stdout.interface.flush();
         return err;
@@ -537,62 +596,4 @@ pub fn loadAccessTokenWithPost(io: Io, gpa: Allocator, arena: Allocator, home: [
         };
     };
     return tokens.access;
-}
-
-test "form encoding uses RFC 3986 percent encoding" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const encoded = try formEncode(arena_state.allocator(), &.{
-        .{ "plain", "AZaz09-._~" },
-        .{ "space + slash", "a b+c/d" },
-    });
-    try std.testing.expectEqualStrings("plain=AZaz09-._~&space%20%2B%20slash=a%20b%2Bc%2Fd", encoded);
-}
-
-test "supported scopes are joined for authorization requests" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const metadata = try jsonObject("{\"scopes_supported\":[\"openid\",\"docs:read\",\"offline_access\"]}", arena);
-    try std.testing.expectEqualStrings("openid docs:read offline_access", try supportedScopes(arena, metadata));
-}
-
-test "writeCredentials: 0600, and a rewrite cannot truncate the live token file" {
-    if (builtin.os.tag == .windows) return;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const home = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
-    const resource = "https://mcp.example/api";
-    const endpoints: EndpointSet = .{ .issuer = "https://idp.example", .authorization = "https://idp.example/a", .token = "https://idp.example/t", .registration = "https://idp.example/r" };
-
-    try writeCredentials(io, arena, home, resource, endpoints, .{ .id = "c1", .secret = "s1" }, .{ .access = "a1", .refresh = "refresh-1", .expires_at_ms = 1 });
-    const path = try credentialPath(arena, home, resource);
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), (try Io.Dir.cwd().statFile(io, path, .{})).permissions.toMode() & 0o777);
-
-    // Hold the first inode open across a re-login. A truncate-in-place writer
-    // blanks it out from under this handle; only a rename leaves it whole, which
-    // is what keeps a crashed rewrite from eating the client_secret + refresh.
-    const first = try Io.Dir.cwd().openFile(io, path, .{});
-    defer first.close(io);
-    try writeCredentials(io, arena, home, resource, endpoints, .{ .id = "c2", .secret = "s2" }, .{ .access = "a2", .refresh = "refresh-2", .expires_at_ms = 2 });
-
-    var read_buffer: [512]u8 = undefined;
-    var reader = first.reader(io, &read_buffer);
-    const kept = try reader.interface.allocRemaining(arena, .limited(64 * 1024));
-    try std.testing.expect(std.mem.indexOf(u8, kept, "refresh-1") != null);
-    const current = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 * 1024));
-    try std.testing.expect(std.mem.indexOf(u8, current, "refresh-2") != null);
-}
-
-test "credential path is stable and resource-specific" {
-    const path = try credentialPath(std.testing.allocator, "/home/alice", "https://mcp.example/api");
-    defer std.testing.allocator.free(path);
-    try std.testing.expectEqualStrings(
-        "/home/alice/.simple-harness-mcp/d48481de503249e9a60247e669c522a432c2685e9af626d9d7e15794ab8f092e.json",
-        path,
-    );
 }

@@ -21,6 +21,7 @@ const skills = @import("skills.zig");
 const mcp = @import("mcp.zig");
 const mcp_config = @import("mcp_config.zig");
 const mcp_oauth = @import("mcp_oauth.zig");
+const mcp_oauth_client = @import("mcp_oauth_client.zig");
 const mcp_config_path = root.mcp_config_path;
 const companion_servers = skills.companion_servers;
 
@@ -406,7 +407,21 @@ pub fn mcpCommand(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, en
         if (entry != .object) std.process.fatal("mcp login: server '{s}' has invalid config", .{name});
         const remote = entry.object.get("url") orelse std.process.fatal("mcp login: server '{s}' is not a remote URL server", .{name});
         if (remote != .string or !mcp.validRemoteUrl(remote.string)) std.process.fatal("mcp login: server '{s}' has an invalid URL", .{name});
-        try mcp_oauth.login(io, gpa, arena, home, name, remote.string);
+        var oauth_config: ?mcp_oauth.ClientConfig = null;
+        var oauth_secret: []const u8 = "";
+        if (merged.project.get(name)) |project_entry| {
+            if (project_entry == .object and project_entry.object.get("oauth") != null)
+                std.process.fatal("mcp login: pre-registered OAuth client settings are only supported in the user-level MCP config", .{});
+        } else if (merged.global.get(name)) |user_entry| {
+            if (user_entry == .object) if (user_entry.object.get("oauth")) |value| {
+                oauth_config = mcp_oauth_client.parse(value) catch |err| std.process.fatal("mcp login: invalid user-level OAuth client settings ({t})", .{err});
+                if (oauth_config.?.client_secret_env) |env_name| {
+                    oauth_secret = environ_map.get(env_name) orelse std.process.fatal("mcp login: set {s} before signing in", .{env_name});
+                    if (oauth_secret.len == 0) std.process.fatal("mcp login: configured client-secret environment variable is empty", .{});
+                }
+            };
+        }
+        try mcp_oauth.loginWithClient(io, gpa, arena, home, name, remote.string, oauth_config, oauth_secret, environ_map);
         return;
     }
 
