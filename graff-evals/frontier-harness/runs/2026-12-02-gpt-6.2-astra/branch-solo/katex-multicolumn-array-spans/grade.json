@@ -1,0 +1,26 @@
+{
+  "task": "katex-multicolumn-array-spans",
+  "model": "branch-solo",
+  "label": "branch-solo",
+  "patch_bytes": 27924,
+  "patch_sha256": "9fe86e1badcf18490b1dad0fac3c70e682292353554f99186e8e27ada948aec1",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh7fkjmy67qny9z98mt6bj52m182ygdy-v1.1",
+  "prepare_tail": "[verifier] model.patch applied (27924 bytes)\n[verifier] Resetting files touched by test.patch\n[verifier] Applying test.patch",
+  "verify_rc": 0,
+  "verify_tail": "on\nTest Suites: 1 passed, 1 total\nTests:       94 passed, 94 total\nSnapshots:   0 total\nTime:        0.95 s\nRan all test suites matching test/multicolumn-spec.ts.\n===== grade =====\nP2P 599/599 pass 0 fail; F2P 94/94 pass 0 fail; PARTIAL 1.0; BINARY 1\n[verifier] reward.json={\"reward\": 1, \"f2p_total\": 94, \"f2p_passed\": 94, \"p2p_total\": 599, \"p2p_passed\": 599, \"f2p\": 1.0, \"p2p\": 1.0, \"partial\": 1.0}\n",
+  "reward": {
+    "reward": 1,
+    "f2p_total": 94,
+    "f2p_passed": 94,
+    "p2p_total": 599,
+    "p2p_passed": 599,
+    "f2p": 1.0,
+    "p2p": 1.0,
+    "partial": 1.0
+  },
+  "pass_": true,
+  "f2p": 1.0,
+  "p2p": 1.0,
+  "partial": 1.0,
+  "apply_failed": false
+}
