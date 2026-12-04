@@ -43,8 +43,8 @@ pub var available: bool = true;
 pub var cli_set: bool = false;
 
 pub fn sync() void {
-    rlm_spec.available = available;
-    rlm_spec.run_host = runHost;
+    rlm_spec.available.store(available, .monotonic);
+    rlm_spec.run_host.store(runHost, .release);
 }
 
 /// Last CLI flag wins. Marks `cli_set` so GRAFF_RLM / GRAFF_OLD stay off this path.

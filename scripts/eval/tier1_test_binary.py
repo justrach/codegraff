@@ -58,6 +58,10 @@ MIXED = re.compile(r"^(\d+) passed; (\d+) skipped; (\d+) failed\.$", re.M)
 # number is passed-only; the denominator is the suite (passed + skipped).
 BUILD_SUMMARY_TOTAL = re.compile(r"Build Summary:.*; \d+/(\d+) tests passed")
 RUN_STEP_TOTAL = re.compile(r"\d+ pass(?:, \d+ skip)? \((\d+) total\)")
+# One line per test-protocol run step in the `--summary all` tree: "run test"
+# (the unit suite; zig drops the artifact name when it is "test") or
+# "run test <name>", then either "cached" or its own tally.
+TEST_RUN_STEP = re.compile(r"\brun test(?: [\w.-]+)? (?:(cached)|\d+ pass(?:, \d+ skip)? \((\d+) total\))")
 
 
 class ArtifactError(Exception):
@@ -287,6 +291,16 @@ def suite_count_from_summary(text: str) -> int | None:
     builds that print only `Build Summary: N/N steps succeeded` return None
     so the caller can fall back to a scan of the artifact (#439).
     """
+    # The aggregate "P/T tests passed" sums every test step that ran in this
+    # invocation, so it is the suite only when exactly one test step ran and
+    # none was cached. Anything else (a second test step, or the suite cached
+    # beside a fresh one) returns None: the artifact scan reads the suite's
+    # own tally instead, so the count does not depend on cache state.
+    runs = TEST_RUN_STEP.findall(text)
+    if runs:
+        if len(runs) == 1 and not runs[0][0]:
+            return int(runs[0][1])
+        return None
     matches = BUILD_SUMMARY_TOTAL.findall(text)
     if matches:
         return int(matches[-1])
