@@ -6,6 +6,9 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.92
+    \\  • graff mcp login supports pre-registered OAuth clients on user-level remote MCP entries (#1982).
+    \\
     \\0.302.74.91
     \\  • A stdio MCP server on the modern revision gets the request envelope on tools/list; no more BadMcpResponse with no tools (#1985).
     \\  • graff mcp login accepts a resource identifier that is a same-origin parent of the server URL (#1986).
