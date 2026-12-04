@@ -62,6 +62,14 @@ graff mcp add <name> --env KEY=VALUE -- <command>    # with env
 graff mcp add <name> --url https://host/mcp          # remote server
 graff mcp add <name> --url https://host/mcp --header KEY=VALUE
 graff mcp login <name>                               # OAuth for a remote server
+```
+
+For providers requiring an already registered OAuth app, put its client pins
+under `oauth` on the user-level remote entry only; keep any secret in the
+configured environment variable. See [remote MCP OAuth](../../docs/mcp-oauth.md)
+for the supported fields and security constraints.
+
+```sh
 graff mcp status [--json]                            # each server's state and tools, starts nothing
 graff mcp reconnect <name> | --all                   # fresh handshake; refreshes its cached tools
 graff mcp enable|disable <name>                      # switch a server on or off everywhere

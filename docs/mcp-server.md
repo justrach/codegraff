@@ -276,3 +276,6 @@ mobile layout, text-only rendering, cancellation notification and teardown.
 HTTP and setup checks: `python3 scripts/test-mcp-http.py`,
 `python3 scripts/test-install-mcp.py` and `python3 scripts/test-mcp-service.py`
 (service-manager fakes only; no real launchd or systemd job is loaded).
+
+For OAuth on third-party remote servers, including providers that require a
+pre-registered app, see [remote MCP OAuth](mcp-oauth.md).
