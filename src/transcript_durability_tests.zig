@@ -98,6 +98,11 @@ test "the sweep archives a deleted session's whole transcript group instead of d
     try put(io, d, S ++ "now.sub/sa-002-bb.transcript.jsonl", "{}\n");
     try put(io, d, S ++ "x.sub.session.json", "{}");
     try put(io, d, S ++ "x.sub/artifacts/tool-1.txt", "keep");
+    // "dead" has a transcript, and a live session is literally named
+    // "dead.sub": archiving "dead" must leave that session's dir alone.
+    try put(io, d, S ++ "dead.transcript.jsonl", "{}\n");
+    try put(io, d, S ++ "dead.sub.session.json", "{}");
+    try put(io, d, S ++ "dead.sub/artifacts/tool-2.txt", "live");
     // An archive from an earlier run already holds a "gone": no replace.
     try put(io, d, S ++ "archive/gone.transcript.jsonl", "{\"earlier\":true}\n");
 
@@ -125,6 +130,8 @@ test "the sweep archives a deleted session's whole transcript group instead of d
     try testing.expect(exists(io, d, S ++ "now.transcript.jsonl"));
     try testing.expect(exists(io, d, S ++ "now.sub/sa-002-bb.transcript.jsonl"));
     try testing.expect(exists(io, d, S ++ "x.sub/artifacts/tool-1.txt"));
+    try testing.expect(exists(io, d, S ++ "archive/dead.transcript.jsonl"));
+    try testing.expect(exists(io, d, S ++ "dead.sub/artifacts/tool-2.txt"));
 
     // A second sweep finds nothing new to move, and never sweeps the archive.
     tool_spill.resetForTest();

@@ -101,6 +101,7 @@ fn archiveGroup(io: Io, dir: Io.Dir, arena: Allocator, found: []const Found, own
     for (found) |f| {
         if (f.left.kind != .transcript and f.left.kind != .sub_dir) continue;
         if (!std.mem.eql(u8, f.left.owner, owner)) continue;
+        if (f.left.kind == .sub_dir and sessionExists(io, dir, arena, f.name)) continue; // a live "<owner>.sub" session's own dir
         const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ session_index.sessions_dir, f.name }) catch return;
         newest = @min(newest, ageMs(io, dir, path, now));
         members.append(arena, f.name) catch return;
