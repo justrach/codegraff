@@ -45,6 +45,7 @@ fn agentFor(gpa: Allocator, arena: Allocator, io: Io, name: []const u8) Agent {
     root.sub = false;
     root.session_name = name;
     root.messages = std.json.Array.init(arena);
+    root.provider.model = "test-model"; // stamped into the index rows
     return root;
 }
 

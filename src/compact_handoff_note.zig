@@ -256,6 +256,7 @@ fn noteAgent(sub: bool) Agent {
     root.session_name = "";
     root.gpa = testing.allocator;
     root.io = testing.io;
+    root.provider.model = "test-model"; // read when a transcript is recorded
     return root;
 }
 

@@ -11,6 +11,11 @@ const Value = std.json.Value;
 const Allocator = std.mem.Allocator;
 
 const files = @import("transcript_files.zig");
+const index = @import("transcript_index.zig");
+
+/// Where a row's metadata comes from: the model that produced the turn, and
+/// the checkout whose HEAD to stamp (null = the base dir's own path).
+pub const Source = struct { model: []const u8 = "", cwd_abs: ?[]const u8 = null };
 
 /// Ceiling on ONE generation. Past it the live file is renamed to the next
 /// numbered generation and a fresh one is started; nothing is ever dropped, so
@@ -38,6 +43,10 @@ pub const Writer = struct {
     anchor: u64 = 0,
     bytes: usize = 0, // size of the live generation
     lines: usize = 0, // lines in the live generation
+    /// False when the live file could not be read back, so its line count is
+    /// unknown: rows are then left out rather than numbered wrong, and the
+    /// next attach rebuilds them from the file.
+    lines_known: bool = true,
     /// Rotated generation numbers on disk, ascending.
     gens: std.ArrayListUnmanaged(u32) = .empty,
 
@@ -79,6 +88,23 @@ pub const Writer = struct {
         if (!self.retarget(dir_rel, name)) return;
         for (files.generations(io, base, arena, dir_rel, name)) |n| self.gens.append(state_gpa, n) catch {};
         self.seed(io, base, arena);
+        self.repairIndexes(io, base, arena);
+    }
+
+    /// Older sessions have no index, and a crash between the two appends
+    /// leaves one short: rebuild what the transcript alone can give. The live
+    /// generation is checked every attach (cheap when level: one stat and the
+    /// index's last row); a rotated one only when its index is missing.
+    fn repairIndexes(self: *Writer, io: Io, base: Io.Dir, arena: Allocator) void {
+        for (self.gens.items) |n| {
+            const ip = index.pathFor(arena, self.dir(), self.owner(), n) catch continue;
+            if (base.statFile(io, ip, .{})) |_| continue else |_| {}
+            const tp = files.path(arena, self.dir(), .{ .owner = self.owner(), .gen = n }) catch continue;
+            _ = index.repair(io, base, arena, self.dir(), tp, ip);
+        }
+        const tp = self.livePath(arena) catch return;
+        const ip = index.pathFor(arena, self.dir(), self.owner(), null) catch return;
+        _ = index.repair(io, base, arena, self.dir(), tp, ip);
     }
 
     pub fn livePath(self: *const Writer, arena: Allocator) ![]const u8 {
@@ -96,13 +122,13 @@ pub const Writer = struct {
     /// Append every message in `items` not already in the transcript. Never
     /// fails the caller: every error is a skip, and a skipped append costs a
     /// duplicate line on the next one, never a lost message.
-    pub fn record(self: *Writer, io: Io, base: Io.Dir, arena: Allocator, items: []const Value) void {
+    pub fn record(self: *Writer, io: Io, base: Io.Dir, arena: Allocator, items: []const Value, src: Source) void {
         if (self.dir_len == 0 or items.len == 0) return;
         var pending: std.ArrayList(Line) = .empty;
         self.collect(arena, items, &pending);
         // A batch that never reached the disk leaves the cursor alone, so the
         // next save writes it instead of stepping over it.
-        if (pending.items.len > 0 and !self.flush(io, base, arena, pending.items)) return;
+        if (pending.items.len > 0 and !self.flush(io, base, arena, pending.items, src)) return;
         self.seen_len = items.len;
         self.anchor = if (serialize(arena, items[items.len - 1])) |text| digest(text) else 0;
     }
@@ -134,7 +160,10 @@ pub const Writer = struct {
     /// never a lost one.
     fn seed(self: *Writer, io: Io, base: Io.Dir, arena: Allocator) void {
         const p = self.livePath(arena) catch return;
-        const data = base.readFileAlloc(io, p, arena, .limited(cap_bytes)) catch return;
+        const data = base.readFileAlloc(io, p, arena, .limited(cap_bytes)) catch |err| {
+            if (err != error.FileNotFound) self.lines_known = false;
+            return;
+        };
         self.bytes = data.len;
         self.lines = std.mem.count(u8, data, "\n");
         // '\n' explicitly, both here and in `flush` — never a platform default.
@@ -154,7 +183,7 @@ pub const Writer = struct {
         self.total += 1;
     }
 
-    fn flush(self: *Writer, io: Io, base: Io.Dir, arena: Allocator, pending: []const Line) bool {
+    fn flush(self: *Writer, io: Io, base: Io.Dir, arena: Allocator, pending: []const Line, src: Source) bool {
         var buf: std.ArrayList(u8) = .empty;
         for (pending) |line| {
             buf.appendSlice(arena, line.text) catch return false;
@@ -163,10 +192,25 @@ pub const Writer = struct {
         if (self.bytes > 0 and self.bytes +| buf.items.len > cap_bytes) self.rotate(io, base, arena);
         const p = self.livePath(arena) catch return false;
         const size = appendWhole(io, base, self.dir(), p, buf.items) orelse return false;
+        self.writeRows(io, base, arena, pending, size - buf.items.len, src);
         self.bytes = size;
         self.lines += pending.len;
         for (pending) |line| self.bump(line.hash); // only now: these bytes are on disk
         return true;
+    }
+
+    /// The index rows for lines just appended at `start`. After the transcript
+    /// write, never before: a row must not describe a line that is not there.
+    /// A failure here costs only metadata; the next attach rebuilds positions.
+    fn writeRows(self: *Writer, io: Io, base: Io.Dir, arena: Allocator, pending: []const Line, start: usize, src: Source) void {
+        if (!self.lines_known) return;
+        const lens = arena.alloc(usize, pending.len) catch return;
+        for (pending, lens) |line, *len| len.* = line.text.len;
+        const cwd_abs: ?[]const u8 = src.cwd_abs orelse (base.realPathFileAlloc(io, ".", arena) catch null);
+        const meta = index.current(io, arena, src.model, cwd_abs);
+        const data = index.rows(arena, self.lines + 1, start, lens, meta) catch return;
+        const ip = index.pathFor(arena, self.dir(), self.owner(), null) catch return;
+        _ = appendWhole(io, base, self.dir(), ip, data);
     }
 
     /// At the cap the live generation is RENAMED to the next unused number,
@@ -190,12 +234,27 @@ pub const Writer = struct {
                 else => return,
             };
             self.gens.append(state_gpa, next) catch {};
+            self.rotateIndex(io, base, arena, next);
             self.bytes = 0;
             self.lines = 0;
+            self.lines_known = true;
             // The digests stay: they identify messages, not file offsets, so a
             // message in a rotated generation is still not re-appended.
             return;
         }
+    }
+
+    /// The live index follows its transcript to generation `n`. If it cannot,
+    /// it is removed rather than left describing a file that moved, and
+    /// generation `n`'s index is rebuilt from the transcript on the spot.
+    fn rotateIndex(self: *Writer, io: Io, base: Io.Dir, arena: Allocator, n: u32) void {
+        const live = index.pathFor(arena, self.dir(), self.owner(), null) catch return;
+        const gen = index.pathFor(arena, self.dir(), self.owner(), n) catch return;
+        files.movePreserve(io, base, live, gen) catch |err| if (err != error.FileNotFound) {
+            base.deleteFile(io, live) catch {};
+        };
+        const tp = files.path(arena, self.dir(), .{ .owner = self.owner(), .gen = n }) catch return;
+        _ = index.repair(io, base, arena, self.dir(), tp, gen);
     }
 };
 

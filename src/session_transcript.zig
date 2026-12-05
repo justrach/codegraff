@@ -53,6 +53,11 @@
 //! `.graff/sessions/archive/` instead of deleting it, and the AI-title rename
 //! carries it to the new name (`rename`). Subagents get their own transcripts
 //! through subagent_transcript.zig; nothing here ever restores one.
+//!
+//! INDEX. Beside every generation sits `<name>.transcript[.N].idx.jsonl`, one
+//! row per line: position, time, the checkout's HEAD and branch, the model and
+//! the trajectory id (transcript_index.zig). It moves with its generation and
+//! never changes a byte of the transcript itself.
 
 const std = @import("std");
 const Io = std.Io;
@@ -154,7 +159,7 @@ pub fn record(root: *Agent, dir: Io.Dir, name: []const u8) void {
         g.attach(io, dir, arena, session_index.sessions_dir, name);
         if (!g.isAttached(session_index.sessions_dir, name)) return;
     }
-    g.record(io, dir, arena, root.messages.items);
+    g.record(io, dir, arena, root.messages.items, .{ .model = root.provider.model });
 }
 
 /// Carry `old`'s transcript — every generation, its index, its subagent
