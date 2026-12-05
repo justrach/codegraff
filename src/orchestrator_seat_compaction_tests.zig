@@ -20,6 +20,7 @@ const orch_rows = @import("orchestration_rows.zig");
 const named_work = @import("named_work.zig");
 const server_compact = @import("agent_server_compact.zig");
 const compaction_window = @import("compaction_window.zig");
+const prompts = @import("prompts.zig");
 const testAgentFor = @import("agent_request_body_responses.zig").testAgentFor;
 
 const task = "Refactor src/foo.zig and src/bar.zig to add timeout support and run zig build test";
@@ -38,6 +39,7 @@ const Saved = struct {
     server: ?bool,
     ws: bool,
     json: bool,
+    compacted: bool,
 
     fn save() Saved {
         return .{
@@ -52,6 +54,7 @@ const Saved = struct {
             .server = server_compact.g_server_compact_override,
             .ws = main_mod.g_codex_ws,
             .json = main_mod.json_mode,
+            .compacted = prompts.g_session_compacted,
         };
     }
 
@@ -67,6 +70,10 @@ const Saved = struct {
         server_compact.g_server_compact_override = self.server;
         main_mod.g_codex_ws = self.ws;
         main_mod.json_mode = self.json;
+        // A real compaction arms the process-wide transcript line in this
+        // test's arena; disarm it before that arena is freed.
+        prompts.g_session_compacted = self.compacted;
+        prompts.armSessionTranscript(std.testing.allocator, "", .{}, false);
         orch_rows.clearPending();
     }
 };
@@ -157,7 +164,9 @@ fn serve(io: Io, server: *Io.net.Server, seen: *Seen) void {
             // Bytes/3 stands in for its tokenizer, which counts this fixture's
             // filler denser than bytes/4 (the engine's own estimate agrees).
             const threshold = directiveThreshold(body);
-            if (threshold != null) seen.directive_posts += 1;
+            // Turn requests only: the pre-compaction note is a throwaway side
+            // call whose reply never enters history.
+            if (threshold != null and std.mem.indexOf(u8, body, "\"tool_choice\"") != null) seen.directive_posts += 1;
             const in_stream = threshold != null and body.len / 3 >= threshold.?;
             if (in_stream) seen.round_mints[seen.round] += 1;
             var compaction_buf: [256]u8 = undefined;
@@ -295,6 +304,9 @@ const SessionDir = struct {
         var buf: [96]u8 = undefined;
         const path = std.fmt.bufPrint(&buf, ".graff/sessions/{s}", .{self.name}) catch return;
         Io.Dir.cwd().deleteTree(std.testing.io, path) catch {};
+        // The pre-compaction note the real compaction wrote for this session.
+        const note = std.fmt.bufPrint(&buf, ".graff/notes/{s}.notes.jsonl", .{self.name}) catch return;
+        Io.Dir.cwd().deleteFile(std.testing.io, note) catch {};
     }
 };
 
@@ -389,7 +401,7 @@ test "#1906: a seat round trip keeps the executor's compaction and the next hand
     Script.round = 1;
     try userTurn(&root, a);
     _ = try orchestrator_turn.run(&root, &keys, a, null, &Script.runPhase);
-    std.debug.print(
+    errdefer std.debug.print(
         "\n[#1906 seat round trip] exec compactAt={d} start={d} after_round1={d} round2_planner_request={d} round2_executor_first_body_tokens~{d} opaque_mints round1={d} round2={d} executor_rewrites round1={d} round2={d}\n",
         .{ exec_at, start_tokens, after_round1, Script.planner_estimate[1], seen.round_first_body[1] / 4, seen.round_mints[0], seen.round_mints[1], Script.exec_rewrites[0], Script.exec_rewrites[1] },
     );
