@@ -70,10 +70,11 @@ const Saved = struct {
         server_compact.g_server_compact_override = self.server;
         main_mod.g_codex_ws = self.ws;
         main_mod.json_mode = self.json;
-        // A real compaction arms the process-wide transcript line in this
-        // test's arena; disarm it before that arena is freed.
+        // A real compaction arms the process-wide transcript line (in this
+        // test's arena) and the note store; disarm both for later tests.
         prompts.g_session_compacted = self.compacted;
         prompts.armSessionTranscript(std.testing.allocator, "", .{}, false);
+        prompts.armCompactNotes(""); // #391's store is a process global
         orch_rows.clearPending();
     }
 };
