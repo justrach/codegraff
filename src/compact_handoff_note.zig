@@ -133,8 +133,9 @@ fn transcriptWhere(arena: Allocator, root: *Agent) !?[]const u8 {
 /// Null when there is nothing true to report - which keeps a plain session's
 /// handoff byte-identical to what it has always been.
 pub fn durableState(arena: Allocator, root: *Agent, discarded: []const Value) !?[]const u8 {
-    // A subagent has no durable anything: its history is never persisted, it
-    // gets no transcript, it never spills, and the /rewind ledger is the root's.
+    // A subagent has no durable anything: its history is never restored (its
+    // transcript is write-only, for grep after it ends), it never spills, and
+    // the /rewind ledger is the root's.
     // A /review turn shares the Agent struct but not the session's work.
     if (root.sub or root.review_mode) return null;
     var lines: std.ArrayList([]const u8) = .empty;
@@ -426,7 +427,7 @@ test "a subagent gets no durable-state note, whatever is hung on it (#411)" {
     sub.session_name = "n411";
     var discarded = std.json.Array.init(a);
     try discarded.append(try textMessage(a, "user", tool_spill.marker_head ++ " — the FULL 9" ++ tool_spill.marker_path_open ++ "/tmp/x.txt" ++ tool_spill.marker_path_close ++ " it]"));
-    // A child's history is never persisted and its outputs are never spilled,
+    // A child's history is never restored and its outputs are never spilled,
     // so every field here would be a claim about state it does not own.
     try testing.expect((try durableState(a, &sub, discarded.items)) == null);
     try testing.expectEqualStrings("BASE" ++ @import("prompt_text.zig").constraint_authority_note, try handoff(a, &sub, "BASE", null, discarded.items));

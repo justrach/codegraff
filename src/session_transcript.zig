@@ -176,8 +176,14 @@ pub fn rename(io: Io, dir: Io.Dir, arena: Allocator, old: []const u8, new: []con
     // Any file of `new`'s at all, not just one this move would land on: a
     // stray generation 2 under the new name would interleave two histories.
     if (!nameFree(io, dir, arena, new)) return false;
+    // `<old>.sub` moves too: hold the subagents' lock so no running child
+    // appends into it mid-move, and point those children at the new name.
+    const subs = @import("subagent_transcript.zig");
+    subs.lock(io);
+    defer subs.unlock(io);
     files.moveGroup(io, dir, arena, sd, old, sd, new) catch return false;
     if (g.isAttached(sd, old)) _ = g.retarget(sd, new);
+    subs.retargetRootLocked(arena, old, new);
     return true;
 }
 

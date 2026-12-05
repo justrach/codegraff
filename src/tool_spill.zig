@@ -14,8 +14,9 @@
 //! that a transcript is archived rather than deleted (session_sweep.zig).
 //!
 //! Spilling is off until `enable` wires a target, and never happens for a
-//! subagent: its history is not persisted, so there is no durable session to
-//! attach an artifact to and the cap stays a plain truncation.
+//! subagent: it has no durable session of its own (its write-only transcript,
+//! subagent_transcript.zig, is never restored), so the cap stays a plain
+//! truncation.
 //!
 //! Also the home of the cap's truncation primitives (moved here from
 //! agent_compact.zig, which sits at the 600-line cap): the spill has to happen
@@ -78,8 +79,9 @@ pub fn resetForTest() void {
 }
 
 /// The session an agent's spills belong to, or "" for plain truncation. Only a
-/// root agent has one: a subagent's history is never written to disk, which is
-/// the issue's "only spill when a durable session exists".
+/// root agent has one: a subagent's history is never restored as a session
+/// (its transcript is write-only), which is the issue's "only spill when a
+/// durable session exists".
 pub fn sessionFor(sub: bool, session_name: []const u8) []const u8 {
     return if (sub) "" else session_name;
 }
