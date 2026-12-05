@@ -124,7 +124,7 @@ pub fn pinLatched(self: *Agent, trim_on_fail: bool) bool {
 pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ ApiError, RunBudgetExhausted }!void {
     if (pinLatched(self, trim_on_fail)) return;
     const has_opaque = @import("compaction_window.zig").latestBlob(self.messages.items) != null;
-    if (!has_opaque and !server_compact.serverOnly(self.provider)) {
+    if (!has_opaque and !server_compact.serverOnlyFor(self)) {
         const threshold = self.provider.compactAt();
         const before = self.approxTokens();
         if (threshold > 0 and before >= threshold) {
@@ -137,7 +137,7 @@ pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ ApiError, R
     }
     // ADR 0259: first-party Responses routes compact only server-side, so they
     // never reach compact() (the client summary, or Clef's hook at its top).
-    const result = if (has_opaque or server_compact.serverOnly(self.provider)) server_compact.manualCompact(self) else self.compact();
+    const result = if (has_opaque or server_compact.serverOnlyFor(self)) server_compact.manualCompact(self) else self.compact();
     if (result) |_| {
         self.compact_transport_failures = 0;
         return;

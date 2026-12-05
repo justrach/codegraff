@@ -71,6 +71,11 @@ pub var handoff_active: bool = false;
 pub var g_handoff_plan: ?[]const u8 = null;
 pub var g_replan_reason: ?[]const u8 = null;
 pub var g_replan_exhausted: bool = false;
+/// The root is on the executor seat of a hand-off and returns to the planner
+/// when the turn ends (#1906). Opaque compaction state minted here could only
+/// be expanded again on the way back (ADR 0317), so this seat compacts into
+/// plain text instead (agent_server_compact.leavingSeat).
+pub var g_executor_seat: bool = false;
 
 pub fn setFromCli(mode: Mode) void {
     g_mode = mode;
