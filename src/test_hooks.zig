@@ -90,6 +90,8 @@ const help = @import("help.zig");
 const session_settings_tests = @import("session_settings_tests.zig");
 
 const session_transcript_tests = @import("session_transcript_tests.zig");
+const transcript_rename_tests = @import("transcript_rename_tests.zig");
+const transcript_durability_tests = @import("transcript_durability_tests.zig");
 
 // #415: /btw's tests. side_question.zig is reached in production from
 // commands_misc.tryHandle, but nothing references THIS file, so without the
@@ -274,6 +276,8 @@ test {
     _ = @import("http_client_tests.zig");
     _ = help;
     _ = session_transcript_tests;
+    _ = transcript_rename_tests;
+    _ = transcript_durability_tests;
     _ = session_settings_tests;
     _ = commands_session_test;
     _ = mcp_config;

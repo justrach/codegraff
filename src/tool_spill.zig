@@ -10,7 +10,8 @@
 //! whose session file is gone (`sweepSessionsOnce`) — the session FILE is the
 //! ground truth for "this session was deleted", so an `rm`, the AI-title
 //! rename, or a `/new` all reclaim what they left behind. That sweep is shared
-//! with #441's transcripts: same rule, same grace window, one lifecycle.
+//! with #441's transcripts: same rule, same grace window, one lifecycle, except
+//! that a transcript is archived rather than deleted (session_sweep.zig).
 //!
 //! Spilling is off until `enable` wires a target, and never happens for a
 //! subagent: its history is not persisted, so there is no durable session to
@@ -203,66 +204,29 @@ fn refund(len: usize) ?[]const u8 {
     return null;
 }
 
-/// Everything a session leaves BESIDE its `<name>.session.json`: this file's
-/// artifacts, recall transcripts, and recovery journals. Returns the session
-/// base name that owns `entry`, or null when the entry is not leftovers (the
-/// session files themselves, anything unrecognized). One rule, one sweep — a
-/// transcript must not outlive its session any more than an artifact does.
-pub fn leftoverOwner(entry: []const u8, is_dir: bool) ?[]const u8 {
-    if (is_dir) return if (entry.len == 0) null else entry;
-    inline for (.{ session_index.transcript_ext, session_index.transcript_rotated_ext, session_index.session_ext ++ ".journal", session_index.session_ext ++ ".journal.tmp" }) |ext| {
-        if (std.mem.endsWith(u8, entry, ext) and entry.len > ext.len) return entry[0 .. entry.len - ext.len];
-    }
-    return null;
-}
+/// The owner of a sessions-dir entry (session_sweep.zig's rule).
+pub const leftoverOwner = @import("session_sweep.zig").leftoverOwner;
 
-const Leftover = struct { name: []const u8, owner: []const u8, is_dir: bool };
-
-/// The session-lifecycle sweep, shared with session_transcript.zig (#441).
-/// Runs once per process, at whichever comes first: the first spill or the
-/// first transcript append. A run that does neither does no extra I/O at all,
-/// and by then this session's own leftovers are either current (skipped by
-/// name) or still young enough for the grace window.
+/// The session-lifecycle sweep, now session_sweep.zig. Runs once per process,
+/// at whichever comes first: the first spill or the first transcript append. A
+/// run that does neither does no extra I/O at all, and by then this session's
+/// own leftovers are either current (skipped by name) or still young enough
+/// for the grace window.
 ///
 /// Reclaiming late is deliberate. The AI-title rename deletes the old session
 /// file mid-conversation; MOVING that session's artifacts with it (or deleting
 /// them there and then) would strand every path already handed to the model in
 /// this conversation. Leaving them put keeps those paths valid for the rest of
-/// the session, and the next run collects what the rename left behind.
+/// the session, and the next run collects what the rename left behind. (The
+/// transcript is the exception: the rename carries it, see
+/// session_transcript.rename, and the sweep archives rather than deletes it.)
 pub fn sweepSessionsOnce(io: Io, dir: Io.Dir, arena: Allocator, current: []const u8) void {
     sweepOnce(.{ .io = io, .dir = dir, .base_abs = "" }, arena, current);
 }
 
 fn sweepOnce(sink: Sink, arena: Allocator, current: []const u8) void {
     if (g_swept.swap(true, .monotonic)) return;
-    var found: std.ArrayList(Leftover) = .empty; // collect first: deleting mid-iteration is not portable
-    {
-        var dir = sink.dir.openDir(sink.io, session_index.sessions_dir, .{ .iterate = true }) catch return;
-        defer dir.close(sink.io);
-        var it = dir.iterate();
-        while (it.next(sink.io) catch null) |entry| {
-            const is_dir = entry.kind == .directory;
-            const name = arena.dupe(u8, entry.name) catch continue;
-            const owner = leftoverOwner(name, is_dir) orelse continue;
-            if (std.mem.eql(u8, owner, current)) continue; // this session's own
-            found.append(arena, .{ .name = name, .owner = owner, .is_dir = is_dir }) catch continue;
-        }
-    }
-    const now = util.unixMs(sink.io);
-    for (found.items) |left| {
-        const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ session_index.sessions_dir, left.name }) catch continue;
-        const file = std.fmt.allocPrint(arena, "{s}/{s}{s}", .{ session_index.sessions_dir, left.owner, session_index.session_ext }) catch continue;
-        const live = if (sink.dir.statFile(sink.io, file, .{})) |_| true else |_| false;
-        if (!reclaimable(live, ageMs(sink, path, now), orphan_grace_ms)) continue;
-        if (left.is_dir) sink.dir.deleteTree(sink.io, path) catch {} else sink.dir.deleteFile(sink.io, path) catch {};
-    }
-}
-
-fn ageMs(sink: Sink, path: []const u8, now_ms: i64) i64 {
-    const st = sink.dir.statFile(sink.io, path, .{}) catch return -1;
-    const mtime_ms: i64 = @intCast(@divTrunc(st.mtime.nanoseconds, std.time.ns_per_ms));
-    const age = now_ms - mtime_ms;
-    return if (age < 0) 0 else age; // clock skew, not a stale artifact dir
+    @import("session_sweep.zig").sweep(sink.io, sink.dir, arena, current);
 }
 
 /// True if `m` is a tool-output message whose payload can be truncated to
@@ -487,59 +451,4 @@ test "artifacts are reclaimed with their session, and a live session keeps its o
     try std.testing.expect(tmp.dir.statFile(io, ".graff/sessions/dead", .{}) == error.FileNotFound);
     _ = try tmp.dir.statFile(io, ".graff/sessions/alive/artifacts/tool-9.txt", .{});
     _ = try tmp.dir.statFile(io, ".graff/sessions/current/artifacts/tool-0.txt", .{});
-}
-
-test "the same sweep reclaims #441's transcripts: one lifecycle, not two" {
-    // The suffix rule, first: only leftovers have an owner, and the session
-    // files themselves must never be mistaken for one.
-    try std.testing.expectEqualStrings("s1", leftoverOwner("s1", true).?);
-    try std.testing.expectEqualStrings("s1", leftoverOwner("s1.transcript.jsonl", false).?);
-    try std.testing.expectEqualStrings("s1", leftoverOwner("s1.transcript.1.jsonl", false).?);
-    try std.testing.expectEqualStrings("s1", leftoverOwner("s1.session.json.journal", false).?);
-    try std.testing.expectEqualStrings("s1", leftoverOwner("s1.session.json.journal.tmp", false).?);
-    try std.testing.expect(leftoverOwner("s1.session.json", false) == null);
-    try std.testing.expect(leftoverOwner(".transcript.jsonl", false) == null); // no session owns it
-
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    resetForTest();
-    const saved_grace = orphan_grace_ms;
-    defer {
-        orphan_grace_ms = saved_grace;
-        resetForTest();
-    }
-    orphan_grace_ms = 0;
-
-    try tmp.dir.createDirPath(io, ".graff/sessions");
-    try tmp.dir.writeFile(io, .{ .sub_path = ".graff/sessions/gone.transcript.jsonl", .data = "{}\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = ".graff/sessions/gone.transcript.1.jsonl", .data = "{}\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = ".graff/sessions/kept.transcript.jsonl", .data = "{}\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = ".graff/sessions/kept.session.json", .data = "{}" });
-    try tmp.dir.writeFile(io, .{ .sub_path = ".graff/sessions/now.transcript.jsonl", .data = "{}\n" });
-    for ([_][]const u8{ "gone", "kept", "now" }) |name| {
-        for ([_][]const u8{ ".journal", ".journal.tmp" }) |ext| {
-            const path = try std.fmt.allocPrint(a, ".graff/sessions/{s}.session.json{s}", .{ name, ext });
-            try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "synthetic journal" });
-        }
-    }
-
-    sweepSessionsOnce(io, tmp.dir, a, "now"); // "now" is the live session
-
-    try std.testing.expect(tmp.dir.statFile(io, ".graff/sessions/gone.transcript.jsonl", .{}) == error.FileNotFound);
-    try std.testing.expect(tmp.dir.statFile(io, ".graff/sessions/gone.transcript.1.jsonl", .{}) == error.FileNotFound);
-    _ = try tmp.dir.statFile(io, ".graff/sessions/kept.transcript.jsonl", .{}); // its session is still saved
-    _ = try tmp.dir.statFile(io, ".graff/sessions/now.transcript.jsonl", .{}); // and the live one is never touched
-    _ = try tmp.dir.statFile(io, ".graff/sessions/kept.session.json", .{}); // the sweep deletes leftovers, not sessions
-    for ([_][]const u8{ ".journal", ".journal.tmp" }) |ext| {
-        const gone = try std.fmt.allocPrint(a, ".graff/sessions/gone.session.json{s}", .{ext});
-        try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, gone, .{}));
-        for ([_][]const u8{ "kept", "now" }) |name| {
-            const path = try std.fmt.allocPrint(a, ".graff/sessions/{s}.session.json{s}", .{ name, ext });
-            _ = try tmp.dir.statFile(io, path, .{});
-        }
-    }
 }

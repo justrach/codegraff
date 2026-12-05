@@ -7,8 +7,8 @@
 //! The cases that earn their keep: a rewrite of the history leaves every line
 //! already on disk byte-identical and in place, a repeated autosave adds
 //! nothing, a resume re-seeds from the file instead of re-appending, a subagent
-//! writes nothing, and the cap rotates TWICE so a rename that refused an
-//! existing target could not pass.
+//! writes nothing through the root's path, and the cap rotates past two
+//! generations without overwriting either one.
 
 const std = @import("std");
 const Io = std.Io;
@@ -23,7 +23,8 @@ const activePath = transcript.activePath;
 const lineCount = transcript.lineCount;
 const record = transcript.record;
 const resetForTest = transcript.resetForTest;
-const rotatedPath = transcript.rotatedPath;
+const generationPath = transcript.generationPath;
+const writer_mod = @import("transcript_writer.zig");
 const transcriptPath = transcript.transcriptPath;
 const transcript_ext = transcript.transcript_ext;
 
@@ -51,7 +52,12 @@ fn agentFor(gpa: Allocator, arena: Allocator, io: Io, name: []const u8) Agent {
 /// never disagree with the code about where the file is — and so no separator
 /// is ever written by hand here (session_index.zig's invariant).
 fn readGen(dir: Io.Dir, gpa: Allocator, arena: Allocator, name: []const u8, rotated: bool) ![]u8 {
-    const rel = if (rotated) try rotatedPath(arena, name) else try transcriptPath(arena, name);
+    return readNth(dir, gpa, arena, name, if (rotated) 1 else null);
+}
+
+/// Generation `n` (1 = oldest), or the live file for null.
+fn readNth(dir: Io.Dir, gpa: Allocator, arena: Allocator, name: []const u8, n: ?u32) ![]u8 {
+    const rel = if (n) |k| try generationPath(arena, name, k) else try transcriptPath(arena, name);
     return dir.readFileAlloc(testing.io, rel, gpa, .limited(1 << 20));
 }
 
@@ -227,7 +233,7 @@ test "a subagent writes no transcript (#441)" {
     try testing.expectEqual(@as(usize, 0), lineCount());
 }
 
-test "the size cap rotates the generation instead of rewriting it (#441)" {
+test "the size cap rotates into numbered generations and never overwrites one (#441)" {
     const io = testing.io;
     const gpa = testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -235,12 +241,12 @@ test "the size cap rotates the generation instead of rewriting it (#441)" {
     const a = arena_state.allocator();
     resetForTest();
     tool_spill.resetForTest();
-    const saved_cap = transcript.cap_bytes;
+    const saved_cap = writer_mod.cap_bytes;
     defer {
-        transcript.cap_bytes = saved_cap;
+        writer_mod.cap_bytes = saved_cap;
         resetForTest();
     }
-    transcript.cap_bytes = 400;
+    writer_mod.cap_bytes = 400;
 
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
@@ -250,57 +256,61 @@ test "the size cap rotates the generation instead of rewriting it (#441)" {
     const first = try readGen(tmp.dir, gpa, a, "rot", false);
     defer gpa.free(first);
 
-    // Enough turns to pass the cap.
+    // Enough turns for at least three rotations.
     var i: usize = 0;
-    while (i < 8) : (i += 1) {
-        try root.messages.append(try msg(a, "assistant", "0123456789012345678901234567890123456789"));
-        record(&root, tmp.dir, "rot");
-    }
-
-    // The previous generation holds the old bytes UNCHANGED — nothing was read,
-    // trimmed and written back — and the oldest line is still greppable there.
-    const prev = try readGen(tmp.dir, gpa, a, "rot", true);
-    defer gpa.free(prev);
-    try testing.expect(std.mem.startsWith(u8, prev, first));
-    try testing.expect(std.mem.indexOf(u8, prev, "the oldest thing said") != null);
-    // Both generations respect the cap, so the session is bounded at 2x it.
-    try testing.expect(prev.len <= transcript.cap_bytes);
-    const live = try readGen(tmp.dir, gpa, a, "rot", false);
-    defer gpa.free(live);
-    try testing.expect(live.len > 0 and live.len <= transcript.cap_bytes);
-    // Rotation is a file operation, not an identity reset: the messages already
-    // written are still not re-appended to the fresh generation.
-    const lines_before = lineCount();
-    record(&root, tmp.dir, "rot");
-    try testing.expectEqual(lines_before, lineCount());
-
-    // A SECOND rotation, over a previous generation that already exists. This
-    // is the case a rename that refuses a taken target would fail — POSIX
-    // replaces, Windows natively does not, and Io.Dir.rename is the replacing
-    // variant on both. Without this the suite only ever rotated onto a free
-    // name and could not tell the difference.
     while (i < 40) : (i += 1) {
         try root.messages.append(try msg(a, "assistant", "0123456789012345678901234567890123456789"));
         record(&root, tmp.dir, "rot");
     }
-    const prev2 = try readGen(tmp.dir, gpa, a, "rot", true);
-    defer gpa.free(prev2);
-    const live2 = try readGen(tmp.dir, gpa, a, "rot", false);
-    defer gpa.free(live2);
-    // The previous generation really was REPLACED: it used to be the one
-    // holding the oldest line, and is not any more. A rename that refused a
-    // taken target would have left the first generation sitting there and
-    // stalled the live file past its cap instead.
-    try testing.expect(std.mem.indexOf(u8, prev, "the oldest thing said") != null);
-    try testing.expect(std.mem.indexOf(u8, prev2, "the oldest thing said") == null);
-    // Both generations still hold whole lines, and the cap still binds.
-    try testing.expect(prev2.len > 0 and prev2.len <= transcript.cap_bytes);
-    try testing.expect(live2.len > 0 and live2.len <= transcript.cap_bytes);
-    try testing.expect(std.mem.endsWith(u8, prev2, "\n"));
-    try testing.expect(std.mem.endsWith(u8, live2, "\n"));
-    // 1 + 8 + 32 messages ever entered the history, and every one was recorded
-    // exactly once — no rotation re-appended anything.
+
+    // Generation 1 is the FIRST live file, renamed aside unchanged — nothing
+    // was read, trimmed and written back — and it still holds the oldest line.
+    const gen1 = try readNth(tmp.dir, gpa, a, "rot", 1);
+    defer gpa.free(gen1);
+    try testing.expect(std.mem.startsWith(u8, gen1, first));
+    try testing.expect(std.mem.indexOf(u8, gen1, "the oldest thing said") != null);
+
+    // Every generation is still on disk: 1, 2, 3, ... with no gap, each within
+    // the cap and holding whole lines, and the lines across all of them are
+    // exactly the 41 messages that entered the history, each once.
+    var total_lines: usize = 0;
+    var gens: u32 = 0;
+    var n: u32 = 1;
+    while (true) : (n += 1) {
+        const data = readNth(tmp.dir, gpa, a, "rot", n) catch |err| switch (err) {
+            error.FileNotFound => break,
+            else => return err,
+        };
+        defer gpa.free(data);
+        try testing.expect(data.len > 0 and data.len <= writer_mod.cap_bytes);
+        try testing.expect(std.mem.endsWith(u8, data, "\n"));
+        total_lines += try countLines(data);
+        gens += 1;
+    }
+    try testing.expect(gens >= 3);
+    const live = try readGen(tmp.dir, gpa, a, "rot", false);
+    defer gpa.free(live);
+    try testing.expect(live.len > 0 and live.len <= writer_mod.cap_bytes);
+    total_lines += try countLines(live);
+    try testing.expectEqual(@as(usize, 41), total_lines);
     try testing.expectEqual(@as(usize, 41), lineCount());
+
+    // The handoff note's view: every rotated generation, oldest first.
+    const older = transcript.olderPaths(&root, a);
+    try testing.expectEqual(@as(usize, gens), older.len);
+    try testing.expectEqualStrings(try generationPath(a, "rot", 1), older[0]);
+
+    // A fresh process (state reset) rotates on past what is there rather than
+    // over generation 1 — the old single-slot rotation replaced it here.
+    resetForTest();
+    while (i < 50) : (i += 1) {
+        try root.messages.append(try msg(a, "assistant", "9876543210987654321098765432109876543210"));
+        record(&root, tmp.dir, "rot");
+    }
+    const gen1_again = try readNth(tmp.dir, gpa, a, "rot", 1);
+    defer gpa.free(gen1_again);
+    try testing.expectEqualStrings(gen1, gen1_again);
+    try testing.expect(transcript.olderPaths(&root, a).len > gens);
 }
 
 test "recoverCrashTailSuffix: replays uncommitted beforeToolBatch suffix onto stale checkpoint and synthesizes crash results" {

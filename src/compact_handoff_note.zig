@@ -32,7 +32,8 @@
 //!
 //! HONESTY RULES. Every field is omitted unless it is real. The transcript line
 //! comes from `session_transcript.activePath`, which returns null when no
-//! transcript is live, so the note can never cite a file that does not exist.
+//! transcript is live, so the note can never cite a file that does not exist;
+//! a rotated session's earlier generations are named too, oldest first.
 //! The artifact paths are read back out of the #409 markers in the discarded
 //! messages themselves, so each one was written by a spill that succeeded. The
 //! file list is `/rewind`'s snapshot ledger, which is exact for the tools that
@@ -98,17 +99,32 @@ const persists_note =
 /// classifies the RESPONSE to this request, and an empty or truncated reply is
 /// still exactly as unusable as it was before the note existed.
 pub fn summaryRequest(arena: Allocator, root: *Agent) ![]const u8 {
-    const path = session_transcript.activePath(root, arena) orelse
+    const where = try transcriptWhere(arena, root) orelse
         return std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ compact_instruction, persists_note });
     return std.fmt.allocPrint(arena,
         \\{s}
         \\
         \\{s}
         \\The complete conversation, including every message this summary replaces,
-        \\also stays on disk at {s} ({d} messages, one JSON object per line). It is
+        \\also stays on disk at {s}. It is
         \\greppable, so an exact wording you leave out is recoverable rather than
         \\lost - which is another reason to summarize rather than transcribe.
-    , .{ compact_instruction, persists_note, path, session_transcript.lineCount() });
+    , .{ compact_instruction, persists_note, where });
+}
+
+/// Where the transcript is: the live file with its line count and, when the
+/// session has rotated, every earlier generation, oldest first. Each named
+/// file is one the writer produced in this process or found on disk when it
+/// attached, so nothing cited can be a path that was never written. Null when
+/// no transcript is live.
+fn transcriptWhere(arena: Allocator, root: *Agent) !?[]const u8 {
+    const path = session_transcript.activePath(root, arena) orelse return null;
+    const live = try std.fmt.allocPrint(arena, "{s} ({d} messages, one JSON object per line)", .{ path, session_transcript.liveLineCount() });
+    const older = session_transcript.olderPaths(root, arena);
+    if (older.len == 0) return live;
+    return try std.fmt.allocPrint(arena, "{s}, continuing {d} earlier generation{s} in the same format, oldest first: {s}", .{
+        live, older.len, if (older.len == 1) "" else "s", try std.mem.join(arena, ", ", older),
+    });
 }
 
 /// The harness's own answer to "what is still here", assembled from live state
@@ -188,8 +204,8 @@ fn handleLine(arena: Allocator, discarded: []const Value) !?[]const u8 {
 }
 
 fn transcriptLine(arena: Allocator, root: *Agent) !?[]const u8 {
-    const path = session_transcript.activePath(root, arena) orelse return null;
-    return try std.fmt.allocPrint(arena, "- this conversation's full transcript, including everything the summary above replaced: {s} ({d} messages, one JSON object per line) - grep it for an exact wording the summary paraphrased", .{ path, session_transcript.lineCount() });
+    const where = try transcriptWhere(arena, root) orelse return null;
+    return try std.fmt.allocPrint(arena, "- this conversation's full transcript, including everything the summary above replaced: {s} - grep it for an exact wording the summary paraphrased", .{where});
 }
 
 /// Walk a message's JSON for #409 spill markers. Recursive because the marker
@@ -305,6 +321,40 @@ test "a live transcript is named in both halves, by real path and message count 
     root.session_name = "someone-else";
     try testing.expect((try durableState(a, &root, &.{})) == null);
     try testing.expect(std.mem.indexOf(u8, try summaryRequest(a, &root), ".transcript.jsonl") == null);
+}
+
+test "a rotated transcript is cited with every earlier generation, oldest first (#411/#441)" {
+    const gpa = testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    session_transcript.resetForTest();
+    tool_spill.resetForTest();
+    const tw = @import("transcript_writer.zig");
+    const saved_cap = tw.cap_bytes;
+    defer {
+        tw.cap_bytes = saved_cap;
+        session_transcript.resetForTest();
+        tool_spill.resetForTest();
+    }
+    tw.cap_bytes = 120;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+
+    var root = noteAgent(false);
+    root.session_name = "gens";
+    root.messages = std.json.Array.init(a);
+    for (0..6) |i| {
+        try root.messages.append(try textMessage(a, "user", try std.fmt.allocPrint(a, "turn {d} with some padding text", .{i})));
+        session_transcript.record(&root, tmp.dir, "gens");
+    }
+    const note = (try durableState(a, &root, &.{})).?;
+    const g1 = std.mem.indexOf(u8, note, ".graff/sessions/gens.transcript.1.jsonl") orelse return error.TestUnexpectedResult;
+    const g2 = std.mem.indexOf(u8, note, ".graff/sessions/gens.transcript.2.jsonl") orelse return error.TestUnexpectedResult;
+    try testing.expect(g1 < g2);
+    try testing.expect(std.mem.indexOf(u8, note, ".graff/sessions/gens.transcript.jsonl") != null);
+    try testing.expect(std.mem.indexOf(u8, note, "earlier generations") != null);
+    try testing.expect(std.mem.indexOf(u8, try summaryRequest(a, &root), ".graff/sessions/gens.transcript.1.jsonl") != null);
 }
 
 test "the note names the files modified and the artifacts the discarded history spilled (#411)" {

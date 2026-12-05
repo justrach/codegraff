@@ -60,17 +60,16 @@ pub fn replayHistory(arena: Allocator, root: *@import("agent.zig").Agent, w: *Io
     _ = arena;
     // The provider context can be compacted. The append-only transcript keeps
     // earlier visible turns; a legacy save without one uses current history.
-    // #1858: parse both transcript generations in a scoped scratch arena so
-    // neither the raw JSONL bytes nor the parsed Value trees stay in `arena`.
+    // #1858: parse the newest two transcript generations in a scoped scratch
+    // arena so neither the raw JSONL bytes nor the parsed Value trees stay in
+    // `arena`. Older generations stay on disk; replay keeps its old bound.
     var replay_scratch = std.heap.ArenaAllocator.init(root.gpa);
     defer replay_scratch.deinit();
     const scratch = replay_scratch.allocator();
     var retained: std.ArrayList(std.json.Value) = .empty;
-    for ([_][]const u8{
-        try transcript.rotatedPath(scratch, sid),
-        try transcript.transcriptPath(scratch, sid),
-    }) |path| {
-        const bytes = Io.Dir.cwd().readFileAlloc(root.io, path, scratch, .limited(transcript.cap_bytes + 1024)) catch continue;
+    const paths = try transcript.pathsOnDisk(root.io, Io.Dir.cwd(), scratch, sid);
+    for (paths[paths.len -| 2..]) |path| {
+        const bytes = Io.Dir.cwd().readFileAlloc(root.io, path, scratch, .limited(@import("transcript_writer.zig").cap_bytes + 1024)) catch continue;
         var lines = std.mem.splitScalar(u8, bytes, '\n');
         while (lines.next()) |line| {
             if (line.len == 0) continue;
