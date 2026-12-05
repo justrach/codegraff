@@ -338,6 +338,16 @@ pub fn stripHarnessNotes(text: []const u8) []const u8 {
     return text[0..cut];
 }
 
+/// Room on `exec` for the plan and its work (#1906): the current context plus
+/// a quarter of the executor's compaction line must stay under that line.
+/// Without it the executor would compact on arrival, and that compaction is
+/// redone by every later hand-off once the planner has the history back.
+pub fn executorHasRoom(root: *Agent, exec: Provider) bool {
+    const at = exec.compactAt();
+    if (at == 0) return true;
+    return root.effectiveContextTokens() +| at / 4 < at;
+}
+
 pub fn shouldPlanAuto(root: *const Agent, user_text: []const u8) bool {
     const trimmed = std.mem.trim(u8, stripHarnessNotes(user_text), " \t\r\n");
     if (trimmed.len == 0) return false;

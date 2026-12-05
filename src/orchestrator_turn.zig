@@ -195,7 +195,10 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
         return singlePhase(root, keys, arena, out);
     }
     const user_text = std.mem.trim(u8, orchestrator.stripHarnessNotes(raw_user_text), " \t\r\n");
-    if (orchestrator.g_mode == .auto and !orchestrator.shouldPlanAuto(root, user_text)) {
+    // An executor already at its compaction line would compact on arrival (#1906).
+    if (orchestrator.g_mode == .auto and
+        (!orchestrator.shouldPlanAuto(root, user_text) or !orchestrator.executorHasRoom(root, exec_provider)))
+    {
         return singlePhase(root, keys, arena, out);
     }
 
@@ -265,12 +268,14 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
     var replans_used: u8 = 0;
     while (true) {
         // Phase 2: hand execution baton to cheaper seat in-place, unless
-        // history already carries opaque server compaction state (#1906).
+        // history already carries opaque server compaction state, or is
+        // already at the executor's compaction line (#1906).
         orchestrator.g_phase = .executing;
         orchestrator.g_replan_reason = null;
         main_mod.plan_mode = false;
         const preserve_compacted = @import("compaction_window.zig").latestBlob(root.messages.items) != null;
-        const active_exec = if (preserve_compacted) saved_planner else exec_provider;
+        const no_room = !preserve_compacted and !orchestrator.executorHasRoom(root, exec_provider);
+        const active_exec = if (preserve_compacted or no_room) saved_planner else exec_provider;
         if (!std.mem.eql(u8, root.provider.id, active_exec.id) or
             !std.mem.eql(u8, root.provider.model, active_exec.model))
         {
@@ -278,10 +283,12 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
         } else {
             root.invalidateRootTools();
         }
-        orchestrator.g_executor_seat = !preserve_compacted;
+        orchestrator.g_executor_seat = !preserve_compacted and !no_room;
 
         const p2_banner = if (preserve_compacted)
             try std.fmt.allocPrint(arena, "[orchestrator] phase 2: executing on {s} to preserve compacted context", .{active_exec.model})
+        else if (no_room)
+            try std.fmt.allocPrint(arena, "[orchestrator] phase 2: executing on {s}; context is at {s}'s compaction line", .{ active_exec.model, exec_provider.model })
         else
             try std.fmt.allocPrint(arena, "[orchestrator] handing off plan -> {s}", .{active_exec.model});
         emitStatus(root, out, p2_banner);
