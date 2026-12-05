@@ -108,7 +108,9 @@ fn archiveGroup(io: Io, dir: Io.Dir, arena: Allocator, found: []const Found, own
     if (!reclaimable(io, dir, arena, owner, newest)) return;
     var target: []const u8 = owner;
     var n: usize = 2;
-    while (!files.targetsFree(io, dir, arena, archive_dir, members.items, owner, target)) : (n += 1) {
+    // The whole name must be unused in the archive, not only the exact names
+    // this group lands on: a stray generation would interleave two histories.
+    while (files.group(io, dir, arena, archive_dir, target).len > 0) : (n += 1) {
         if (n > 10_000) return;
         target = std.fmt.allocPrint(arena, "{s}~{d}", .{ owner, n }) catch return;
     }

@@ -168,6 +168,9 @@ pub fn rename(io: Io, dir: Io.Dir, arena: Allocator, old: []const u8, new: []con
     mutex.lockUncancelable(io);
     defer mutex.unlock(io);
     const sd = session_index.sessions_dir;
+    // Any file of `new`'s at all, not just one this move would land on: a
+    // stray generation 2 under the new name would interleave two histories.
+    if (!nameFree(io, dir, arena, new)) return false;
     files.moveGroup(io, dir, arena, sd, old, sd, new) catch return false;
     if (g.isAttached(sd, old)) _ = g.retarget(sd, new);
     return true;

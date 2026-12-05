@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const files = @import("transcript_files.zig");
 const session_sweep = @import("session_sweep.zig");
 const tool_spill = @import("tool_spill.zig");
+const transcript = @import("session_transcript.zig");
 
 const testing = std.testing;
 
@@ -146,4 +147,24 @@ test "the grace window keeps a young orphan's transcript where its writer expect
     tool_spill.sweepSessionsOnce(io, tmp.dir, arena_state.allocator(), "other");
     try testing.expect(exists(io, tmp.dir, ".graff/sessions/young.transcript.jsonl"));
     try testing.expect(!exists(io, tmp.dir, ".graff/sessions/archive"));
+}
+
+test "a rename refuses a target that already has transcript files" {
+    const io = testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    transcript.resetForTest();
+    tool_spill.resetForTest();
+    defer transcript.resetForTest();
+    defer tool_spill.resetForTest();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, ".graff/sessions");
+    try tmp.dir.writeFile(io, .{ .sub_path = ".graff/sessions/old.transcript.jsonl", .data = "{\"a\":1}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ".graff/sessions/old.transcript.1.jsonl", .data = "{\"a\":0}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = ".graff/sessions/taken.transcript.2.jsonl", .data = "{\"b\":1}\n" });
+    try testing.expect(!transcript.rename(io, tmp.dir, a, "old", "taken"));
+    try testing.expectEqual(@as(usize, 2), files.group(io, tmp.dir, a, ".graff/sessions", "old").len);
+    try testing.expectEqualStrings("{\"b\":1}\n", try tmp.dir.readFileAlloc(io, ".graff/sessions/taken.transcript.2.jsonl", a, .limited(64)));
 }
