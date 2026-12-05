@@ -444,7 +444,8 @@ pub fn loadSession(root: *Agent, keys: *Keys, arena: Allocator, name: []const u8
     if (!claude_import and std.mem.endsWith(u8, found.path, session_ext)) {
         const stem = found.path[0 .. found.path.len - session_ext.len];
         if (std.fmt.allocPrint(scratch, "{s}{s}", .{ stem, session_index.transcript_ext })) |tpath| {
-            session_transcript.recoverCrashTailFromPath(root.io, .cwd(), scratch, tpath, &msgs);
+            const outcome = session_transcript.recoverCrashTailFromPath(root.io, .cwd(), scratch, tpath, &msgs);
+            if (root.tracer) |tr| tr.note("transcript_recovery", @tagName(outcome));
         } else |_| {}
     }
     root.messages = msgs;

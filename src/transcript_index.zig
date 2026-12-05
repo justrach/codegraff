@@ -20,6 +20,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const files = @import("transcript_files.zig");
+const scan = @import("transcript_scan.zig");
 
 /// What a row may carry beyond its position. Null fields are left out.
 pub const Meta = struct {
@@ -58,30 +59,35 @@ pub fn rows(arena: Allocator, first_line: usize, first_offset: usize, lens: []co
     var line = first_line;
     var offset = first_offset;
     for (lens) |len| {
-        var s: std.json.Stringify = .{ .writer = &aw.writer };
-        try s.beginObject();
-        try s.objectField("line");
-        try s.write(line);
-        try s.objectField("offset");
-        try s.write(offset);
-        try s.objectField("bytes");
-        try s.write(len);
-        if (meta.ts_ms) |v| {
-            try s.objectField("ts");
-            try s.write(v);
-        }
-        inline for (.{ "head", "branch", "model", "trajectory" }) |key| {
-            if (@field(meta, key)) |v| {
-                try s.objectField(key);
-                try s.write(v);
-            }
-        }
-        try s.endObject();
-        try aw.writer.writeByte('\n');
+        try writeRow(&aw.writer, line, offset, len, meta);
         line += 1;
         offset += len + 1;
     }
     return aw.toOwnedSlice();
+}
+
+/// One row and its newline.
+pub fn writeRow(w: *Io.Writer, line: usize, offset: u64, len: u64, meta: Meta) Io.Writer.Error!void {
+    var s: std.json.Stringify = .{ .writer = w };
+    try s.beginObject();
+    try s.objectField("line");
+    try s.write(line);
+    try s.objectField("offset");
+    try s.write(offset);
+    try s.objectField("bytes");
+    try s.write(len);
+    if (meta.ts_ms) |v| {
+        try s.objectField("ts");
+        try s.write(v);
+    }
+    inline for (.{ "head", "branch", "model", "trajectory" }) |key| {
+        if (@field(meta, key)) |v| {
+            try s.objectField(key);
+            try s.write(v);
+        }
+    }
+    try s.endObject();
+    try w.writeByte('\n');
 }
 
 pub const Row = struct { line: usize, offset: usize, bytes: usize };
@@ -103,53 +109,135 @@ pub fn parseRow(arena: Allocator, text: []const u8) ?Row {
     };
 }
 
-const Covered = struct { end: usize = 0, next_line: usize = 1, torn: bool = false };
+/// What `repair` did. Every value is a normal result: the user's turn never
+/// fails over the index, but each case is distinct so a test can assert it and
+/// the caller can trace it.
+pub const Outcome = enum {
+    /// The index now reaches the end of the transcript's last complete line.
+    ok,
+    /// No transcript to index (a session that has not written yet).
+    no_transcript,
+    transcript_unreadable,
+    /// The index exists but its tail could not be read or holds no row within
+    /// `tail_window` bytes: left alone rather than duplicated from line 1.
+    index_unreadable,
+    /// The index claims bytes the transcript does not have.
+    index_ahead,
+    /// The index's last row does not end on a line boundary of the transcript.
+    index_mismatch,
+    /// Rows were computed but could not be appended.
+    write_failed,
+};
+
+/// How much of an index's end `covered` reads to find its last row. Rows are
+/// well under a kilobyte; a tail with no row in this window is unreadable.
+pub const tail_window = 64 * 1024;
+/// Rows are rendered into this fixed buffer and appended whenever it fills.
+const row_buf_bytes = 64 * 1024;
+/// A position-only row never exceeds this.
+const max_bare_row = 96;
+
+const Covered = struct { end: u64 = 0, next_line: usize = 1, torn: bool = false };
 
 /// How far into the transcript the index reaches: the byte just past the last
-/// indexed line's newline. Walks back past a torn or unparseable tail.
-fn covered(io: Io, base: Io.Dir, arena: Allocator, idx_path: []const u8) ?Covered {
-    const data = base.readFileAlloc(io, idx_path, arena, .limited(256 * 1024 * 1024)) catch |err| switch (err) {
-        error.FileNotFound => return .{},
-        else => return null,
-    };
-    var out: Covered = .{ .torn = data.len > 0 and data[data.len - 1] != '\n' };
+/// indexed line's newline. Reads only the index's last `tail_window` bytes.
+fn covered(io: Io, base: Io.Dir, idx_path: []const u8) ?Covered {
+    const f = base.openFile(io, idx_path, .{}) catch |err| return if (err == error.FileNotFound) .{} else null;
+    defer f.close(io);
+    const size = (f.stat(io) catch return null).size;
+    if (size == 0) return .{};
+    var buf: [tail_window]u8 = undefined;
+    const want: usize = @intCast(@min(size, buf.len));
+    const n = f.readPositionalAll(io, buf[0..want], size - want) catch return null;
+    const data = buf[0..n];
+    var out: Covered = .{ .torn = data[data.len - 1] != '\n' };
     var end = data.len;
     while (end > 0) {
         const body = std.mem.trimEnd(u8, data[0..end], "\n");
-        const start = if (std.mem.lastIndexOfScalar(u8, body, '\n')) |nl| nl + 1 else 0;
-        if (parseRow(arena, body[start..])) |r| {
+        const nl = std.mem.lastIndexOfScalar(u8, body, '\n');
+        // Without a newline before it, the first line in the window may be a
+        // fragment of a longer one; only a whole file's first line is whole.
+        if (nl == null and want < size) return null;
+        const start = if (nl) |i| i + 1 else 0;
+        if (parseRowBounded(body[start..])) |r| {
             out.end = r.offset + r.bytes + 1;
             out.next_line = r.line + 1;
             return out;
         }
         end = start;
     }
-    return out;
+    return if (want < size) null else out; // a whole file of garbage: index from line 1
 }
+
+fn parseRowBounded(text: []const u8) ?Row {
+    if (text.len > 4096) return null;
+    var buf: [16 * 1024]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    return parseRow(fba.allocator(), text);
+}
+
+const Repair = struct {
+    io: Io,
+    base: Io.Dir,
+    dir_rel: []const u8,
+    idx_path: []const u8,
+    buf: [row_buf_bytes]u8 = undefined,
+    len: usize = 0,
+    failed: bool = false,
+
+    fn visit(self: *Repair, line: scan.Line) void {
+        if (!line.complete or self.failed) return; // a torn tail gets a row once it is whole
+        if (self.len + max_bare_row > self.buf.len) self.flush();
+        var w: Io.Writer = .fixed(self.buf[self.len..]);
+        writeRow(&w, line.number, line.offset, line.len, .{}) catch {
+            self.failed = true;
+            return;
+        };
+        self.len += w.end;
+    }
+
+    fn flush(self: *Repair) void {
+        if (self.len == 0 or self.failed) return;
+        if (@import("transcript_writer.zig").appendWhole(self.io, self.base, self.dir_rel, self.idx_path, self.buf[0..self.len]) == null) self.failed = true;
+        self.len = 0;
+    }
+};
 
 /// Bring `idx_path` level with `transcript_path` by appending position-only
 /// rows for every complete line the index does not reach yet. A missing index
 /// is built whole; an index that claims more than the transcript holds is left
-/// alone rather than guessed at. Returns false when it could not tell.
-pub fn repair(io: Io, base: Io.Dir, arena: Allocator, dir_rel: []const u8, transcript_path: []const u8, idx_path: []const u8) bool {
-    const st = base.statFile(io, transcript_path, .{}) catch |err| return err == error.FileNotFound;
-    const size: usize = @intCast(st.size);
-    const cov = covered(io, base, arena, idx_path) orelse return false;
-    if (cov.end >= size) return cov.end == size;
-    const f = base.openFile(io, transcript_path, .{}) catch return false;
-    defer f.close(io);
-    const tail = arena.alloc(u8, size - cov.end) catch return false;
-    const n = f.readPositionalAll(io, tail, cov.end) catch return false;
-    var lens: std.ArrayList(usize) = .empty;
-    var rest = tail[0..n];
-    while (std.mem.indexOfScalar(u8, rest, '\n')) |nl| {
-        lens.append(arena, nl) catch return false;
-        rest = rest[nl + 1 ..];
+/// alone rather than guessed at.
+///
+/// Memory: the scan's one `transcript_scan.chunk_bytes` buffer, the index's
+/// `tail_window`, and one `row_buf_bytes` row buffer, all on the stack. The
+/// transcript is never held, whatever its size or the length of its lines;
+/// `arena` is not used for reading.
+pub fn repair(io: Io, base: Io.Dir, arena: Allocator, dir_rel: []const u8, transcript_path: []const u8, idx_path: []const u8) Outcome {
+    _ = arena;
+    const st = base.statFile(io, transcript_path, .{}) catch |err| return if (err == error.FileNotFound) .no_transcript else .transcript_unreadable;
+    const cov = covered(io, base, idx_path) orelse return .index_unreadable;
+    if (cov.end > st.size) return .index_ahead;
+    if (cov.end == st.size) return .ok;
+    if (cov.end > 0 and !endsLine(io, base, transcript_path, cov.end)) return .index_mismatch;
+    var r: Repair = .{ .io = io, .base = base, .dir_rel = dir_rel, .idx_path = idx_path };
+    if (cov.torn) {
+        r.buf[0] = '\n';
+        r.len = 1;
     }
-    if (lens.items.len == 0) return true; // only a torn partial line: nothing to index yet
-    const body = rows(arena, cov.next_line, cov.end, lens.items, .{}) catch return false;
-    const data = if (cov.torn) std.mem.concat(arena, u8, &.{ "\n", body }) catch return false else body;
-    return @import("transcript_writer.zig").appendWhole(io, base, dir_rel, idx_path, data) != null;
+    _ = scan.scan(io, base, transcript_path, cov.end, cov.next_line, &r, Repair.visit) catch |err|
+        return if (err == error.Missing) .no_transcript else .transcript_unreadable;
+    if (r.len == 1 and cov.torn) r.len = 0; // no new rows: leave the torn row for the next pass
+    r.flush();
+    return if (r.failed) .write_failed else .ok;
+}
+
+/// True when the byte before `at` is a newline: the index stops on a line.
+fn endsLine(io: Io, base: Io.Dir, path: []const u8, at: u64) bool {
+    const f = base.openFile(io, path, .{}) catch return false;
+    defer f.close(io);
+    var b: [1]u8 = undefined;
+    const n = f.readPositionalAll(io, &b, at - 1) catch return false;
+    return n == 1 and b[0] == '\n';
 }
 
 /// The index path for a transcript generation.

@@ -12,16 +12,26 @@ const Allocator = std.mem.Allocator;
 
 const files = @import("transcript_files.zig");
 const index = @import("transcript_index.zig");
+const scan = @import("transcript_scan.zig");
 
 /// Where a row's metadata comes from: the model that produced the turn, and
 /// the checkout whose HEAD to stamp (null = the base dir's own path).
 pub const Source = struct { model: []const u8 = "", cwd_abs: ?[]const u8 = null };
 
-/// Ceiling on ONE generation. Past it the live file is renamed to the next
-/// numbered generation and a fresh one is started; nothing is ever dropped, so
-/// this bounds the size of a single file (what a reader loads at once), not
-/// the session. `pub var` so a test can shrink it without writing 16 MiB.
+/// Ceiling on ONE generation. Before a line that would take the live file past
+/// it, the file is renamed to the next numbered generation and a fresh one is
+/// started, so a batch is split across generations at message boundaries and
+/// never a message within one. The real bound per generation is therefore
+/// max(cap_bytes, the largest single line + 1): a message larger than the cap
+/// sits alone in its generation, verbatim. Generations written by older builds
+/// (which rotated per batch) can exceed even that, and every reader is bounded
+/// regardless (transcript_scan.zig). Nothing is ever dropped, so this bounds a
+/// file, not the session. `pub var` so a test can shrink it.
 pub var cap_bytes: usize = 16 * 1024 * 1024;
+
+/// How the last attach read back the live generation. Named so a test and the
+/// trace can tell a new session (`no_file`) from one that could not be read.
+pub const SeedOutcome = enum { not_attached, seeded, no_file, unreadable };
 
 // Process state outlives every session in it (session_writer.zig's #365
 // reason), so it is charged to the page allocator, never a session's gpa.
@@ -47,6 +57,10 @@ pub const Writer = struct {
     /// unknown: rows are then left out rather than numbered wrong, and the
     /// next attach rebuilds them from the file.
     lines_known: bool = true,
+    /// What the last attach found: seeding, and the first index repair that
+    /// was not `.ok` (or `.ok`). For the caller's trace.
+    seed_outcome: SeedOutcome = .not_attached,
+    index_outcome: index.Outcome = .ok,
     /// Rotated generation numbers on disk, ascending.
     gens: std.ArrayListUnmanaged(u32) = .empty,
 
@@ -100,11 +114,23 @@ pub const Writer = struct {
             const ip = index.pathFor(arena, self.dir(), self.owner(), n) catch continue;
             if (base.statFile(io, ip, .{})) |_| continue else |_| {}
             const tp = files.path(arena, self.dir(), .{ .owner = self.owner(), .gen = n }) catch continue;
-            _ = index.repair(io, base, arena, self.dir(), tp, ip);
+            self.noteIndex(index.repair(io, base, arena, self.dir(), tp, ip));
         }
         const tp = self.livePath(arena) catch return;
         const ip = index.pathFor(arena, self.dir(), self.owner(), null) catch return;
-        _ = index.repair(io, base, arena, self.dir(), tp, ip);
+        self.noteIndex(index.repair(io, base, arena, self.dir(), tp, ip));
+    }
+
+    fn noteIndex(self: *Writer, outcome: index.Outcome) void {
+        if (outcome == .no_transcript) return; // a session that has not written yet: normal
+        if (self.index_outcome == .ok) self.index_outcome = outcome;
+    }
+
+    /// The outcome worth tracing from the last attach, or null when all was well.
+    pub fn attachProblem(self: *const Writer) ?[]const u8 {
+        if (self.seed_outcome == .unreadable) return "seed_unreadable";
+        if (self.index_outcome != .ok) return @tagName(self.index_outcome);
+        return null;
     }
 
     pub fn livePath(self: *const Writer, arena: Allocator) ![]const u8 {
@@ -130,7 +156,7 @@ pub const Writer = struct {
         // next save writes it instead of stepping over it.
         if (pending.items.len > 0 and !self.flush(io, base, arena, pending.items, src)) return;
         self.seen_len = items.len;
-        self.anchor = if (serialize(arena, items[items.len - 1])) |text| digest(text) else 0;
+        self.anchor = scan.digestValue(items[items.len - 1]) orelse 0;
     }
 
     /// The fast path is the one every ordinary turn takes: the accounted-for
@@ -158,23 +184,32 @@ pub const Writer = struct {
     /// line IS the serialized message, so hashing it reproduces the digest the
     /// writer recorded. An unreadable file seeds nothing: duplicated lines,
     /// never a lost one.
+    ///
+    /// Streamed through transcript_scan's fixed buffer, so any size of file and
+    /// any length of line seeds fully; the only memory that grows is `counts`,
+    /// one entry per distinct message, which the writer keeps anyway. A stray
+    /// '\r' from an editor that rewrote the file with CRLF is dropped before
+    /// hashing, or every line would stop matching.
     fn seed(self: *Writer, io: Io, base: Io.Dir, arena: Allocator) void {
-        const p = self.livePath(arena) catch return;
-        const data = base.readFileAlloc(io, p, arena, .limited(cap_bytes)) catch |err| {
-            if (err != error.FileNotFound) self.lines_known = false;
+        const p = self.livePath(arena) catch {
+            self.seed_outcome = .unreadable;
+            self.lines_known = false;
             return;
         };
-        self.bytes = data.len;
-        self.lines = std.mem.count(u8, data, "\n");
-        // '\n' explicitly, both here and in `flush` — never a platform default.
-        // A stray '\r' from an editor that rewrote the file with CRLF would
-        // stop every line matching and re-append the whole history.
-        var it = std.mem.splitScalar(u8, data, '\n');
-        while (it.next()) |raw| {
-            const line = std.mem.trimEnd(u8, raw, "\r");
-            if (line.len == 0) continue; // the trailing newline, or a torn write
-            self.bump(digest(line));
-        }
+        const sum = scan.scan(io, base, p, 0, 1, self, seedLine) catch |err| {
+            self.seed_outcome = if (err == error.Missing) .no_file else .unreadable;
+            if (err != error.Missing) self.lines_known = false;
+            return;
+        };
+        self.bytes = @intCast(sum.size);
+        self.lines = sum.lines;
+        self.seed_outcome = .seeded;
+    }
+
+    fn seedLine(self: *Writer, line: scan.Line) void {
+        // A torn tail is hashed too (its bytes are a line until the next
+        // append), but only complete lines count toward the index numbering.
+        if (!line.empty) self.bump(line.digest);
     }
 
     fn bump(self: *Writer, h: u64) void {
@@ -183,13 +218,41 @@ pub const Writer = struct {
         self.total += 1;
     }
 
+    /// Write `pending`, rotating before any line that would take a non-empty
+    /// generation past the cap. If a later segment fails after an earlier one
+    /// landed, the fast-path cursor is dropped so the next save re-collects
+    /// against the digests (which include what landed) instead of resending it.
     fn flush(self: *Writer, io: Io, base: Io.Dir, arena: Allocator, pending: []const Line, src: Source) bool {
+        var i: usize = 0;
+        var rotate_failed = false;
+        while (i < pending.len) {
+            var j = i;
+            var seg: usize = 0;
+            while (j < pending.len) : (j += 1) {
+                const n = pending[j].text.len + 1;
+                if (!rotate_failed and self.bytes + seg > 0 and self.bytes +| seg +| n > cap_bytes) break;
+                seg += n;
+            }
+            if (j == i) {
+                self.rotate(io, base, arena);
+                rotate_failed = self.bytes > 0; // could not rotate: append past the cap rather than lose lines
+                continue;
+            }
+            if (!self.append(io, base, arena, pending[i..j], src)) {
+                if (i > 0) self.seen_len = 0;
+                return false;
+            }
+            i = j;
+        }
+        return true;
+    }
+
+    fn append(self: *Writer, io: Io, base: Io.Dir, arena: Allocator, pending: []const Line, src: Source) bool {
         var buf: std.ArrayList(u8) = .empty;
         for (pending) |line| {
             buf.appendSlice(arena, line.text) catch return false;
             buf.append(arena, '\n') catch return false;
         }
-        if (self.bytes > 0 and self.bytes +| buf.items.len > cap_bytes) self.rotate(io, base, arena);
         const p = self.livePath(arena) catch return false;
         const size = appendWhole(io, base, self.dir(), p, buf.items) orelse return false;
         self.writeRows(io, base, arena, pending, size - buf.items.len, src);
@@ -261,7 +324,7 @@ pub const Writer = struct {
 const Line = struct { text: []const u8, hash: u64 };
 
 pub fn digest(line: []const u8) u64 {
-    return std.hash.Wyhash.hash(0x441, line);
+    return std.hash.Wyhash.hash(scan.digest_seed, line);
 }
 
 /// One message as it goes to disk: the same walk std.json.Stringify performs
@@ -280,8 +343,8 @@ fn push(arena: Allocator, out: *std.ArrayList(Line), m: Value) void {
 }
 
 fn lastMatches(arena: Allocator, last: Value, anchor: u64) bool {
-    const text = serialize(arena, last) orelse return false;
-    return digest(text) == anchor;
+    _ = arena;
+    return (scan.digestValue(last) orelse return false) == anchor;
 }
 
 /// ONE positional write at the current end of file (playbook.appendLine's and

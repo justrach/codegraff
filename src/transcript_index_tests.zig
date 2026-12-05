@@ -34,6 +34,7 @@ fn agentFor(arena: Allocator, name: []const u8) Agent {
     root.session_name = name;
     root.messages = std.json.Array.init(arena);
     root.provider.model = "fixture-model";
+    root.tracer = null;
     return root;
 }
 

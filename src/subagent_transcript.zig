@@ -80,6 +80,7 @@ pub fn begin(agent: *const Agent, base: Io.Dir, root_session: []const u8, id: []
         state_gpa.destroy(e);
         return;
     }
+    if (e.writer.attachProblem()) |what| if (agent.tracer) |tr| tr.note("transcript", what);
     entries.append(state_gpa, e) catch {
         e.writer.detach();
         state_gpa.destroy(e);

@@ -35,6 +35,7 @@ fn child(arena: Allocator) Agent {
     a.messages = std.json.Array.init(arena);
     a.provider.model = "child-model";
     a.agent_cwd = null;
+    a.tracer = null;
     return a;
 }
 

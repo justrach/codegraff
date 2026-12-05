@@ -158,6 +158,7 @@ pub fn record(root: *Agent, dir: Io.Dir, name: []const u8) void {
         tool_spill.sweepSessionsOnce(io, dir, arena, name);
         g.attach(io, dir, arena, session_index.sessions_dir, name);
         if (!g.isAttached(session_index.sessions_dir, name)) return;
+        if (g.attachProblem()) |what| if (root.tracer) |tr| tr.note("transcript", what);
     }
     g.record(io, dir, arena, root.messages.items, .{ .model = root.provider.model });
 }
@@ -226,54 +227,18 @@ pub fn isAssistantToolCallItem(item: Value) bool {
     return false;
 }
 
-/// Tardigrade `Checkpoint + Suffix == Full Replay` recovery (`atomCheckpoint.qnt`):
-/// when `beforeToolBatch` flushed the user prompt + assistant tool-call proposal
-/// to `.transcript.jsonl` and the process crashed before `.session.json` was
-/// updated, replay the uncommitted suffix onto `msgs` so `history_wire.prepare`
-/// can synthesize crash-tail tool results.
-pub fn recoverCrashTailFromPath(io: Io, dir: Io.Dir, arena: Allocator, transcript_path: []const u8, msgs: *std.json.Array) void {
-    const data = dir.readFileAlloc(io, transcript_path, arena, .limited(transcript_writer.cap_bytes)) catch return;
-    var lines: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.splitScalar(u8, data, '\n');
-    while (it.next()) |raw| {
-        const line = std.mem.trimEnd(u8, raw, "\r");
-        if (line.len == 0) continue;
-        lines.append(arena, line) catch return;
-    }
-    if (lines.items.len == 0) return;
+/// Crash-tail recovery (transcript_recover.zig): bounded in memory, and every
+/// way it does not recover is a named outcome the caller can trace.
+pub const RecoverOutcome = @import("transcript_recover.zig").Outcome;
 
-    const last_line = lines.items[lines.items.len - 1];
-    const last_val = std.json.parseFromSliceLeaky(Value, arena, last_line, .{ .allocate = .alloc_always }) catch return;
-    if (!isAssistantToolCallItem(last_val)) return;
-
-    var suffix_start: usize = 0;
-    if (msgs.items.len > 0) {
-        const last_saved_text = transcript_writer.serialize(arena, msgs.items[msgs.items.len - 1]) orelse return;
-        const anchor_hash = transcript_writer.digest(last_saved_text);
-        if (transcript_writer.digest(last_line) == anchor_hash) return; // already in .session.json
-        var found: ?usize = null;
-        var idx: usize = lines.items.len - 1;
-        while (idx > 0) {
-            idx -= 1;
-            if (transcript_writer.digest(lines.items[idx]) == anchor_hash) {
-                found = idx + 1;
-                break;
-            }
-        }
-        suffix_start = found orelse return;
-    }
-    const suffix = lines.items[suffix_start..];
-    if (suffix.len == 0 or suffix.len > 32) return;
-    for (suffix) |line| {
-        const val = std.json.parseFromSliceLeaky(Value, arena, line, .{ .allocate = .alloc_always }) catch return;
-        msgs.append(val) catch return;
-    }
+pub fn recoverCrashTailFromPath(io: Io, dir: Io.Dir, arena: Allocator, transcript_path: []const u8, msgs: *std.json.Array) RecoverOutcome {
+    return @import("transcript_recover.zig").fromPath(io, dir, arena, transcript_path, msgs);
 }
 
-pub fn recoverCrashTailSuffix(io: Io, dir: Io.Dir, arena: Allocator, name: []const u8, msgs: *std.json.Array) void {
-    if (!tool_spill.safeName(name)) return;
-    const path = transcriptPath(arena, name) catch return;
-    recoverCrashTailFromPath(io, dir, arena, path, msgs);
+pub fn recoverCrashTailSuffix(io: Io, dir: Io.Dir, arena: Allocator, name: []const u8, msgs: *std.json.Array) RecoverOutcome {
+    if (!tool_spill.safeName(name)) return .missing;
+    const path = transcriptPath(arena, name) catch return .out_of_memory;
+    return recoverCrashTailFromPath(io, dir, arena, path, msgs);
 }
 
 // The tests live in session_transcript_tests.zig — the 600-line cap — and are

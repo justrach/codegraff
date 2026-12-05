@@ -258,6 +258,7 @@ fn noteAgent(sub: bool) Agent {
     root.gpa = testing.allocator;
     root.io = testing.io;
     root.provider.model = "test-model"; // read when a transcript is recorded
+    root.tracer = null;
     return root;
 }
 

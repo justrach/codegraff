@@ -46,6 +46,7 @@ fn agentFor(gpa: Allocator, arena: Allocator, io: Io, name: []const u8) Agent {
     root.session_name = name;
     root.messages = std.json.Array.init(arena);
     root.provider.model = "test-model"; // stamped into the index rows
+    root.tracer = null;
     return root;
 }
 
@@ -349,7 +350,7 @@ test "recoverCrashTailSuffix: replays uncommitted beforeToolBatch suffix onto st
 
     // Process crashes before afterToolBatch updates .session.json!
     // On resume, recoverCrashTailSuffix replays the uncommitted suffix onto saved_checkpoint.
-    transcript.recoverCrashTailSuffix(io, tmp.dir, a, "tardigrade", &saved_checkpoint);
+    try testing.expectEqual(transcript.RecoverOutcome.recovered, transcript.recoverCrashTailSuffix(io, tmp.dir, a, "tardigrade", &saved_checkpoint));
     try testing.expectEqual(@as(usize, 4), saved_checkpoint.items.len);
 
     // And history_wire.prepare synthesizes TOOL_INTERRUPTED_READONLY for read_file and TOOL_NOT_STARTED for bash.
