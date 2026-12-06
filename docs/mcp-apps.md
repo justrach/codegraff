@@ -1,6 +1,6 @@
 # MCP Apps in Codegraff
 
-> This page describes the desktop app that used to live in this repository. The desktop app is now [Harness](https://github.com/justrach/harness), which drives graff over ACP. Harness does not render MCP Apps views yet; the tool result text and images still reach the transcript.
+> This page describes the desktop app that used to live in this repository. The desktop app is now [the CodeGraff app](https://github.com/justrach/nanoharness), which drives graff over ACP. The app does not render MCP Apps views yet; the tool result text and images still reach the transcript.
 
 Call a connected MCP tool that declares an MCP Apps UI. In the native GUI, its tool result includes an **Interactive MCP result** view. Close/reopen controls dispose and restore the view. Text and image output stays available in the transcript.
 

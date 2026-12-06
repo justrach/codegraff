@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<title>Graff · Sign in with ChatGPT</title>
+<title>graff · Sign in with ChatGPT</title>
 <style>
 :root{--paper:#f6eedf;--rice:#fffaf0;--ink:#1b1714;--ink-rgb:27 23 20;--coral:#d45a43;--coral-strong:#b3422e;--coral-hover:#bd4935;--on-coral:#fff;--cobalt:#2654d9;--panel:#2654d9;--gold:#f7a63b;--line:rgb(27 23 20 / .15);
 --display:"Sinar Grotesk","Gramatika",ui-sans-serif,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;
@@ -59,7 +59,7 @@ body[data-state="error"] [data-for]:not([data-for~="error"]){display:none!import
 </style>
 </head>
 <body data-state="{{state}}">
-<header><img src="{{emblem}}" alt="" width="28" height="28"><span class="brand">Graff</span><span class="context">secure sign-in</span></header>
+<header><img src="{{emblem}}" alt="" width="28" height="28"><span class="brand">graff</span><span class="context">secure sign-in</span></header>
 <main>
 <section class="copy"><div class="inner">
 <p class="eyebrow">Sign in with ChatGPT</p>
@@ -68,11 +68,11 @@ body[data-state="error"] [data-for]:not([data-for~="error"]){display:none!import
 <h1 data-for="noplan">Signed in. Plan usage is off.</h1>
 <h1 data-for="denied">Sign-in cancelled.</h1>
 <h1 data-for="error">Sign-in didn't finish.</h1>
-<p class="lede" data-for="first">Eligible requests in Graff now use your ChatGPT plan. You can review usage and set limits in ChatGPT settings.</p>
-<p class="lede" data-for="ok">Graff keeps using your ChatGPT plan on this computer.</p>
-<p class="lede" data-for="noplan">Graff can't use your ChatGPT plan until you allow it. Sign in again and approve plan usage, or keep using an API key.</p>
-<p class="lede" data-for="denied">Nothing changed. Start the sign-in again from Graff when you're ready.</p>
-<p class="lede" data-for="error">Graff couldn't complete the sign-in. Graff shows what went wrong.</p>
+<p class="lede" data-for="first">Eligible requests in graff now use your ChatGPT plan. You can review usage and set limits in ChatGPT settings.</p>
+<p class="lede" data-for="ok">graff keeps using your ChatGPT plan on this computer.</p>
+<p class="lede" data-for="noplan">graff can't use your ChatGPT plan until you allow it. Sign in again and approve plan usage, or keep using an API key.</p>
+<p class="lede" data-for="denied">Nothing changed. Start the sign-in again from graff when you're ready.</p>
+<p class="lede" data-for="error">graff couldn't complete the sign-in. graff shows what went wrong.</p>
 <ul class="ledger" data-for="first ok noplan">
 <li><span>Account</span><strong>{{account}}</strong></li>
 <li><span>ChatGPT plan</span><strong data-for="first ok"><i class="dot"></i>In use</strong><strong data-for="noplan"><i class="dot off"></i>Not allowed</strong></li>
@@ -81,10 +81,10 @@ body[data-state="error"] [data-for]:not([data-for~="error"]){display:none!import
 <div class="actions" data-for="first ok">
 <a class="btn btn-secondary" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a>
 </div>
-<p class="hint">Return to Graff to continue. You can close this tab.</p>
-<footer>Graff is the open-source coding harness. Your ChatGPT tokens stay on this computer and are never sent to Codegraff.</footer>
+<p class="hint">Return to graff to continue. You can close this tab.</p>
+<footer>graff is the open-source coding agent, by Standard Harness. Your ChatGPT tokens stay on this computer and are never sent to CodeGraff.</footer>
 </div></section>
-<aside><img src="{{art}}" alt="Two workshop mice complete a careful handoff of a sealed envelope and a brass key."><div class="caption"><p class="big">One secure handoff. No password to remember.</p><p class="small">Sign in with ChatGPT for Graff.</p></div></aside>
+<aside><img src="{{art}}" alt="Two workshop mice complete a careful handoff of a sealed envelope and a brass key."><div class="caption"><p class="big">One secure handoff. No password to remember.</p><p class="small">Sign in with ChatGPT for graff.</p></div></aside>
 </main>
 <script>if(location.protocol==="http:"){try{history.replaceState(null,"","/auth/done")}catch(e){}}</script>
 </body>

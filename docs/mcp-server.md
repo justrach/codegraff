@@ -3,7 +3,7 @@
 ## Automatic HTTP setup
 
 The CLI installer runs `graff mcp install`. If `graff` came with the desktop
-app, [Harness](https://github.com/justrach/harness), run `graff mcp install` yourself once. Setup
+app, [the CodeGraff app](https://github.com/justrach/nanoharness), run `graff mcp install` yourself once. Setup
 requires Python 3 (Python 3.11+ to validate Codex TOML), and macOS launchd or
 Linux user systemd.
 
@@ -187,7 +187,7 @@ result, so a client that renders the raw result can show supplied-context size
 and summarization state without parsing prose. Those facts also cross into ACP:
 a completed `tool_call_update` carries `_meta["codegraff/runTask"]` (alongside
 `_meta["graff/view"]` when the result opened a view), so an ACP client such as
-Harness renders them the same way. Only the fields above travel — never the
+The CodeGraff app renders them the same way. Only the fields above travel. Never the
 task's text and never the caller's context.
 
 **Per-task usage and charge for the child's own execution are not reported.**

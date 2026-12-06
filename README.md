@@ -4,9 +4,9 @@
 
 <h1 align="center">CodeGraff</h1>
 
-<p align="center">An AI coding agent for your terminal. One small binary, no dependencies.</p>
+<p align="center">graff is an AI coding agent for your terminal, by Standard Harness. One small binary, no dependencies.</p>
 
-<p align="center">Want a desktop app? <a href="https://github.com/justrach/harness"><strong>Harness</strong></a> runs graff with chat, review, files, and terminals in one window.</p>
+<p align="center">Want a desktop app? <a href="https://github.com/justrach/nanoharness"><strong>The CodeGraff app</strong></a> runs graff with chat, review, files, and terminals in one window.</p>
 
 <p align="center">
   <img alt="macOS · Linux · Windows" src="https://img.shields.io/badge/macOS%20·%20Linux%20·%20Windows-555">
@@ -45,7 +45,7 @@ irm https://github.com/justrach/codegraff/releases/latest/download/install.ps1 |
 
 It verifies the download against the release's `SHA256SUMS`, installs
 `graff.exe` under `%LOCALAPPDATA%\Programs\graff\bin` and adds that to your user
-`PATH`. The desktop app, [Harness](https://github.com/justrach/harness), installs
+`PATH`. [The CodeGraff app](https://github.com/justrach/nanoharness) installs
 `graff` for you.
 
 ```sh
@@ -87,7 +87,7 @@ such as Zed can run graff as an external agent. Recipe:
 
 ## What it does
 
-Describe a task in plain English. Graff reads and edits files, runs commands,
+Describe a task in plain English. graff reads and edits files, runs commands,
 uses browser tools, and hands parts of the work to sub-agents.
 
 - **Build:** “Build a small app to track my workouts.”
@@ -111,7 +111,7 @@ shortens the transcript.
 
 Optional [formatters](docs/formatters.md) run after verified file edits.
 [Native extensions](docs/native-extensions.md) add bounded request callbacks and
-data-only panels in Harness; executable callbacks require explicit local trust.
+data-only panels in the CodeGraff app; executable callbacks require explicit local trust.
 [Plugin management](docs/plugin-management.md) enables, disables, registers and
 reloads metadata without copying foreign plugin trees or auto-running their hooks.
 [Hard policies](docs/policies.md) restrict providers, tools, MCP, skills, plugins
@@ -127,7 +127,7 @@ LSP is off by default; it uses explicitly configured, already installed servers.
 graff mcp add github                        # by name, from codegraff.com/mcp
 graff mcp add https://mcp.example.com/mcp   # a remote server
 graff mcp add notes -- npx -y some-mcp      # a local command
-graff mcp add github --everywhere           # every project, and Harness
+graff mcp add github --everywhere           # every project, and the CodeGraff app
 ```
 
 `graff mcp add` checks the server works before saving it. Browse servers by
@@ -138,32 +138,34 @@ machine for every session (macOS and Linux). `/mcp` shows them in a session. Con
 
 ## Desktop app
 
-[Harness](https://github.com/justrach/harness) is the desktop app for graff, a
-native app built with Rust and GPUI. Pick graff, or another installed coding
-agent, and a model for each conversation. Review changes next to the chat,
-with files, a browser, and terminals in the same window. It works locally
-without an account; turn on sync to follow a session from another device.
+[The CodeGraff app](https://github.com/justrach/nanoharness) is the desktop app
+for graff. Pick graff, or another installed coding agent, and a model for each
+conversation. Review changes next to the chat, with files, a browser, and
+terminals in the same window. It works locally without an account; turn on
+sync to follow a session from another device.
 
 <p align="center">
-  <img src="docs/images/harness-chat-dark.png" width="960" alt="Harness desktop with graff selected, in the Codegraff Dark theme">
-  <br><sub>Harness in the built-in Codegraff Dark theme. Synthetic example conversation.</sub>
+  <img src="docs/images/harness-chat-dark.png" width="960" alt="the CodeGraff app with graff selected, in the CodeGraff Dark theme">
+  <br><sub>The CodeGraff app in the built-in CodeGraff Dark theme. Synthetic example conversation.</sub>
 </p>
 
 - **macOS** (Apple Silicon, macOS 12+):
-  [download Harness](https://github.com/justrach/harness/releases/latest/download/Harness-macos-arm64.dmg),
+  [download the CodeGraff app](https://github.com/justrach/nanoharness/releases/latest/download/Harness-macos-arm64.dmg),
   drag it to Applications, and open it. It is signed and notarized, bundles
   graff, puts `graff` on your terminal `PATH`, and keeps graff up to date.
 - **Windows** (x86_64):
-  [portable build](https://github.com/justrach/harness/releases/latest/download/Harness-windows-x86_64.zip).
+  [portable build](https://github.com/justrach/nanoharness/releases/latest/download/Harness-windows-x86_64.zip).
   Unpack it and run `harness.exe`.
-- **Linux:** build from source, see the
-  [Harness README](https://github.com/justrach/harness#get-started).
+- **Linux:**
+  `curl -fsSL https://edge.codegraff.com/install.sh | sh`,
+  or build from source. See the
+  [CodeGraff app README](https://github.com/justrach/nanoharness#get-started).
 
 ## Use it from code
 
 ```python
-from harness_sdk import Harness
-with Harness(yolo=True, model="gpt-5.5") as h:
+from harness_sdk import Graff
+with Graff(yolo=True, model="gpt-5.5") as h:
     print(h.ask("what is 2+2?"))
 ```
 
@@ -287,7 +289,7 @@ Grok drops `#727` (graff still 2/3). exo drops gemini-ix plus two no-token turbo
 | grok-build | 12/12 | 490s | 60 | 1.12M | $1.07 | 155M |
 | OpenCode | 12/12 | 235s | 77 | 675k | $0.68 | 1.0G |
 
-Graff is the unique frontier on pass, wall, calls, tokens, list$, and RSS
+graff is the unique frontier on pass, wall, calls, tokens, list$, and RSS
 in this measurement. (First-token is not scored — graff's `0.0s` is a boot
 mark, not first model SSE. RSS is ReleaseSafe process peak.)
 
@@ -469,7 +471,7 @@ container.
 | `scripts/` | tier-1/2, PTY probes, release |
 
 The desktop app has its own repository,
-[justrach/harness](https://github.com/justrach/harness). The fullscreen terminal
+[justrach/nanoharness](https://github.com/justrach/nanoharness). The fullscreen terminal
 UI is also maintained separately: `graff tui` launches an installed `graff-tui`
 beside the graff executable, or otherwise from `PATH`. It does not download it.
 
@@ -490,7 +492,7 @@ From the release after v0.0.302.22, an organization needs a commercial license
 for any use of graff, including on its own machines, cloud, CI and network, if
 it meets any one of the tests under [License](#license). Contact
 [rach@standardharness.com](mailto:rach@standardharness.com) for a license,
-support, and deployment help. What the measured harness comparisons mean for
+support, and deployment help. What the measured agent comparisons mean for
 a budget: [evals/enterprise-cost.md](evals/enterprise-cost.md).
 
 ## License

@@ -4,12 +4,12 @@ Detailed templates and command references linked from [AGENTS.md](../AGENTS.md).
 
 ## Issue report template
 
-Every issue, whether filed by a person or an agent, opens with this version header (`Surface: Harness` means graff misbehaved under the app; see [Which repository](#which-repository) for the app's own bugs):
+Every issue, whether filed by a person or an agent, opens with this version header (`Surface: CodeGraff app` means graff misbehaved under the app; see [Which repository](#which-repository) for the app's own bugs):
 
 ```markdown
 **graff:** 0.0.302.25 (latest: 0.0.302.25)
-**Harness:** 0.2.109, or "not used"
-**Surface:** Harness | terminal | `graff -p` | ACP client | SDK
+**CodeGraff app:** 0.2.109, or "not used"
+**Surface:** CodeGraff app | terminal | `graff -p` | ACP client | SDK
 **Platform:** macOS arm64 | Linux x64 | Windows x64 | ...
 
 ## Symptom
@@ -27,15 +27,15 @@ The expected behavior, or the proposed change.
 ```
 
 Version lookup commands:
-- **graff:** run the binary that hit the bug (`~/.harness/bin/graff --version` for Harness's managed copy). Latest release: `gh release view --repo justrach/codegraff --json tagName`.
-- **Harness (macOS):** `plutil -extract CFBundleShortVersionString raw /Applications/Harness.app/Contents/Info.plist`.
+- **graff:** run the binary that hit the bug (`~/.harness/bin/graff --version` for the CodeGraff app's managed copy). Latest release: `gh release view --repo justrach/codegraff --json tagName`.
+- **CodeGraff app (macOS):** `plutil -extract CFBundleShortVersionString raw /Applications/Harness.app/Contents/Info.plist` (`Harness.app` is the current bundle name).
 - If the binary is older than the latest release, check release notes and closed issues first, and reproduce on the latest release (or state in the header that it was not rechecked).
 - Cite source from a named version (`v0.0.302.25:src/x.zig:93` or commit hash), never a bare line number.
 - Search open and closed issues by error text before filing; never include model/provider names, account details, or private paths.
 
 ## Which repository
 
-This repository is graff; the Harness app is `justrach/nanoharness`, whose `harness-engine` is not "the engine" here. File nothing new in `justrach/harness` (the previous desktop client), or here about the desktop GUI and iOS client that used to live here.
+This repository is graff; the CodeGraff app is `justrach/nanoharness`, whose `harness-engine` is not "the engine" here. File nothing new in `justrach/harness` (the previous desktop client), or here about the desktop GUI and iOS client that used to live here.
 
 1. Reproduce with `graff acp`, `graff -p` or the terminal. Wrong there: here. Right there, but the app shows, launches or stores it wrongly: `justrach/nanoharness`.
 2. For an ACP problem, read the frames graff wrote. A missing or wrong update, method or `_meta`: here. A right frame shown wrongly: the app.

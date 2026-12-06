@@ -111,10 +111,10 @@ code (Python/TS), not in the harness:
 Sketch of the driver loop (Python SDK) — everything below is wired today:
 
 ```python
-from harness_sdk import Harness, prompt_fingerprint
+from harness_sdk import Graff, prompt_fingerprint
 
 archive = load_all(".graff/trajectories/*.jsonl")  # prompts + nodes + scores
-h = Harness(yolo=True)
+h = Graff(yolo=True)
 for _ in range(iterations):
     parent = sample(archive, key=lambda a: sigmoid(a.score) / (1 + a.children))
     child = h.ask(f"Mutate this agent prompt to fix its weakest behavior:\n{parent.text}")
@@ -382,7 +382,7 @@ worker can group it into `(niche × provider_class × eval_set_hash)`. Aggregate
 mode can establish fitness without content. A promotable genome row is created
 only when the exact persona text has separately passed template consent:
 
-- **Harness eval loop.** Name the role the eval optimizes:
+- **graff eval loop.** Name the role the eval optimizes:
 
   ```
   graff --eval ./score.sh --until 95 --niche reviewer

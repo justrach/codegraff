@@ -5,13 +5,13 @@
 This repository is **public**. Issues, pull requests, commits, comments, and edit histories are visible to everyone.
 
 - **Never post internal details.** No private-repo paths or links (website, frontend, gateway, zigrepper), asset/deploy names, infra or performance numbers, session/run ids, trace/transcript excerpts, local paths (`~/…`), quoted user messages, or provider/model/account details. Nothing from `.graff/` traces, sessions, or tool results.
-- **Keep issues, PRs, and commits to the bare minimum**: generic symptom, verbatim harness error text, root cause in code terms, and fix. Evidence stays in the conversation.
+- **Keep issues, PRs, and commits to the bare minimum**: generic symptom, verbatim graff error text, root cause in code terms, and fix. Evidence stays in the conversation.
 - **No assistant or model-vendor attribution anywhere** — not in issues, PRs, commit messages, or trailers. No OpenAI/Anthropic/Cursor/session links. Commits use the repository owner's git identity as Author; when graff commits, `Co-Authored-By: Codegraff <blackfloofie@codegraff.com>` is the only allowed trailer (omit if asked).
 - **If something sensitive was posted, delete it** (`gh api graphql` `deleteIssue` with the node id from `gh issue view N --json id`); editing leaves edit history visible. Tell the user what was exposed and for how long.
 
 ## Issue format: every report states its versions
 
-Open every issue with `graff`, `Harness` (`~/.harness/bin/graff --version`, `Info.plist`), `Surface`, and `Platform`, followed by `Symptom`, `Repro`, `Root cause` (citing a tag or commit like `v0.0.302.25:src/x.zig:93`, never bare line numbers), and `Fix`. Search open/closed issues first, verify against the latest release, and never put model/provider/account details in headers. Full template and version commands: [docs/contributing-checks.md](docs/contributing-checks.md).
+Open every issue with `graff`, `CodeGraff app` (`~/.harness/bin/graff --version`, `Info.plist`), `Surface`, and `Platform`, followed by `Symptom`, `Repro`, `Root cause` (citing a tag or commit like `v0.0.302.25:src/x.zig:93`, never bare line numbers), and `Fix`. Search open/closed issues first, verify against the latest release, and never put model/provider/account details in headers. Full template and version commands: [docs/contributing-checks.md](docs/contributing-checks.md).
 
 **Here or the app.** File here when graff misbehaves on its own (reproducible with `graff acp`, `graff -p` or the terminal): turns, tools, shell, compaction and context-meter numbers, model routing and auth, subagents and the orchestrator, sessions and `session/load`, worktrees, peers, MCP, computer use (`apps/nanocua`), its own installers, and what it sends or omits over ACP (`src/acp*.zig`). File in `justrach/nanoharness` when graff's output is right and the app shows, launches or stores it wrongly: rendering, composer and prompt queue, chat records, sync, devices, iOS, the app's installer and updater (and its `graff` download), pickers, and how it maps ACP updates. "Engine" means graff, not `harness-engine`. For ACP, read the wire first: a frame graff omitted or garbled is here. If both change, file where the wrong behavior starts and link a counterpart. Transfer misfiled issues (`gh issue transfer`); never re-file. File nothing on the removed in-repo desktop or iOS client, nor in `justrach/harness` (the previous client).
 
@@ -21,7 +21,7 @@ Never run `security dump-keychain` (with or without `-d`) or walk every keychain
 
 ## Imported conversations continue in graff
 
-A conversation imported from another agent (Claude Code, Codex, etc.) continues in a graff session on graff's configured provider. The source transcript is read-only input: never re-launch or `--resume` the source agent, and never spend its subscription or credits ( across REPL, ACP, and Harness).
+A conversation imported from another agent (Claude Code, Codex, etc.) continues in a graff session on graff's configured provider. The source transcript is read-only input: never re-launch or `--resume` the source agent, and never spend its subscription or credits (across REPL, ACP, and the CodeGraff app).
 
 ## Decisions live in docs/adr/
 
@@ -41,7 +41,7 @@ Read [docs/adr/README.md](docs/adr/README.md) before changing behavior an ADR co
 
 ## Engine features are the same on REPL and ACP
 
-Messaging (`peer_message`, idle peer mail, Accord live wake) and engine behavior (turns, tools, compaction, goals, workspace/worktree cwd handoffs) must work identically on the line REPL and ACP clients (`graff acp` / Harness / `graff-tui`). Wire wakes, latches, delivery rules, and workspace behavior through both paths in the same change.
+Messaging (`peer_message`, idle peer mail, Accord live wake) and engine behavior (turns, tools, compaction, goals, workspace/worktree cwd handoffs) must work identically on the line REPL and ACP clients (`graff acp` / the CodeGraff app / `graff-tui`). Wire wakes, latches, delivery rules, and workspace behavior through both paths in the same change.
 
 ## nanocua: this repo holds the original
 
