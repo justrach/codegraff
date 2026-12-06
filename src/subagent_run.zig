@@ -207,6 +207,9 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     };
     const ordinal = live.ordinal;
     const sub_id = live.id();
+    // #441: write-only transcript under the root session's `<root>.sub/`.
+    if (!ctx.from_sub) @import("subagent_transcript.zig").begin(&agent, Io.Dir.cwd(), ctx.session_name, sub_id);
+    defer @import("subagent_transcript.zig").end(&agent);
     var local_feedback: @import("subagent_feedback.zig").Inbox = .{};
     defer if (ctx.subagent_feedback == null) local_feedback.deinit(gpa);
     if (ctx.subagent_feedback == null) {
