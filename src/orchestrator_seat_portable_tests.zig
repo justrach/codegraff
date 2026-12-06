@@ -152,6 +152,9 @@ const Script = struct {
     var read_bytes: usize = 0;
     /// Usage the reply to the executor's large batch reports: its window near the wall.
     var wall_usage: usize = 0;
+    /// The provider the executor's pass falls back to before its first
+    /// request, as providers.runSinglePhaseWithFallback moves it.
+    var fallback: ?provider_mod.Provider = null;
 
     fn runPhase(root: *Agent, _: *Keys, _: Allocator, _: ?*Io.Writer) anyerror![]const u8 {
         if (main_mod.plan_mode) {
@@ -159,6 +162,10 @@ const Script = struct {
             return "planned";
         }
         seen.round = round;
+        if (fallback) |p| {
+            _ = try @import("providers.zig").applyFallbackProvider(root, arena, p);
+            fallback = null;
+        }
         if (round == 0) {
             // The large batch is read; the model asks for one more file.
             try appendReadBatch(root, arena, read_bytes);
@@ -221,6 +228,7 @@ const Fixture = struct {
         Script.seen = &self.seen;
         Script.round = 0;
         Script.wall_usage = 0;
+        Script.fallback = null;
         return r;
     }
 };
@@ -338,6 +346,39 @@ test "a planner that rejects the executor's compaction item on its first request
     try std.testing.expectEqual(@as(usize, 1), f.seen.rejected);
     try std.testing.expect(sent.len >= 2 and sent[0].foreign and sent[1].on_planner and !sent[1].carries_blob);
     try std.testing.expect(sent[1].window >= exec.compactAt()); // the input the item summarized, resent
+    try std.testing.expectEqualStrings(planner, root.provider.model);
+    try std.testing.expect(compaction_window.latestBlob(root.messages.items) == null);
+}
+
+test "an executor pass that falls back to another provider compacts in plain text, as #1996's seats do" {
+    const io = std.testing.io;
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    var peer = try io.concurrent(serve, .{ io, &f.server, &f.seen });
+    defer peer.await(io);
+    defer fx.releaseAccept(io, &f.server);
+    var keys: Keys = .{ .values = @splat(null) };
+
+    var root = try f.root();
+    defer root.tools_used.deinit(std.testing.allocator);
+    const planner = root.provider.model;
+    const exec = orchestrator.resolveExecutor(root.provider, root.reasoning).?;
+    // The hand-off is decided on one provider; the pass then runs on another,
+    // which has a server compaction arm of its own.
+    var other = exec;
+    other.id = "chatgpt-new";
+    try std.testing.expect(!orchestrator.sharesCompactionState(other, root.provider));
+    Script.fallback = other;
+    Script.read_bytes = exec.compactAt() * 4;
+    _ = try orchestrator_turn.run(&root, &keys, f.arena_state.allocator(), null, &Script.runPhase);
+    errdefer for (f.seen.turnRequests(), 0..) |r, i| std.debug.print("\nreq {d}: planner={} window={d} blob={} foreign={}", .{ i, r.on_planner, r.window, r.carries_blob, r.foreign });
+
+    // Nothing opaque was minted on a seat the planner cannot read it from...
+    try std.testing.expect(f.seen.n >= 1);
+    try std.testing.expectEqual(@as(usize, 0), f.seen.mints[0]);
+    for (f.seen.turnRequests()) |r| try std.testing.expect(!r.carries_blob);
+    // ...so the planner has the turn back with nothing to expand.
     try std.testing.expectEqualStrings(planner, root.provider.model);
     try std.testing.expect(compaction_window.latestBlob(root.messages.items) == null);
 }

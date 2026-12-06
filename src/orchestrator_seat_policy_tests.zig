@@ -250,3 +250,37 @@ test "#1906: a manual seat change still expands a foreign blob instead of replay
     try std.testing.expect(compaction_window.latestBlob(root.messages.items) == null);
     try std.testing.expectEqual(@as(usize, 2), root.messages.items.len);
 }
+
+test "seats share compaction state only on one provider, wire, URL and credential" {
+    const base: provider_mod.Provider = .{ .id = "codex", .kind = .responses, .auth = .bearer, .url = "https://example.test/v1/responses", .api_key = "tok-a", .model = "planner-model", .context = 400_000, .account = "acct-1", .source = .login };
+    var exec = base;
+    exec.model = "executor-model";
+    try std.testing.expect(orchestrator.sharesCompactionState(base, exec));
+    // A login token that refreshed mid-turn is the same account.
+    exec.api_key = "tok-b";
+    try std.testing.expect(orchestrator.sharesCompactionState(base, exec));
+    // Another account on the same provider is not.
+    var other = exec;
+    other.account = "acct-2";
+    try std.testing.expect(!orchestrator.sharesCompactionState(base, other));
+    // Nor is a plan handing over to a parked metered key (#471).
+    other = exec;
+    other.source = .stored;
+    try std.testing.expect(!orchestrator.sharesCompactionState(base, other));
+    // Two stored keys of one provider, no account id: the key is the identity.
+    var keyed = base;
+    keyed.account = "";
+    keyed.source = .stored;
+    var keyed_exec = keyed;
+    keyed_exec.model = "executor-model";
+    try std.testing.expect(orchestrator.sharesCompactionState(keyed, keyed_exec));
+    keyed_exec.api_key = "sk-other";
+    try std.testing.expect(!orchestrator.sharesCompactionState(keyed, keyed_exec));
+    // Provider, wire and URL as before.
+    other = exec;
+    other.id = "chatgpt-new";
+    try std.testing.expect(!orchestrator.sharesCompactionState(base, other));
+    other = exec;
+    other.url = "https://elsewhere.test/v1/responses";
+    try std.testing.expect(!orchestrator.sharesCompactionState(base, other));
+}

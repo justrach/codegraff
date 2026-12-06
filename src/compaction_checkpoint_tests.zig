@@ -445,6 +445,31 @@ test "a rejected opaque item that never cut history is dropped; a cut or canonic
     try std.testing.expectEqual(@as(usize, 2), agent.messages.items.len);
 }
 
+test "a rejection that names another item leaves an uncut compaction item in place" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var agent = f.agent();
+    agent.codex_ws = null;
+    agent.codex_prev_id = null;
+    agent.tracer = null;
+    agent.history_rewrites = 0;
+    const recovery = @import("agent_encrypted_recovery.zig");
+    var restores: u8 = 0;
+    const history = "[{\"role\":\"user\",\"content\":\"exact input\"},{\"type\":\"compaction\",\"id\":\"cmp_1\",\"encrypted_content\":\"opaque-test\"},{\"type\":\"reasoning\",\"id\":\"rs_9\",\"encrypted_content\":\"opaque-reasoning\"}]";
+    try agent.messages.appendSlice(try f.values(history));
+
+    // The provider names the reasoning item: dropping the compaction item would
+    // not change the rejected request.
+    try std.testing.expect(!recovery.recover(&agent, "The encrypted content for item rs_9 could not be verified.", "invalid_encrypted_content", &restores));
+    try expectJson(history, agent.messages.items);
+    try std.testing.expectEqual(@as(u8, 0), restores);
+
+    // It names the compaction item: dropped, its exact input retained.
+    try std.testing.expect(recovery.recover(&agent, "The encrypted content for item cmp_1 could not be verified. Reason: Encrypted content could not be decrypted or parsed.", "invalid_encrypted_content", &restores));
+    try expectJson("[{\"role\":\"user\",\"content\":\"exact input\"},{\"type\":\"reasoning\",\"id\":\"rs_9\",\"encrypted_content\":\"opaque-reasoning\"}]", agent.messages.items);
+    try std.testing.expectEqual(@as(u8, 1), restores);
+}
+
 test "#1833 cross-format applyProviderInner expands checkpoint before translating history" {
     var f = try Fixture.init();
     defer f.deinit();
