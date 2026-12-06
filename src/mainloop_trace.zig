@@ -202,13 +202,16 @@ pub fn record(
     const current_recipe = recipe.snapshot(root.provider.id, root.provider.model, @tagName(root.reasoning), prompt, root.toolsJson(), task_class);
     const turn_ms: i64 = @intCast(@max(0, turn_started.untilNow(io, .awake).toMilliseconds()));
     const turn_ok = if (result) |_| true else |_| false;
+    // #1994: a hand-off the executor never acted on was neither executed nor verified.
+    const unexecuted = @import("orchestrator_mode.zig").g_handoff_unexecuted;
+    const executed = turn_ok and !unexecuted;
     const turn_tools = root.tools_used.render(arena);
     const after = pricing.g_cost.snap(io);
-    const verified = @import("goal_verify.zig").taskVerified(root);
+    const verified = !unexecuted and @import("goal_verify.zig").taskVerified(root);
     const claimed = root.completed != null;
     const outcome: recipe.Outcome = .{
-        .success = verifiedSuccess(root, turn_ok),
-        .executed = turn_ok,
+        .success = verifiedSuccess(root, executed),
+        .executed = executed,
         .claimed = claimed,
         .verified = verified,
         .latency_ms = @intCast(@max(0, turn_ms)),

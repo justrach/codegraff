@@ -38,6 +38,7 @@ const Saved = struct {
     plan_mode: bool,
     arms: []const orch.ArmObs,
     traj: ?*trace.Trajectory,
+    unexecuted: bool,
 
     fn save() Saved {
         return .{
@@ -51,6 +52,7 @@ const Saved = struct {
             .plan_mode = main_mod.plan_mode,
             .arms = orch.g_arms,
             .traj = trace.g_traj,
+            .unexecuted = orchestrator.g_handoff_unexecuted,
         };
     }
 
@@ -65,15 +67,17 @@ const Saved = struct {
         main_mod.plan_mode = self.plan_mode;
         orch.g_arms = self.arms;
         trace.g_traj = self.traj;
+        orchestrator.g_handoff_unexecuted = self.unexecuted;
         orch_rows.clearPending();
     }
 };
 
-const Exec = enum { text_only, edit_and_verify, verified_noop, pause, denied };
+const Exec = enum { text_only, edit_and_verify, verified_noop, pause, denied, replan_then_edit, replan_then_text };
 
 const Script = struct {
     var exec: Exec = .text_only;
     var hands_off: bool = true;
+    var exec_passes: usize = 0;
 
     fn runPhase(root: *Agent, _: *Keys, a: Allocator, _: ?*Io.Writer) anyerror![]const u8 {
         root.yielded = null; // runTurn clears it at the start of every phase
@@ -86,9 +90,19 @@ const Script = struct {
             try std.testing.expect(!r.is_error);
             return "planned";
         }
+        exec_passes += 1;
+        const replans = exec == .replan_then_edit or exec == .replan_then_text;
+        if (replans and exec_passes == 1) {
+            root.tool_calls_this_turn += 1; // the gate counts enter_plan_mode like any call
+            var input: std.json.ObjectMap = .empty;
+            try input.put(a, "reason", .{ .string = "src/foo.zig has no timeout_ms" });
+            const r = try orchestrator.handleMeta(root, .{ .id = "e1", .name = orchestrator.enter_tool_name, .input = .{ .object = input } });
+            try std.testing.expect(!r.is_error);
+            return "escalated";
+        }
         switch (exec) {
-            .text_only => return no_change,
-            .edit_and_verify => {
+            .text_only, .replan_then_text => return no_change,
+            .edit_and_verify, .replan_then_edit => {
                 root.tool_calls_this_turn += 2; // edit_file, then shell `zig build test`
                 return "Restored the timeout; zig build test passes.";
             },
@@ -152,6 +166,7 @@ const Harness = struct {
         self.rows.clearRetainingCapacity();
         self.events.clearRetainingCapacity();
         Script.exec = exec;
+        Script.exec_passes = 0;
         root.tracer = &self.tracer;
         root.tool_calls_this_turn = 0;
         try root.messages.append(try named_work.responsesUserMessage(a, task));
@@ -225,4 +240,99 @@ test "#1994: an executor that returns only text does not credit an edit-and-veri
     try std.testing.expect(!rec.executed);
     try std.testing.expect(!rec.verified);
     try std.testing.expect(!rec.success);
+}
+
+fn expectCredited(rec: Recorded) !void {
+    try std.testing.expectEqual(@as(?f64, 1), rec.score);
+    try std.testing.expect(rec.executed);
+    try std.testing.expect(rec.verified);
+    try std.testing.expect(rec.success);
+}
+
+test "#1994 control: an edit with its verification, and a verified no-op, are still credited" {
+    const saved = Saved.save();
+    defer saved.restore();
+    setup();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var h: Harness = undefined;
+    h.init();
+    defer h.deinit();
+
+    var root = try testAgentFor(a, "openai", .responses, "gpt-6-astra");
+    try expectCredited(try h.turn(&root, a, .edit_and_verify));
+    // A plan already satisfied: the executor checked and changed nothing.
+    try expectCredited(try h.turn(&root, a, .verified_noop));
+    try expectCredited(try h.turn(&root, a, .replan_then_edit));
+}
+
+test "#1994 control: an explicit pause or a refused tool call is not recorded as an unexecuted hand-off" {
+    const saved = Saved.save();
+    defer saved.restore();
+    setup();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var h: Harness = undefined;
+    h.init();
+    defer h.deinit();
+
+    var root = try testAgentFor(a, "openai", .responses, "gpt-6-astra");
+    for ([_]Exec{ .pause, .denied }) |exec| {
+        const rec = try h.turn(&root, a, exec);
+        try std.testing.expectEqual(@as(?f64, 1), rec.score);
+        try std.testing.expect(rec.executed);
+        try std.testing.expect(!orchestrator.g_handoff_unexecuted);
+    }
+}
+
+test "#1994: after a replan, the pass that returns must itself have acted" {
+    const saved = Saved.save();
+    defer saved.restore();
+    setup();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var h: Harness = undefined;
+    h.init();
+    defer h.deinit();
+
+    var root = try testAgentFor(a, "openai", .responses, "gpt-6-astra");
+    const rec = try h.turn(&root, a, .replan_then_text);
+    try std.testing.expectEqual(@as(usize, 2), Script.exec_passes);
+    try std.testing.expectEqual(@as(?f64, 0), rec.score);
+    try std.testing.expect(!rec.executed);
+    try std.testing.expect(!rec.verified);
+}
+
+test "#1994 control: single-seat and answered-in-planning turns are unchanged" {
+    const saved = Saved.save();
+    defer saved.restore();
+    setup();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var h: Harness = undefined;
+    h.init();
+    defer h.deinit();
+
+    var root = try testAgentFor(a, "openai", .responses, "gpt-6-astra");
+    try std.testing.expect(!(try h.turn(&root, a, .text_only)).executed);
+
+    // The next turn starts clean: a plain reply on one seat is an ordinary chat turn.
+    orchestrator.g_mode = .off;
+    const single = try h.turn(&root, a, .text_only);
+    try std.testing.expectEqualStrings(no_change, single.text);
+    try std.testing.expectEqual(@as(?f64, null), single.score);
+    try std.testing.expect(single.executed and single.verified and single.success);
+    try std.testing.expectEqual(@as(usize, 1), Script.exec_passes);
+
+    // A planner that answers without handing off files no hand-off outcome.
+    orchestrator.g_mode = .on;
+    Script.hands_off = false;
+    const answered = try h.turn(&root, a, .text_only);
+    try std.testing.expectEqual(@as(?f64, null), answered.score);
+    try std.testing.expect(answered.executed and answered.verified and answered.success);
+    try std.testing.expectEqual(@as(usize, 0), Script.exec_passes);
 }

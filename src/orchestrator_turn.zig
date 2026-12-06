@@ -174,6 +174,7 @@ fn isAutonomousOrNoticeTurn(items: []const std.json.Value, raw_user_text: []cons
 }
 
 pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, singlePhase: SinglePhaseFn) anyerror![]const u8 {
+    if (!root.sub) orchestrator.g_handoff_unexecuted = false;
     if (root.fallback_blocked) return singlePhase(root, keys, arena, out);
     if (!root.sub and !orchestrator.handoff_active) {
         retireDirectives(root);
@@ -308,10 +309,20 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
         );
         try appendHarnessNotice(root, exec_note);
 
+        const calls_before_exec = root.tool_calls_this_turn;
         const phase2_text = try singlePhase(root, keys, arena, out);
         const blocker = orchestrator.g_replan_reason orelse {
+            // A normal return is not execution (#1994): the pass must have
+            // called a tool (an edit, a check, even one refused permission)
+            // or paused with yield_turn. An eval, when set, judges instead.
+            const acted = root.tool_calls_this_turn > calls_before_exec or root.yielded != null;
             if (root.eval_cmd == null) {
-                orch_rows.flushPending(1.0, if (root.run_budget) |b| b.used() else 0, 0, false, "");
+                orchestrator.g_handoff_unexecuted = !acted;
+                if (!acted) {
+                    emitStatus(root, out, "[orchestrator] executor returned without a tool call; hand-off recorded as not executed");
+                    if (root.tracer) |tr| tr.note("orchestrator_unexecuted", active_exec.model);
+                }
+                orch_rows.flushPending(if (acted) 1.0 else 0, if (root.run_budget) |b| b.used() else 0, 0, false, "");
             } else {
                 orch_rows.clearPending();
             }

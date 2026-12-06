@@ -76,6 +76,10 @@ pub var g_replan_exhausted: bool = false;
 /// be expanded again on the way back (ADR 0317), so this seat compacts into
 /// plain text instead (agent_server_compact.leavingSeat).
 pub var g_executor_seat: bool = false;
+/// The latest root turn handed off a plan and the executor returned without a
+/// tool call or an explicit pause (#1994). Set by orchestrator_turn.run, read
+/// by the turn's outcome record after the hand-off state is torn down.
+pub var g_handoff_unexecuted: bool = false;
 
 pub fn setFromCli(mode: Mode) void {
     g_mode = mode;
