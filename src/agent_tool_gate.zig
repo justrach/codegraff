@@ -316,7 +316,10 @@ pub fn gateTool(self: *Agent, call: ToolCall) !?ExecResult {
                     .is_error = true,
                 };
             }
-            const bash_msg = if (@import("orchestrator_mode.zig").g_phase == .planning)
+            const planning = @import("orchestrator_mode.zig").g_phase == .planning;
+            const bash_msg = if (plan_read_cmd.unsupportedGitQuery(cmd))
+                (if (planning) plan_read_cmd.unsupported_git_planning else plan_read_cmd.unsupported_git_plan)
+            else if (planning)
                 "orchestrator Phase 1 planning is read-only — only read-only commands run now. Include this command in exit_plan_mode(plan) for Phase 2."
             else
                 "plan mode is on — only read-only commands run (ls/cat/grep/git status…). Put this command in the plan instead.";

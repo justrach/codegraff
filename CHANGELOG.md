@@ -10,6 +10,17 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.95
+
+### Plan mode
+
+- Plan mode and orchestrator Phase 1 recognise `git -C <dir> status|diff|log|show` as a read-only query (#2002, fixes #1993). A directory outside the project goes through the existing scoped read approval; one inside it needs none. The selector must be a single `-C` with a separate directory, quoted or not.
+- Other Git global options (`-c`, `--git-dir`, `--work-tree`, `--exec-path`, `--no-pager`), a repeated `-C`, `--output`, `--ext-diff` and `--textconv` are refused with a message that says the Git query form is unsupported, instead of one implying a write was detected. `--textconv` is now refused for queries in the project too (#2002).
+
+### Orchestrator
+
+- A hand-off whose executor replies with text only, without calling a tool or pausing, is no longer recorded as executed, verified and successful (#2001, fixes #1994). The hand-off scores 0 and a notice says it was recorded as not executed. The reply is returned unchanged, with no retry. A verified no-op, a successful edit, an explicit pause and a refused permission are credited as before.
+
 ## v0.302.74.94
 
 ### Evals
