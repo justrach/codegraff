@@ -10,6 +10,21 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.94
+
+### Evals
+
+- An `--eval` score taken from a test runner's exit code is refused when the runner's own summary shows no executed tests, or fewer than the session's first eval ran. Removing or skipping the failing tests no longer reaches the target: the refused run scores 0, keeps completion blocked and tells the model which rule refused it. Output the parser does not recognise is scored as before. The check counts executed tests; it does not judge what they assert (#1997, ADR 0391).
+- A one-shot scored run (`-p` with `--eval` and `--until`) can finish. `-p` implies the lean tool catalog, which left out `eval`, so the model could not score its work and the run ended as `unfinished_work`. With `--eval` set the lean catalog carries `eval`; without it the catalog is unchanged (#1999, ADR 0394).
+
+### Playbook
+
+- Model-proposed playbook items are screened before they are stored and again before they are rendered. Text that claims the user's or the system's authority, countermands other instructions, names a URL, a download or a credential, asks for a safety check to be skipped, or carries hidden characters is withheld. A retired item is not learned again, the learned section is labelled as unreviewed hints, and no tool writes the ledger file. Items you add yourself are untouched (#1997, ADR 0392).
+
+### Tests
+
+- A scripted tier 2 case fails when the run makes more or fewer model calls than the case scripted, unless the case pins its own `request_count` (#1997, ADR 0393).
+
 ## v0.302.74.93
 
 ### Session transcripts
