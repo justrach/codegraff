@@ -55,8 +55,15 @@ jobs:
           }
           npm install -g npm@latest
           git fetch --no-tags origin "refs/tags/$GRAFF_NATIVE_RELEASE:refs/tags/$GRAFF_NATIVE_RELEASE"
-          sdk_protocol="$(sed -n 's/^export const HARNESS_VERSION = "\([^"]*\)";.*/\1/p' sdk/ts/harness.ts)"
-          release_protocol="$(git show "$GRAFF_NATIVE_RELEASE:sdk/ts/harness.ts" | sed -n 's/^export const HARNESS_VERSION = "\([^"]*\)";.*/\1/p')"
+          protocol_from() {
+            local src="$1"
+            local v
+            v="$(printf '%s\n' "$src" | sed -n 's/^export const GRAFF_VERSION = "\([^"]*\)";.*/\1/p')"
+            [ -n "$v" ] || v="$(printf '%s\n' "$src" | sed -n 's/^export const HARNESS_VERSION = "\([^"]*\)";.*/\1/p')"
+            printf '%s' "$v"
+          }
+          sdk_protocol="$(protocol_from "$(cat sdk/ts/harness.ts)")"
+          release_protocol="$(protocol_from "$(git show "$GRAFF_NATIVE_RELEASE:sdk/ts/harness.ts")")"
           [ -n "$sdk_protocol" ] && [ "$release_protocol" = "$sdk_protocol" ] || {
             echo "$GRAFF_NATIVE_RELEASE uses protocol ${release_protocol:-unknown}; SDK requires $sdk_protocol" >&2
             exit 1

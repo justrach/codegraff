@@ -41,8 +41,9 @@ if (!args.out) usage("--out is required");
 
 const sdkManifest = JSON.parse(await readFile(join(SDK_ROOT, "package.json"), "utf8"));
 const generated = await readFile(join(SDK_ROOT, "harness.ts"), "utf8");
-const protocol = generated.match(/export const HARNESS_VERSION = "([^"]+)";/)?.[1];
-if (!protocol) throw new Error("could not read HARNESS_VERSION from generated harness.ts");
+const protocol = generated.match(/export const GRAFF_VERSION = "([^"]+)";/)?.[1]
+  ?? generated.match(/export const HARNESS_VERSION = "([^"]+)";/)?.[1];
+if (!protocol) throw new Error("could not read GRAFF_VERSION from generated harness.ts");
 const version = args.version ?? sdkManifest.version;
 const packageName = `@codegraff/graff-${target.suffix}`;
 const packageDir = resolve(args.out, `graff-${target.suffix}`);
