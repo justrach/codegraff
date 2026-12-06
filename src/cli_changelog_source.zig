@@ -6,6 +6,10 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.95
+    \\  • Plan mode accepts read-only git -C <dir> status, diff, log and show; a directory outside the project still needs read approval (#2002).
+    \\  • A hand-off whose executor replies without calling a tool is no longer recorded as executed and verified (#2001).
+    \\
     \\0.302.74.94
     \\  • --eval refuses a green that ran no tests, or fewer than the session's first eval ran (#1997).
     \\  • A -p run with --eval and --until can score its work and finish (#1999).
