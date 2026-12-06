@@ -71,10 +71,10 @@ pub var handoff_active: bool = false;
 pub var g_handoff_plan: ?[]const u8 = null;
 pub var g_replan_reason: ?[]const u8 = null;
 pub var g_replan_exhausted: bool = false;
-/// The root is on the executor seat of a hand-off and returns to the planner
-/// when the turn ends (#1906). Opaque compaction state minted here could only
-/// be expanded again on the way back (ADR 0317), so this seat compacts into
-/// plain text instead (agent_server_compact.leavingSeat).
+/// The root is on the executor seat of a hand-off and returns to a planner
+/// that does not share its compaction state (#1906). Opaque state minted here
+/// could only be expanded again on the way back (ADR 0317), so this seat
+/// compacts into plain text instead (agent_server_compact.leavingSeat).
 pub var g_executor_seat: bool = false;
 /// The latest root turn handed off a plan and the executor returned without a
 /// tool call or an explicit pause (#1994). Set by orchestrator_turn.run, read
@@ -350,6 +350,14 @@ pub fn executorHasRoom(root: *Agent, exec: Provider) bool {
     const at = exec.compactAt();
     if (at == 0) return true;
     return root.effectiveContextTokens() +| at / 4 < at;
+}
+
+/// One provider on one wire, only the model differs: opaque compaction state
+/// either seat mints belongs to the provider, so the orchestrator's own seat
+/// switches carry it as is. A rejection still recovers from retained input
+/// (agent_encrypted_recovery.recover).
+pub fn sharesCompactionState(a: Provider, b: Provider) bool {
+    return a.kind == b.kind and std.mem.eql(u8, a.id, b.id) and std.mem.eql(u8, a.url, b.url);
 }
 
 pub fn shouldPlanAuto(root: *const Agent, user_text: []const u8) bool {

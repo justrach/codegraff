@@ -8,9 +8,25 @@ pub const max_restores = 8;
 
 pub fn recover(self: *Agent, message: []const u8, code: ?[]const u8, restores: *u8) bool {
     if (!window.rejectedByProvider(message, code) or restores.* >= max_restores) return false;
-    if (!(checkpoint.restore(self) catch false)) return false;
+    if (checkpoint.restore(self) catch false) {
+        restores.* += 1;
+        settleAfterRestore(self, "restored exact pre-compaction input; subsequent conversation retained");
+        return true;
+    }
+    if (!dropUncut(self)) return false;
     restores.* += 1;
-    settleAfterRestore(self, "restored exact pre-compaction input; subsequent conversation retained");
+    settleAfterRestore(self, "dropped rejected opaque state that never cut history; its exact input is retained");
+    return true;
+}
+
+/// An in-stream item that never cut history sits after the exact input it
+/// summarizes, so that input is still here and dropping the item continues
+/// from it. A cut always leaves its item first, and a canonical window keeps
+/// only part of its input: both stay for the checkpoint.
+fn dropUncut(self: *Agent) bool {
+    const k = window.latestBlob(self.messages.items) orelse return false;
+    if (k == 0 or self.compaction_window.protects(self.gpa, self.messages.items[k])) return false;
+    _ = self.messages.orderedRemove(k);
     return true;
 }
 

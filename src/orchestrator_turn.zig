@@ -129,8 +129,9 @@ fn restorePlannerSeat(
         std.mem.eql(u8, root.provider.model, saved_planner.model);
     if (same_seat) return;
     const had_blob = @import("compaction_window.zig").latestBlob(root.messages.items) != null;
+    const keep_state = orchestrator.sharesCompactionState(root.provider, saved_planner);
     root.closeCodexWs();
-    _ = providers.applyProviderInner(root, arena, saved_planner, false) catch {};
+    _ = providers.applySeat(root, arena, saved_planner, !keep_state) catch {};
     root.fallback_active = saved_fallback_active;
     if (had_blob and @import("compaction_window.zig").latestBlob(root.messages.items) == null) {
         const threshold = root.provider.compactAt();
@@ -284,7 +285,8 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
         } else {
             root.invalidateRootTools();
         }
-        orchestrator.g_executor_seat = !preserve_compacted and !no_room;
+        orchestrator.g_executor_seat = !preserve_compacted and !no_room and
+            !orchestrator.sharesCompactionState(root.provider, saved_planner);
 
         const p2_banner = if (preserve_compacted)
             try std.fmt.allocPrint(arena, "[orchestrator] phase 2: executing on {s} to preserve compacted context", .{active_exec.model})
