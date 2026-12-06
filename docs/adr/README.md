@@ -406,6 +406,7 @@ record only when you need the evidence or the edge cases.
 | [0391](0391-an-exit-zero-eval-must-have-run-its-tests.md) | An exit-derived `--eval` green is refused when the runner's own summary shows zero executed tests, or fewer than this session's first eval ran. The first eval fixes whether the command is a scorer or a plain runner; unrecognised output is scored as before. The recognisers are checked against output captured from real runners. |
 | [0392](0392-learned-playbook-items-are-fenced.md) | Model-proposed playbook items pass a deterministic screen at admission and at render, a retired item is not learned again, the learned section is labelled as unreviewed hints, and no tool writes the ledger file. User items are untouched. |
 | [0393](0393-a-scripted-eval-run-is-held-to-its-script.md) | A tier 2 case fails when the harness makes more or fewer model calls than the case scripted, unless the case pins its own `request_count`. A failure report names refused tool calls and calls answered by the filler reply. |
+| [0394](0394-a-lean-scored-run-carries-eval.md) | With `--eval` set, the lean catalog (`-p` / `--lean`) lists `eval` with its real schema from the first request, so the completion gate's required score is reachable. Without `--eval` the lean catalog is unchanged. |
 
 ## When to write one
 
