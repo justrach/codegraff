@@ -55,6 +55,17 @@ pub fn extractText(arena: Allocator, m: Value) []const u8 {
 }
 
 pub fn applyProviderInner(root: *Agent, arena: Allocator, p: Provider, persist: bool) ![]const u8 {
+    return apply(root, arena, p, persist, true);
+}
+
+/// The orchestrator's own seat switch, never persisted. `expand_opaque` is
+/// false between seats that share compaction state
+/// (orchestrator_mode.sharesCompactionState); every other switch expands.
+pub fn applySeat(root: *Agent, arena: Allocator, p: Provider, expand_opaque: bool) ![]const u8 {
+    return apply(root, arena, p, false, expand_opaque);
+}
+
+fn apply(root: *Agent, arena: Allocator, p: Provider, persist: bool, expand_opaque: bool) ![]const u8 {
     const same_format = root.provider.kind == p.kind;
     const same_selection = same_format and
         root.provider.context == p.context and
@@ -66,7 +77,7 @@ pub fn applyProviderInner(root: *Agent, arena: Allocator, p: Provider, persist: 
         !std.mem.eql(u8, root.provider.model, p.model);
     // Expand opaque compaction state from its checkpoint before translating or
     // keeping history so cross-wire switches carry the restored dialogue (#1833).
-    const expanded = (same_format or root.keep_context) and seat_moved and
+    const expanded = expand_opaque and (same_format or root.keep_context) and seat_moved and
         @import("agent_encrypted_recovery.zig").expandForSeatChange(root);
     var note: []const u8 = "context kept";
     if (!same_format) {

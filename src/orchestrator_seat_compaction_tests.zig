@@ -24,10 +24,10 @@ const prompts = @import("prompts.zig");
 const testAgentFor = @import("agent_request_body_responses.zig").testAgentFor;
 
 const task = "Refactor src/foo.zig and src/bar.zig to add timeout support and run zig build test";
-const blob_prefix = "seat-blob:";
-const stop_line = "SEAT-TEST-STOP";
+pub const blob_prefix = "seat-blob:";
+pub const stop_line = "SEAT-TEST-STOP";
 
-const Saved = struct {
+pub const Saved = struct {
     mode: orchestrator.Mode,
     phase: orchestrator.Phase,
     handoff: bool,
@@ -41,7 +41,7 @@ const Saved = struct {
     json: bool,
     compacted: bool,
 
-    fn save() Saved {
+    pub fn save() Saved {
         return .{
             .mode = orchestrator.g_mode,
             .phase = orchestrator.g_phase,
@@ -58,7 +58,7 @@ const Saved = struct {
         };
     }
 
-    fn restore(self: Saved) void {
+    pub fn restore(self: Saved) void {
         orchestrator.g_mode = self.mode;
         orchestrator.g_phase = self.phase;
         orchestrator.handoff_active = self.handoff;
@@ -101,7 +101,7 @@ const Seen = struct {
 };
 
 /// The in-stream directive's threshold, when the body carries one.
-fn directiveThreshold(body: []const u8) ?usize {
+pub fn directiveThreshold(body: []const u8) ?usize {
     const key = "\"compact_threshold\":";
     const at = std.mem.indexOf(u8, body, key) orelse return null;
     const rest = body[at + key.len ..];
@@ -110,7 +110,7 @@ fn directiveThreshold(body: []const u8) ?usize {
     return std.fmt.parseInt(usize, rest[0..end], 10) catch null;
 }
 
-fn bodyModel(body: []const u8) []const u8 {
+pub fn bodyModel(body: []const u8) []const u8 {
     const key = "\"model\":\"";
     const at = std.mem.indexOf(u8, body, key) orelse return "";
     const rest = body[at + key.len ..];
@@ -118,7 +118,7 @@ fn bodyModel(body: []const u8) []const u8 {
 }
 
 /// True when the body replays a blob minted for a different model.
-fn carriesForeignBlob(body: []const u8, model: []const u8) bool {
+pub fn carriesForeignBlob(body: []const u8, model: []const u8) bool {
     var pos: usize = 0;
     while (std.mem.indexOfPos(u8, body, pos, blob_prefix)) |at| {
         const rest = body[at + blob_prefix.len ..];
@@ -195,7 +195,7 @@ fn serve(io: Io, server: *Io.net.Server, seen: *Seen) void {
     }
 }
 
-fn releaseAccept(io: Io, server: *Io.net.Server) void {
+pub fn releaseAccept(io: Io, server: *Io.net.Server) void {
     const address = server.socket.address;
     const stream = Io.net.IpAddress.connect(&address, io, .{ .mode = .stream }) catch return;
     defer stream.close(io);
@@ -205,7 +205,7 @@ fn releaseAccept(io: Io, server: *Io.net.Server) void {
     writer.interface.flush() catch {};
 }
 
-fn filler(a: Allocator, len: usize, seed: u8) ![]u8 {
+pub fn filler(a: Allocator, len: usize, seed: u8) ![]u8 {
     const out = try a.alloc(u8, len);
     for (out, 0..) |*c, i| c.* = if (i % 61 == 60) ' ' else 'a' + @as(u8, @intCast((i + seed) % 26));
     return out;
@@ -225,7 +225,7 @@ fn assistantText(a: Allocator, text: []const u8) !Value {
 }
 
 /// One completed tool step: the executor's work since its last request.
-fn appendToolStep(root: *Agent, a: Allocator, id: []const u8, output_bytes: usize) !void {
+pub fn appendToolStep(root: *Agent, a: Allocator, id: []const u8, output_bytes: usize) !void {
     var call: std.json.ObjectMap = .empty;
     try call.put(a, "type", .{ .string = "function_call" });
     try call.put(a, "call_id", .{ .string = id });
@@ -242,6 +242,9 @@ fn appendToolStep(root: *Agent, a: Allocator, id: []const u8, output_bytes: usiz
 const Script = struct {
     var arena: Allocator = undefined;
     var url: []const u8 = "";
+    /// The executor seat's own local URL: these seats do not share compaction
+    /// state (orchestrator_mode.sharesCompactionState), #1996's path.
+    var exec_url: []const u8 = "";
     var seen: *Seen = undefined;
     var calls: usize = 0;
     var models: [8][]const u8 = @splat("");
@@ -255,6 +258,7 @@ const Script = struct {
     fn reset(a: Allocator, u: []const u8, s: *Seen) void {
         arena = a;
         url = u;
+        exec_url = std.fmt.allocPrint(a, "{s}?seat=executor", .{u}) catch u;
         seen = s;
         calls = 0;
         models = @splat("");
@@ -268,7 +272,8 @@ const Script = struct {
     fn runPhase(root: *Agent, _: *Keys, _: Allocator, _: ?*Io.Writer) anyerror![]const u8 {
         models[calls] = root.provider.model;
         calls += 1;
-        root.provider.url = url; // every seat in this fixture is served locally
+        // Every seat in this fixture is served locally, each at its own URL.
+        root.provider.url = if (main_mod.plan_mode) url else exec_url;
         if (main_mod.plan_mode) {
             // Phase 1 on the planner: what its request would carry.
             try root.ensureRootTools(root.provider.kind);
@@ -289,10 +294,10 @@ const Script = struct {
     }
 };
 
-const SessionDir = struct {
+pub const SessionDir = struct {
     name: [40]u8,
 
-    fn init() !SessionDir {
+    pub fn init() !SessionDir {
         var raw: [12]u8 = undefined;
         try std.testing.io.randomSecure(&raw);
         var d: SessionDir = .{ .name = undefined };
@@ -301,7 +306,7 @@ const SessionDir = struct {
         return d;
     }
 
-    fn deinit(self: *const SessionDir) void {
+    pub fn deinit(self: *const SessionDir) void {
         var buf: [96]u8 = undefined;
         const path = std.fmt.bufPrint(&buf, ".graff/sessions/{s}", .{self.name}) catch return;
         Io.Dir.cwd().deleteTree(std.testing.io, path) catch {};
@@ -311,7 +316,7 @@ const SessionDir = struct {
     }
 };
 
-fn userTurn(root: *Agent, a: Allocator) !void {
+pub fn userTurn(root: *Agent, a: Allocator) !void {
     try root.messages.append(try named_work.responsesUserMessage(a, task));
 }
 
@@ -325,7 +330,7 @@ fn seedHistory(root: *Agent, a: Allocator, turns: usize, bytes: usize) !void {
     }
 }
 
-fn setGlobals() void {
+pub fn setGlobals() void {
     orchestrator.g_mode = .auto;
     orchestrator.handoff_active = false;
     orchestrator.g_phase = .none;
