@@ -43,7 +43,7 @@ jobs:
         run: python3 spec/conformance.py
 
       - name: Python SDK import smoke
-        run: python3 -c "import sys; sys.path.insert(0, 'sdk/py'); import harness_sdk; assert harness_sdk.MODELS and harness_sdk.TOOLS; print('py sdk ok:', len(harness_sdk.MODELS), 'models')"
+        run: python3 -c "import sys; sys.path.insert(0, 'sdk/py'); import harness_sdk; assert harness_sdk.MODELS and harness_sdk.TOOLS; assert harness_sdk.Graff is harness_sdk.Harness; print('py sdk ok:', len(harness_sdk.MODELS), 'models')"
 
       - uses: actions/setup-node@v7
         with:
@@ -60,7 +60,7 @@ jobs:
           npm run build
           npm pack --dry-run
           npm run test:packed
-          node -e "import('./dist/harness.js').then(m => { if (!m.Harness || !m.runAgent || !m.MODELS) throw new Error('missing exports'); console.log('ts sdk ok:', m.MODELS.length, 'models'); })"
+          node -e "import('./dist/harness.js').then(m => { if (!m.Graff || !m.Harness || m.Graff !== m.Harness || !m.runAgent || !m.MODELS) throw new Error('missing exports'); console.log('ts sdk ok:', m.MODELS.length, 'models'); })"
 
   # Zig build / fmt / test + SDK drift, pinned to the exact 0.17 dev build the
   # codebase targets.

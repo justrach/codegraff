@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in #615 witness: a random PNG crosses RemoteHarness + graff serve.
+"""Opt-in #615 witness: a random PNG crosses RemoteGraff + graff serve.
 
 This intentionally makes one real provider call. Example:
 
@@ -28,7 +28,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sdk" / "py"))
-from harness_sdk import RemoteHarness  # noqa: E402
+from harness_sdk import RemoteGraff  # noqa: E402
 
 
 SEGMENTS = {
@@ -134,7 +134,7 @@ def main() -> int:
         wait_for_bridge(url.rstrip("/"), process)
         code = "".join(secrets.choice("23456789") for _ in range(6))
         png = base64.b64encode(code_png(code)).decode("ascii")
-        with RemoteHarness(url, model=args.model, yolo=True) as harness:
+        with RemoteGraff(url, model=args.model, yolo=True) as harness:
             answer = harness.ask(
                 "Read the six digits shown in this image. Reply with the digits only.",
                 images=[{"type": "image_base64", "media_type": "image/png", "data": png}],
@@ -142,7 +142,7 @@ def main() -> int:
         digits = "".join(char for char in answer if char.isdigit())
         if code not in digits:
             raise AssertionError(f"expected image code {code}, model returned {answer!r}")
-        print(f"ok: RemoteHarness → graff serve → {args.model} read unpredictable image code {code}")
+        print(f"ok: RemoteGraff → graff serve → {args.model} read unpredictable image code {code}")
         return 0
     finally:
         if process is not None:

@@ -48,7 +48,7 @@ const nano = () => (BigInt(Date.now()) * 1_000_000n).toString();
 const hex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), x => x.toString(16).padStart(2, "0")).join("");
 
 /** Managed relay client. Creating a session never provisions or bills a device. */
-export class ManagedHarness {
+export class ManagedGraff {
   private readonly base: string;
   private readonly fetcher: typeof fetch;
   private readonly retries: number;
@@ -62,7 +62,7 @@ export class ManagedHarness {
     }
     if (!options.apiKey || /[\r\n]/.test(options.apiKey)) throw new Error("An API key is required");
     this.base = url.origin;
-    // Native Worker fetch rejects a ManagedHarness instance as its receiver.
+    // Native Worker fetch rejects a ManagedGraff instance as its receiver.
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.retries = options.reconnectAttempts ?? 3;
     if (!Number.isInteger(this.retries) || this.retries < 0 || this.retries > 10) throw new Error("reconnectAttempts must be 0..10");
@@ -217,3 +217,7 @@ export class ManagedSession {
     await this.request("DELETE", `/v1/remote/sessions/${this.sessionId}`);
   }
 }
+
+/** @deprecated Use {@link ManagedGraff}. */
+export const ManagedHarness = ManagedGraff;
+export type ManagedHarness = ManagedGraff;

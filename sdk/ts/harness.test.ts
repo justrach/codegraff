@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { Harness, runAgent } from "./harness.ts";
+import { Graff, Harness, runAgent } from "./harness.ts";
 
 const binary = join(import.meta.dir, "test-fixtures", "fake-graff.mjs");
-const live: Harness[] = [];
+const live: Graff[] = [];
 const harness = () => {
-  const value = new Harness({ binary, env: { ...process.env, GRAFF_NO_TELEMETRY: "1" } });
+  const value = new Graff({ binary, env: { ...process.env, GRAFF_NO_TELEMETRY: "1" } });
   live.push(value);
   return value;
 };
@@ -19,7 +19,14 @@ afterEach(async () => {
   await Promise.all(live.splice(0).map((value) => value.close()));
 });
 
-describe("Harness transport", () => {
+describe("Graff transport", () => {
+  test("Harness remains a deprecated alias of Graff", () => {
+    expect(Harness).toBe(Graff);
+    const value = new Harness({ binary, env: { ...process.env, GRAFF_NO_TELEMETRY: "1" } });
+    live.push(value);
+    expect(value).toBeInstanceOf(Graff);
+  });
+
   test("serializes overlapping turns and controls without event theft", async () => {
     const h = harness();
     const first = h.ask("one");

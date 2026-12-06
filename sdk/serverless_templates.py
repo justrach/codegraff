@@ -1,13 +1,13 @@
 """Serverless / in-memory agent runtime templates for TypeScript and Python SDKs.
 
 Provides a zero-binary, edge-safe (`fetch` + Web Streams in TS; stdlib `urllib`
-in Python) agent loop (`ServerlessHarness`) with pluggable workspace operations
+in Python) agent loop (`ServerlessGraff`) with pluggable workspace operations
 (`InMemoryWorkspace`, `WorkspaceOperations`), coding tools (`createCodingTools`,
 `createReadOnlyTools`, `defineTool`), tool lifecycle hooks (`beforeToolCall`,
 `afterToolCall`, `transformContext`), mid-turn `steer` and `followUp` queues,
 and serializable in-memory session snapshots (`exportState` / `importState`)
-that emit the exact same `Event` union and `AskResult` shape as `Harness` and
-`RemoteHarness`.
+that emit the exact same `Event` union and `AskResult` shape as `Graff` and
+`RemoteGraff`. `ServerlessHarness` remains a deprecated alias of `ServerlessGraff`.
 """
 
 SERVERLESS_TS = """
@@ -118,7 +118,7 @@ export interface ServerlessTool<TInput = Record<string, unknown>> {
   ) => Promise<ServerlessToolOutput> | ServerlessToolOutput;
 }
 
-/** Type-safe helper for defining a custom tool in `ServerlessHarness`. */
+/** Type-safe helper for defining a custom tool in `ServerlessGraff`. */
 export function defineTool<TInput = Record<string, unknown>>(
   tool: ServerlessTool<TInput>,
 ): ServerlessTool<TInput> {
@@ -454,8 +454,8 @@ function stableJson(v: unknown): string {
  *  Workers, Vercel Edge, Deno, Bun, browsers, and Node >= 18.
  *  Implements the same `chat()` / `ask()` / `askResult()` / `review()` /
  *  `setModel()` / `setEffort()` / `setSystemPrompt()` / `compact()` surface and
- *  streams the same `Event` union as `Harness` and `RemoteHarness`. */
-export class ServerlessHarness {
+ *  streams the same `Event` union as `Graff` and `RemoteGraff`. */
+export class ServerlessGraff {
   readonly workspace: WorkspaceOperations;
   readonly memoryWorkspace?: InMemoryWorkspace;
   private providerId: string;
@@ -532,12 +532,12 @@ export class ServerlessHarness {
     for (const t of opts.tools ?? []) this.toolMap.set(t.name, t);
   }
 
-  static init(opts: ServerlessOptions = {}): ServerlessHarness {
-    return new ServerlessHarness(opts);
+  static init(opts: ServerlessOptions = {}): ServerlessGraff {
+    return new ServerlessGraff(opts);
   }
 
-  static fromState(snapshot: ServerlessSessionSnapshot, opts: Omit<ServerlessOptions, "session"> = {}): ServerlessHarness {
-    return new ServerlessHarness({ ...opts, session: snapshot });
+  static fromState(snapshot: ServerlessSessionSnapshot, opts: Omit<ServerlessOptions, "session"> = {}): ServerlessGraff {
+    return new ServerlessGraff({ ...opts, session: snapshot });
   }
 
   /** Subscribe to every emitted `Event` across turns and controls. */
@@ -1252,7 +1252,7 @@ export interface RunAgentServerlessOptions extends ServerlessOptions {
 
 /** Run a single serverless turn, streaming `Event`s, and close. */
 export async function* runAgentServerless(opts: RunAgentServerlessOptions): AsyncGenerator<Event> {
-  const h = new ServerlessHarness(opts);
+  const h = new ServerlessGraff(opts);
   try {
     yield* h.chat({ prompt: opts.prompt, images: opts.images });
   } finally {
@@ -1263,12 +1263,16 @@ export async function* runAgentServerless(opts: RunAgentServerlessOptions): Asyn
 /** Create a serverless agent session with an in-memory or custom workspace
  *  (pi-coding-agent `createAgentSession` parity). */
 export function createAgentSession(opts: ServerlessOptions = {}): {
-  harness: ServerlessHarness;
+  harness: ServerlessGraff;
   workspace: WorkspaceOperations;
 } {
-  const harness = new ServerlessHarness(opts);
+  const harness = new ServerlessGraff(opts);
   return { harness, workspace: harness.workspace };
 }
+
+/** @deprecated Use {@link ServerlessGraff}. */
+export const ServerlessHarness = ServerlessGraff;
+export type ServerlessHarness = ServerlessGraff;
 """
 
 SERVERLESS_PY = """
@@ -1340,7 +1344,7 @@ class InMemoryWorkspace:
 
 
 def define_tool(name: str, description: str, parameters: dict, execute) -> dict:
-    \"\"\"Define a tool for `ServerlessHarness`.\"\"\"
+    \"\"\"Define a tool for `ServerlessGraff`.\"\"\"
     return {
         "name": name,
         "description": description,
@@ -1446,10 +1450,10 @@ def create_coding_tools(workspace: InMemoryWorkspace) -> List[dict]:
     return tools
 
 
-class ServerlessHarness:
+class ServerlessGraff:
     \"\"\"Zero-binary, stdlib-only Python agent session for AWS Lambda, Cloud
-    Functions, and in-memory testing. Emits the same event dicts as `Harness`
-    and `RemoteHarness`.\"\"\"
+    Functions, and in-memory testing. Emits the same event dicts as `Graff`
+    and `RemoteGraff`.\"\"\"
 
     def __init__(self, provider: str = "codegraff", model: str = "gpt-5.5",
                  api_key: Optional[str] = None, endpoint: Optional[str] = None,
@@ -1722,7 +1726,7 @@ class ServerlessHarness:
 
     def _call_http_provider(self, req: dict) -> dict:
         if not self.api_key and not self.endpoint:
-            raise RuntimeError("ServerlessHarness requires stream_fn, api_key, or endpoint")
+            raise RuntimeError("ServerlessGraff requires stream_fn, api_key, or endpoint")
         if self.provider == "anthropic":
             url = (self.endpoint or "https://api.anthropic.com/v1").rstrip("/")
             if not url.endswith("/messages"):
@@ -1818,12 +1822,14 @@ class ServerlessHarness:
 
 def create_agent_session(**kwargs) -> dict:
     \"\"\"Create a serverless Python agent session (`{"harness": h, "workspace": h.workspace}`).\"\"\"
-    h = ServerlessHarness(**kwargs)
+    h = ServerlessGraff(**kwargs)
     return {"harness": h, "workspace": h.workspace}
 
 
 def run_agent_serverless(prompt: str, **kwargs) -> Iterator[dict]:
     \"\"\"Run a single serverless turn, yielding event dicts.\"\"\"
-    with ServerlessHarness(**kwargs) as h:
+    with ServerlessGraff(**kwargs) as h:
         yield from h.chat(prompt)
+
+ServerlessHarness = ServerlessGraff  # deprecated alias of ServerlessGraff
 """

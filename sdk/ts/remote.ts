@@ -7,7 +7,9 @@
 // `harness --json` child over there, and one POST = one protocol request,
 // streamed back as NDJSON until that request's terminal event.
 
-export const HARNESS_VERSION = "0.13";
+export const GRAFF_VERSION = "0.13";
+/** @deprecated Use {@link GRAFF_VERSION}. */
+export const HARNESS_VERSION = GRAFF_VERSION;
 
 export type ModelName = "MiniMax-M2.5" | "MiniMax-M2.7" | "MiniMax-M3" | "accounts/fireworks/models/deepseek-v4-flash" | "accounts/fireworks/models/deepseek-v4-pro" | "accounts/fireworks/models/glm-5p2" | "accounts/fireworks/models/gpt-oss-120b" | "accounts/fireworks/models/kimi-k2p6" | "accounts/fireworks/models/kimi-k2p7-code" | "accounts/fireworks/models/minimax-m3" | "accounts/fireworks/models/qwen3p7-plus" | "alibaba/qwen3.8-27b" | "anthropic/claude-sonnet-4.6" | "claude-fable-5" | "claude-fable-5-1" | "claude-fable-5-2" | "claude-haiku-5-5" | "claude-opus-4-5" | "claude-opus-4-6" | "claude-opus-4-7" | "claude-opus-4-8" | "claude-opus-4.8" | "claude-opus-5" | "claude-opus-5-5" | "claude-sonnet-4-5" | "claude-sonnet-4-6" | "claude-sonnet-4.6" | "claude-sonnet-5" | "claude-sonnet-5-5" | "deepseek-chat" | "deepseek-reasoner" | "deepseek-v4-flash" | "deepseek-v4-pro" | "flint" | "fugu" | "fugu-ultra" | "fugu-ultra-20260615" | "gemini-3-flash-preview" | "gemini-3.1-flash-lite" | "gemini-3.1-pro-preview" | "gemini-3.5-flash" | "gemini-3.5-flash-lite" | "gemini-3.6-flash" | "gemini-3.7-flash" | "gemini-3.8-flash" | "gemini-4-argon" | "gemma-4-26b-a4b-it" | "gemma-4-31b" | "gemma-4-31b-it" | "glm-4.5" | "glm-4.7" | "glm-5" | "glm-5-turbo" | "glm-5.2" | "glm-5.3" | "glm-5.3-flash" | "glm-5v-turbo" | "gpt-5-codex" | "gpt-5.2" | "gpt-5.3-codex-spark" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5.4-pro" | "gpt-5.5" | "gpt-5.6" | "gpt-5.6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-6-astra" | "gpt-6-luna" | "gpt-6-sol" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-oss-120b" | "grok-4.3" | "grok-4.6" | "grok-4.7" | "grok-build" | "k3" | "k3-256k" | "k3.1-pro" | "k3.1-pro-highspeed" | "kilo-auto/small" | "kimi-for-coding" | "kimi-for-coding-highspeed" | "kimi-k2.6" | "kimi-k2.7-code" | "kimi-k3" | "kimi-k3.1-pro" | "kimi-k3.1-pro-highspeed" | "kimi-latest" | "lmstudio" | "mimo-v2-flash" | "mimo-v2.5" | "mimo-v2.5-pro" | "mimo-v2.5-pro-ultraspeed" | "mimo-v2.6-flash" | "mimo-v2.6-pro" | "mimo-v2.6-pro-ultraspeed" | "minimax-m3" | "mistral-medium-latest" | "mlx-community/Qwen3.6-27B-OptiQ-4bit" | "muse-spark-1.2" | "muse-spark-1.2-contributor" | "omlx" | "openai/gpt-oss-120b" | (string & {});
 export type ToolName = "shell" | "read_file" | "edit_file" | "write_file" | "webfetch" | "skill" | "codedb" | "read_tool_result" | "render_html" | "todo_write" | "todo_read" | "eval" | "note_constraint" | "ask_user" | "attempt_completion" | "load_tool_schemas" | "mcp_search_tools" | "mcp_select_tool" | "clock_sleep" | "subagent" | "workflow" | "agent_output" | "agent_message" | "subagent_resume" | "learn_candidate" | "peer_message" | "workspace" | "yield_turn" | "imagegen" | "lsp" | "python_repl" | "rlm";
@@ -187,15 +189,15 @@ async function* ndjson(res: Response): AsyncGenerator<Event> {
 const HEX16 = /^[0-9a-f]{16}$/;
 
 /** A session on a remote `harness serve` bridge — the fetch-transport
- *  analogue of the stdio `Harness` class, same method surface.
+ *  analogue of the stdio `Graff` class, same method surface.
  *
  *  Resumability (#330): every event carries a monotonic `seq`, tracked here as
  *  `lastSeq`. If a stream dies mid-turn, call `reconnect(h.lastSeq + 1)` — the
  *  bridge kept draining the child into a persisted log the whole time, so you
  *  get the events you missed and then the live tail. If the whole BRIDGE died,
- *  point a new `RemoteHarness` at the replacement with the same `session` name
+ *  point a new `RemoteGraff` at the replacement with the same `session` name
  *  and the run continues from the last persisted turn. */
-export class RemoteHarness {
+export class RemoteGraff {
   private base: string;
   private token?: string;
   /** Tail of the operation chain (see acquireOp). Always resolves. */
@@ -231,7 +233,7 @@ export class RemoteHarness {
   }
 
   /** Create a session (codegraff parity for `Graff.init`, remote edition). */
-  static init(opts: RemoteOptions): RemoteHarness { return new RemoteHarness(opts); }
+  static init(opts: RemoteOptions): RemoteGraff { return new RemoteGraff(opts); }
 
   private headers(): Record<string, string> {
     const h: Record<string, string> = { "content-type": "application/json" };
@@ -520,7 +522,7 @@ export class RemoteHarness {
 
 /** Create a remote session, run a single turn, stream its events, close. */
 export async function* runAgentRemote(opts: RunAgentRemoteOptions): AsyncGenerator<Event> {
-  const h = new RemoteHarness(opts);
+  const h = new RemoteGraff(opts);
   try {
     yield* h.chat({ prompt: opts.prompt, images: opts.images });
   } finally {
@@ -530,6 +532,10 @@ export async function* runAgentRemote(opts: RunAgentRemoteOptions): AsyncGenerat
 
 export const MODELS: ModelName[] = ["MiniMax-M2.5", "MiniMax-M2.7", "MiniMax-M3", "accounts/fireworks/models/deepseek-v4-flash", "accounts/fireworks/models/deepseek-v4-pro", "accounts/fireworks/models/glm-5p2", "accounts/fireworks/models/gpt-oss-120b", "accounts/fireworks/models/kimi-k2p6", "accounts/fireworks/models/kimi-k2p7-code", "accounts/fireworks/models/minimax-m3", "accounts/fireworks/models/qwen3p7-plus", "alibaba/qwen3.8-27b", "anthropic/claude-sonnet-4.6", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-haiku-5-5", "claude-opus-4-5", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-4.8", "claude-opus-5", "claude-opus-5-5", "claude-sonnet-4-5", "claude-sonnet-4-6", "claude-sonnet-4.6", "claude-sonnet-5", "claude-sonnet-5-5", "deepseek-chat", "deepseek-reasoner", "deepseek-v4-flash", "deepseek-v4-pro", "flint", "fugu", "fugu-ultra", "fugu-ultra-20260615", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon", "gemma-4-26b-a4b-it", "gemma-4-31b", "gemma-4-31b-it", "glm-4.5", "glm-4.7", "glm-5", "glm-5-turbo", "glm-5.2", "glm-5.3", "glm-5.3-flash", "glm-5v-turbo", "gpt-5-codex", "gpt-5.2", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-pro", "gpt-5.5", "gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-oss-120b", "grok-4.3", "grok-4.6", "grok-4.7", "grok-build", "k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "kilo-auto/small", "kimi-for-coding", "kimi-for-coding-highspeed", "kimi-k2.6", "kimi-k2.7-code", "kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-latest", "lmstudio", "mimo-v2-flash", "mimo-v2.5", "mimo-v2.5-pro", "mimo-v2.5-pro-ultraspeed", "mimo-v2.6-flash", "mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed", "minimax-m3", "mistral-medium-latest", "mlx-community/Qwen3.6-27B-OptiQ-4bit", "muse-spark-1.2", "muse-spark-1.2-contributor", "omlx", "openai/gpt-oss-120b"];
 export const TOOLS: ToolName[] = ["shell", "read_file", "edit_file", "write_file", "webfetch", "skill", "codedb", "read_tool_result", "render_html", "todo_write", "todo_read", "eval", "note_constraint", "ask_user", "attempt_completion", "load_tool_schemas", "mcp_search_tools", "mcp_select_tool", "clock_sleep", "subagent", "workflow", "agent_output", "agent_message", "subagent_resume", "learn_candidate", "peer_message", "workspace", "yield_turn", "imagegen", "lsp", "python_repl", "rlm"];
+/** @deprecated Use {@link RemoteGraff}. */
+export const RemoteHarness = RemoteGraff;
+export type RemoteHarness = RemoteGraff;
+
 
 // ── Serverless / In-Memory Agent Runtime (Edge & Worker safe) ─────────────
 
@@ -638,7 +644,7 @@ export interface ServerlessTool<TInput = Record<string, unknown>> {
   ) => Promise<ServerlessToolOutput> | ServerlessToolOutput;
 }
 
-/** Type-safe helper for defining a custom tool in `ServerlessHarness`. */
+/** Type-safe helper for defining a custom tool in `ServerlessGraff`. */
 export function defineTool<TInput = Record<string, unknown>>(
   tool: ServerlessTool<TInput>,
 ): ServerlessTool<TInput> {
@@ -974,8 +980,8 @@ function stableJson(v: unknown): string {
  *  Workers, Vercel Edge, Deno, Bun, browsers, and Node >= 18.
  *  Implements the same `chat()` / `ask()` / `askResult()` / `review()` /
  *  `setModel()` / `setEffort()` / `setSystemPrompt()` / `compact()` surface and
- *  streams the same `Event` union as `Harness` and `RemoteHarness`. */
-export class ServerlessHarness {
+ *  streams the same `Event` union as `Graff` and `RemoteGraff`. */
+export class ServerlessGraff {
   readonly workspace: WorkspaceOperations;
   readonly memoryWorkspace?: InMemoryWorkspace;
   private providerId: string;
@@ -1052,12 +1058,12 @@ export class ServerlessHarness {
     for (const t of opts.tools ?? []) this.toolMap.set(t.name, t);
   }
 
-  static init(opts: ServerlessOptions = {}): ServerlessHarness {
-    return new ServerlessHarness(opts);
+  static init(opts: ServerlessOptions = {}): ServerlessGraff {
+    return new ServerlessGraff(opts);
   }
 
-  static fromState(snapshot: ServerlessSessionSnapshot, opts: Omit<ServerlessOptions, "session"> = {}): ServerlessHarness {
-    return new ServerlessHarness({ ...opts, session: snapshot });
+  static fromState(snapshot: ServerlessSessionSnapshot, opts: Omit<ServerlessOptions, "session"> = {}): ServerlessGraff {
+    return new ServerlessGraff({ ...opts, session: snapshot });
   }
 
   /** Subscribe to every emitted `Event` across turns and controls. */
@@ -1772,7 +1778,7 @@ export interface RunAgentServerlessOptions extends ServerlessOptions {
 
 /** Run a single serverless turn, streaming `Event`s, and close. */
 export async function* runAgentServerless(opts: RunAgentServerlessOptions): AsyncGenerator<Event> {
-  const h = new ServerlessHarness(opts);
+  const h = new ServerlessGraff(opts);
   try {
     yield* h.chat({ prompt: opts.prompt, images: opts.images });
   } finally {
@@ -1783,9 +1789,13 @@ export async function* runAgentServerless(opts: RunAgentServerlessOptions): Asyn
 /** Create a serverless agent session with an in-memory or custom workspace
  *  (pi-coding-agent `createAgentSession` parity). */
 export function createAgentSession(opts: ServerlessOptions = {}): {
-  harness: ServerlessHarness;
+  harness: ServerlessGraff;
   workspace: WorkspaceOperations;
 } {
-  const harness = new ServerlessHarness(opts);
+  const harness = new ServerlessGraff(opts);
   return { harness, workspace: harness.workspace };
 }
+
+/** @deprecated Use {@link ServerlessGraff}. */
+export const ServerlessHarness = ServerlessGraff;
+export type ServerlessHarness = ServerlessGraff;

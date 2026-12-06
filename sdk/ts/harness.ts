@@ -9,7 +9,9 @@ import { delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
-export const HARNESS_VERSION = "0.13";
+export const GRAFF_VERSION = "0.13";
+/** @deprecated Use {@link GRAFF_VERSION}. */
+export const HARNESS_VERSION = GRAFF_VERSION;
 
 export type ModelName = "MiniMax-M2.5" | "MiniMax-M2.7" | "MiniMax-M3" | "accounts/fireworks/models/deepseek-v4-flash" | "accounts/fireworks/models/deepseek-v4-pro" | "accounts/fireworks/models/glm-5p2" | "accounts/fireworks/models/gpt-oss-120b" | "accounts/fireworks/models/kimi-k2p6" | "accounts/fireworks/models/kimi-k2p7-code" | "accounts/fireworks/models/minimax-m3" | "accounts/fireworks/models/qwen3p7-plus" | "alibaba/qwen3.8-27b" | "anthropic/claude-sonnet-4.6" | "claude-fable-5" | "claude-fable-5-1" | "claude-fable-5-2" | "claude-haiku-5-5" | "claude-opus-4-5" | "claude-opus-4-6" | "claude-opus-4-7" | "claude-opus-4-8" | "claude-opus-4.8" | "claude-opus-5" | "claude-opus-5-5" | "claude-sonnet-4-5" | "claude-sonnet-4-6" | "claude-sonnet-4.6" | "claude-sonnet-5" | "claude-sonnet-5-5" | "deepseek-chat" | "deepseek-reasoner" | "deepseek-v4-flash" | "deepseek-v4-pro" | "flint" | "fugu" | "fugu-ultra" | "fugu-ultra-20260615" | "gemini-3-flash-preview" | "gemini-3.1-flash-lite" | "gemini-3.1-pro-preview" | "gemini-3.5-flash" | "gemini-3.5-flash-lite" | "gemini-3.6-flash" | "gemini-3.7-flash" | "gemini-3.8-flash" | "gemini-4-argon" | "gemma-4-26b-a4b-it" | "gemma-4-31b" | "gemma-4-31b-it" | "glm-4.5" | "glm-4.7" | "glm-5" | "glm-5-turbo" | "glm-5.2" | "glm-5.3" | "glm-5.3-flash" | "glm-5v-turbo" | "gpt-5-codex" | "gpt-5.2" | "gpt-5.3-codex-spark" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5.4-pro" | "gpt-5.5" | "gpt-5.6" | "gpt-5.6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-6-astra" | "gpt-6-luna" | "gpt-6-sol" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-oss-120b" | "grok-4.3" | "grok-4.6" | "grok-4.7" | "grok-build" | "k3" | "k3-256k" | "k3.1-pro" | "k3.1-pro-highspeed" | "kilo-auto/small" | "kimi-for-coding" | "kimi-for-coding-highspeed" | "kimi-k2.6" | "kimi-k2.7-code" | "kimi-k3" | "kimi-k3.1-pro" | "kimi-k3.1-pro-highspeed" | "kimi-latest" | "lmstudio" | "mimo-v2-flash" | "mimo-v2.5" | "mimo-v2.5-pro" | "mimo-v2.5-pro-ultraspeed" | "mimo-v2.6-flash" | "mimo-v2.6-pro" | "mimo-v2.6-pro-ultraspeed" | "minimax-m3" | "mistral-medium-latest" | "mlx-community/Qwen3.6-27B-OptiQ-4bit" | "muse-spark-1.2" | "muse-spark-1.2-contributor" | "omlx" | "openai/gpt-oss-120b" | (string & {});
 export type ToolName = "shell" | "read_file" | "edit_file" | "write_file" | "webfetch" | "skill" | "codedb" | "read_tool_result" | "render_html" | "todo_write" | "todo_read" | "eval" | "note_constraint" | "ask_user" | "attempt_completion" | "load_tool_schemas" | "mcp_search_tools" | "mcp_select_tool" | "clock_sleep" | "subagent" | "workflow" | "agent_output" | "agent_message" | "subagent_resume" | "learn_candidate" | "peer_message" | "workspace" | "yield_turn" | "imagegen" | "lsp" | "python_repl" | "rlm";
@@ -48,7 +50,7 @@ export type Event =
   | { seq: number; type: "error"; message: string };
 
 /** Fingerprint of a system prompt as used in `.graff/trajectories` —
- *  the aggregate DGM-style archive — and by `Harness.score()`:
+ *  the aggregate DGM-style archive — and by `Graff.score()`:
  *  first 8 bytes of SHA-256, hex (16 chars). */
 export function promptFingerprint(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
@@ -56,7 +58,7 @@ export function promptFingerprint(text: string): string {
 
 // ── Options ──────────────────────────────────────────────────────────────
 
-export interface HarnessOptions {
+export interface GraffOptions {
   /** Path to the CLI binary. Defaults to the matching optional
    *  `@codegraff/graff-*` package, then `graff` on PATH. */
   binary?: string;
@@ -139,14 +141,14 @@ export interface AskResult {
   unreportedFailedAttempts?: number;
 }
 
-export interface RunAgentOptions extends HarnessOptions {
+export interface RunAgentOptions extends GraffOptions {
   /** User prompt to send to the agent. */
   prompt: string;
   /** Native vision parts (max 16); never flattened into prompt text. */
   images?: ImageInput[];
 }
 
-function spawnArgs(o: HarnessOptions): string[] {
+function spawnArgs(o: GraffOptions): string[] {
   const a = ["--json"];
   if (o.yolo) a.push("--yolo");
   if (o.model) a.push("--model", o.model);
@@ -221,7 +223,7 @@ function defaultBinary(env: NodeJS.ProcessEnv): string {
   }
   const install = packaged.packageName
     ? `Reinstall @codegraff/sdk so npm can install ${packaged.packageName}, or install graff on PATH.`
-    : "Install graff on PATH or pass Harness.init({ binary: ... }).";
+    : "Install graff on PATH or pass Graff.init({ binary: ... }).";
   throw new Error(`No graff binary is available for ${process.platform}-${process.arch}. ${install}`);
 }
 
@@ -315,11 +317,11 @@ function sdkEnv(base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env;
 }
 
-// ── Harness (parallel to codegraff's `Graff`) ──────────────────────────────
+// ── Graff (parallel to codegraff's `Graff`) ──────────────────────────────
 
 /** A live `harness --json` agent. Multi-turn: each `chat()` / `session().send()`
  *  continues the same conversation (the process retains history). */
-export class Harness {
+export class Graff {
   // stdin/stdout piped, stderr inherited (tool progress straight to the
   // user's terminal) — hence the ByStdio<Writable, Readable, null> shape.
   private proc: ChildProcessByStdio<Writable, Readable, null>;
@@ -330,7 +332,7 @@ export class Harness {
   private closed = false;
   private closePromise?: Promise<void>;
 
-  constructor(opts: HarnessOptions = {}) {
+  constructor(opts: GraffOptions = {}) {
     const env = sdkEnv(opts.env);
     this.proc = spawn(opts.binary ?? defaultBinary(env), spawnArgs(opts), {
       cwd: opts.cwd,
@@ -359,7 +361,7 @@ export class Harness {
   }
 
   /** Start a long-lived agent (codegraff parity for `Graff.init`). */
-  static init(opts: HarnessOptions = {}): Harness { return new Harness(opts); }
+  static init(opts: GraffOptions = {}): Graff { return new Graff(opts); }
 
   private next(): Promise<Event | null> {
     if (this.buffer.length) return Promise.resolve(this.buffer.shift()!);
@@ -622,7 +624,7 @@ export class Harness {
   }
 
   /** A multi-turn session view over this agent (codegraff parity). */
-  session(): HarnessSession { return new HarnessSession(this); }
+  session(): GraffSession { return new GraffSession(this); }
 
 
   /** The harness schema version this client was generated from. */
@@ -651,12 +653,12 @@ export class Harness {
   dispose(): Promise<void> { return this.close(); }
 }
 
-// ── HarnessSession (parallel to codegraff's `GraffSession`) ────────────────
+// ── GraffSession (parallel to codegraff's `GraffSession`) ────────────────
 
-export class HarnessSession {
-  private agent: Harness;
+export class GraffSession {
+  private agent: Graff;
   /** Wrap an existing agent, or spawn a fresh one. */
-  constructor(agent: Harness = new Harness()) { this.agent = agent; }
+  constructor(agent: Graff = new Graff()) { this.agent = agent; }
   /** Send a user turn; async-iterate its events. */
   send(input: string | ChatOptions): AsyncGenerator<Event> { return this.agent.chat(input); }
   ask(input: string | ChatOptions): Promise<string> { return this.agent.ask(input); }
@@ -676,7 +678,7 @@ export class HarnessSession {
 
 /** Spawn an agent, run a single turn, stream its events, then close. */
 export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<Event> {
-  const h = new Harness(opts);
+  const h = new Graff(opts);
   try {
     yield* h.chat({ prompt: opts.prompt, images: opts.images });
   } finally {
@@ -686,6 +688,15 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<Event> {
 
 export const MODELS: ModelName[] = ["MiniMax-M2.5", "MiniMax-M2.7", "MiniMax-M3", "accounts/fireworks/models/deepseek-v4-flash", "accounts/fireworks/models/deepseek-v4-pro", "accounts/fireworks/models/glm-5p2", "accounts/fireworks/models/gpt-oss-120b", "accounts/fireworks/models/kimi-k2p6", "accounts/fireworks/models/kimi-k2p7-code", "accounts/fireworks/models/minimax-m3", "accounts/fireworks/models/qwen3p7-plus", "alibaba/qwen3.8-27b", "anthropic/claude-sonnet-4.6", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-haiku-5-5", "claude-opus-4-5", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-4.8", "claude-opus-5", "claude-opus-5-5", "claude-sonnet-4-5", "claude-sonnet-4-6", "claude-sonnet-4.6", "claude-sonnet-5", "claude-sonnet-5-5", "deepseek-chat", "deepseek-reasoner", "deepseek-v4-flash", "deepseek-v4-pro", "flint", "fugu", "fugu-ultra", "fugu-ultra-20260615", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon", "gemma-4-26b-a4b-it", "gemma-4-31b", "gemma-4-31b-it", "glm-4.5", "glm-4.7", "glm-5", "glm-5-turbo", "glm-5.2", "glm-5.3", "glm-5.3-flash", "glm-5v-turbo", "gpt-5-codex", "gpt-5.2", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-pro", "gpt-5.5", "gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-oss-120b", "grok-4.3", "grok-4.6", "grok-4.7", "grok-build", "k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "kilo-auto/small", "kimi-for-coding", "kimi-for-coding-highspeed", "kimi-k2.6", "kimi-k2.7-code", "kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-latest", "lmstudio", "mimo-v2-flash", "mimo-v2.5", "mimo-v2.5-pro", "mimo-v2.5-pro-ultraspeed", "mimo-v2.6-flash", "mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed", "minimax-m3", "mistral-medium-latest", "mlx-community/Qwen3.6-27B-OptiQ-4bit", "muse-spark-1.2", "muse-spark-1.2-contributor", "omlx", "openai/gpt-oss-120b"];
 export const TOOLS: ToolName[] = ["shell", "read_file", "edit_file", "write_file", "webfetch", "skill", "codedb", "read_tool_result", "render_html", "todo_write", "todo_read", "eval", "note_constraint", "ask_user", "attempt_completion", "load_tool_schemas", "mcp_search_tools", "mcp_select_tool", "clock_sleep", "subagent", "workflow", "agent_output", "agent_message", "subagent_resume", "learn_candidate", "peer_message", "workspace", "yield_turn", "imagegen", "lsp", "python_repl", "rlm"];
+/** @deprecated Use {@link GraffOptions}. */
+export type HarnessOptions = GraffOptions;
+/** @deprecated Use {@link Graff}. */
+export const Harness = Graff;
+export type Harness = Graff;
+/** @deprecated Use {@link GraffSession}. */
+export const HarnessSession = GraffSession;
+export type HarnessSession = GraffSession;
+
 
 // ── Serverless / In-Memory Agent Runtime (Edge & Worker safe) ─────────────
 
@@ -794,7 +805,7 @@ export interface ServerlessTool<TInput = Record<string, unknown>> {
   ) => Promise<ServerlessToolOutput> | ServerlessToolOutput;
 }
 
-/** Type-safe helper for defining a custom tool in `ServerlessHarness`. */
+/** Type-safe helper for defining a custom tool in `ServerlessGraff`. */
 export function defineTool<TInput = Record<string, unknown>>(
   tool: ServerlessTool<TInput>,
 ): ServerlessTool<TInput> {
@@ -1130,8 +1141,8 @@ function stableJson(v: unknown): string {
  *  Workers, Vercel Edge, Deno, Bun, browsers, and Node >= 18.
  *  Implements the same `chat()` / `ask()` / `askResult()` / `review()` /
  *  `setModel()` / `setEffort()` / `setSystemPrompt()` / `compact()` surface and
- *  streams the same `Event` union as `Harness` and `RemoteHarness`. */
-export class ServerlessHarness {
+ *  streams the same `Event` union as `Graff` and `RemoteGraff`. */
+export class ServerlessGraff {
   readonly workspace: WorkspaceOperations;
   readonly memoryWorkspace?: InMemoryWorkspace;
   private providerId: string;
@@ -1208,12 +1219,12 @@ export class ServerlessHarness {
     for (const t of opts.tools ?? []) this.toolMap.set(t.name, t);
   }
 
-  static init(opts: ServerlessOptions = {}): ServerlessHarness {
-    return new ServerlessHarness(opts);
+  static init(opts: ServerlessOptions = {}): ServerlessGraff {
+    return new ServerlessGraff(opts);
   }
 
-  static fromState(snapshot: ServerlessSessionSnapshot, opts: Omit<ServerlessOptions, "session"> = {}): ServerlessHarness {
-    return new ServerlessHarness({ ...opts, session: snapshot });
+  static fromState(snapshot: ServerlessSessionSnapshot, opts: Omit<ServerlessOptions, "session"> = {}): ServerlessGraff {
+    return new ServerlessGraff({ ...opts, session: snapshot });
   }
 
   /** Subscribe to every emitted `Event` across turns and controls. */
@@ -1928,7 +1939,7 @@ export interface RunAgentServerlessOptions extends ServerlessOptions {
 
 /** Run a single serverless turn, streaming `Event`s, and close. */
 export async function* runAgentServerless(opts: RunAgentServerlessOptions): AsyncGenerator<Event> {
-  const h = new ServerlessHarness(opts);
+  const h = new ServerlessGraff(opts);
   try {
     yield* h.chat({ prompt: opts.prompt, images: opts.images });
   } finally {
@@ -1939,9 +1950,13 @@ export async function* runAgentServerless(opts: RunAgentServerlessOptions): Asyn
 /** Create a serverless agent session with an in-memory or custom workspace
  *  (pi-coding-agent `createAgentSession` parity). */
 export function createAgentSession(opts: ServerlessOptions = {}): {
-  harness: ServerlessHarness;
+  harness: ServerlessGraff;
   workspace: WorkspaceOperations;
 } {
-  const harness = new ServerlessHarness(opts);
+  const harness = new ServerlessGraff(opts);
   return { harness, workspace: harness.workspace };
 }
+
+/** @deprecated Use {@link ServerlessGraff}. */
+export const ServerlessHarness = ServerlessGraff;
+export type ServerlessHarness = ServerlessGraff;

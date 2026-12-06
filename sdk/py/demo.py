@@ -19,12 +19,12 @@ import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from harness_sdk import Harness, MODELS, PROVIDERS
+from harness_sdk import Graff, MODELS, PROVIDERS
 
 BIN = os.path.abspath(os.environ["HARNESS_BIN"]) if "HARNESS_BIN" in os.environ else "harness"
 
 
-def stream_turn(h: Harness, prompt: str) -> None:
+def stream_turn(h: Graff, prompt: str) -> None:
     """Render one streamed turn the way a TUI/app consumer would."""
     print(f"\n\033[1m>>> {prompt}\033[0m")
     t0 = time.time()
@@ -57,12 +57,12 @@ def stream_turn(h: Harness, prompt: str) -> None:
 
 def main() -> None:
     print(f"SDK knows {len(MODELS)} models across {len(PROVIDERS)} providers "
-          f"(generated from `harness --schema`)")
+          f"(generated from `graff --schema`)")
 
     sandbox = tempfile.mkdtemp(prefix="sdk-demo-")
     print(f"sandbox: {sandbox}")
 
-    with Harness(binary=BIN, yolo=True, cwd=sandbox) as h:
+    with Graff(binary=BIN, yolo=True, cwd=sandbox) as h:
         # 1. one-shot: ask() hides the event stream, returns final text
         print("\n\033[1m=== 1. ask(): one-shot, final text only ===\033[0m")
         answer = h.ask("In one sentence: what is a JSONL stdio protocol?")
@@ -89,14 +89,14 @@ def main() -> None:
         "keep it to two sentences max, and always end with 'Arrr.'\n"
     )
     print(f"persona sandbox: {persona_dir} (contains AGENTS.md)")
-    with Harness(binary=BIN, yolo=True, cwd=persona_dir) as pirate:
+    with Graff(binary=BIN, yolo=True, cwd=persona_dir) as pirate:
         print(pirate.ask("In one sentence: what is a JSONL stdio protocol?"))
 
     # 5. full replacement: system_prompt= passes --system-prompt, which swaps
     #    out the built-in coding-agent prompt entirely. The agent below has no
-    #    idea it lives in a coding harness — it only knows it's a calculator.
+    #    idea it lives in a coding agent. It only knows it's a calculator.
     print("\n\033[1m=== 5. replace the system prompt via system_prompt= ===\033[0m")
-    with Harness(binary=BIN, yolo=True,
+    with Graff(binary=BIN, yolo=True,
                  system_prompt="You are a calculator. Reply with only the "
                                "numeric result — no words, no punctuation.") as calc:
         print("17 * 23 =", calc.ask("what is 17 * 23?"))

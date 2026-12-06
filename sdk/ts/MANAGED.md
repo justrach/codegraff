@@ -7,7 +7,7 @@ The client uses only fetch/Web APIs. It can run in Node, Bun or a Worker; **this
 Use server-side secrets, never a public browser bundle. The account key must have the `remote` scope; a model-only API key cannot access devices or their sessions.
 
 ```ts
-import { ManagedHarness } from "@codegraff/sdk/managed";
+import { ManagedGraff } from "@codegraff/sdk/managed";
 import { createOtlpExporter } from "@codegraff/sdk/otel";
 
 // Set this to your managed relay's HTTPS origin.
@@ -16,7 +16,7 @@ const apiKey = process.env.CODEGRAFF_API_KEY!;
 
 // Optional: enable only when this origin has the SDK trace collector deployed.
 const traces = createOtlpExporter({ url: `${url}/v1/traces`, apiKey });
-const client = new ManagedHarness({ url, apiKey, observe: traces.observe });
+const client = new ManagedGraff({ url, apiKey, observe: traces.observe });
 const devices = await client.devices();
 const device = devices.find(d => d.online);
 if (!device) throw new Error("Register an execution device first");

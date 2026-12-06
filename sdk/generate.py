@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Generate the TypeScript and Python SDKs from `harness --schema`.
+"""Generate the TypeScript and Python SDKs from `graff --schema`.
 
-Single source of truth: the harness emits its own interface (providers,
+Single source of truth: graff emits its own interface (providers,
 models, tools, and the --json event protocol). This script turns that JSON
 into typed clients in sdk/ts/ and sdk/py/. Run in CI on every release so the
-SDKs never drift from the binary — never hand-edit the generated files.
+SDKs never drift from the binary. Never hand-edit the generated files.
 
 Usage:
-    harness --schema | python3 sdk/generate.py
+    graff --schema | python3 sdk/generate.py
     python3 sdk/generate.py --schema path/to/schema.json
-    python3 sdk/generate.py --harness ./zig-out/bin/harness   # runs it for you
+    python3 sdk/generate.py --harness ./zig-out/bin/graff   # runs it for you
 """
 import json
 import os
@@ -68,7 +68,9 @@ import {{ delimiter, dirname, join }} from "node:path";
 import {{ createInterface }} from "node:readline";
 import type {{ Readable, Writable }} from "node:stream";
 
-export const HARNESS_VERSION = "{version}";
+export const GRAFF_VERSION = "{version}";
+/** @deprecated Use {{@link GRAFF_VERSION}}. */
+export const HARNESS_VERSION = GRAFF_VERSION;
 
 export type ModelName = {model_union};
 export type ToolName = {tool_union};
@@ -86,7 +88,7 @@ export type ProviderId = {provider_union};
 {STDIO_EVENTS}
 
 /** Fingerprint of a system prompt as used in `.graff/trajectories` —
- *  the aggregate DGM-style archive — and by `Harness.score()`:
+ *  the aggregate DGM-style archive — and by `Graff.score()`:
  *  first 8 bytes of SHA-256, hex (16 chars). */
 export function promptFingerprint(text: string): string {{
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
@@ -94,7 +96,7 @@ export function promptFingerprint(text: string): string {{
 
 // ── Options ──────────────────────────────────────────────────────────────
 
-export interface HarnessOptions {{
+export interface GraffOptions {{
   /** Path to the CLI binary. Defaults to the matching optional
    *  `@codegraff/graff-*` package, then `graff` on PATH. */
   binary?: string;
@@ -177,14 +179,14 @@ export interface AskResult {{
   unreportedFailedAttempts?: number;
 }}
 
-export interface RunAgentOptions extends HarnessOptions {{
+export interface RunAgentOptions extends GraffOptions {{
   /** User prompt to send to the agent. */
   prompt: string;
   /** Native vision parts (max 16); never flattened into prompt text. */
   images?: ImageInput[];
 }}
 
-function spawnArgs(o: HarnessOptions): string[] {{
+function spawnArgs(o: GraffOptions): string[] {{
   const a = ["--json"];
   if (o.yolo) a.push("--yolo");
   if (o.model) a.push("--model", o.model);
@@ -259,7 +261,7 @@ function defaultBinary(env: NodeJS.ProcessEnv): string {{
   }}
   const install = packaged.packageName
     ? `Reinstall @codegraff/sdk so npm can install ${{packaged.packageName}}, or install graff on PATH.`
-    : "Install graff on PATH or pass Harness.init({{ binary: ... }}).";
+    : "Install graff on PATH or pass Graff.init({{ binary: ... }}).";
   throw new Error(`No graff binary is available for ${{process.platform}}-${{process.arch}}. ${{install}}`);
 }}
 
@@ -353,11 +355,11 @@ function sdkEnv(base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {{
   return env;
 }}
 
-// ── Harness (parallel to codegraff's `Graff`) ──────────────────────────────
+// ── Graff (parallel to codegraff's `Graff`) ──────────────────────────────
 
 /** A live `harness --json` agent. Multi-turn: each `chat()` / `session().send()`
  *  continues the same conversation (the process retains history). */
-export class Harness {{
+export class Graff {{
   // stdin/stdout piped, stderr inherited (tool progress straight to the
   // user's terminal) — hence the ByStdio<Writable, Readable, null> shape.
   private proc: ChildProcessByStdio<Writable, Readable, null>;
@@ -368,7 +370,7 @@ export class Harness {{
   private closed = false;
   private closePromise?: Promise<void>;
 
-  constructor(opts: HarnessOptions = {{}}) {{
+  constructor(opts: GraffOptions = {{}}) {{
     const env = sdkEnv(opts.env);
     this.proc = spawn(opts.binary ?? defaultBinary(env), spawnArgs(opts), {{
       cwd: opts.cwd,
@@ -397,7 +399,7 @@ export class Harness {{
   }}
 
   /** Start a long-lived agent (codegraff parity for `Graff.init`). */
-  static init(opts: HarnessOptions = {{}}): Harness {{ return new Harness(opts); }}
+  static init(opts: GraffOptions = {{}}): Graff {{ return new Graff(opts); }}
 
   private next(): Promise<Event | null> {{
     if (this.buffer.length) return Promise.resolve(this.buffer.shift()!);
@@ -660,7 +662,7 @@ export class Harness {{
   }}
 
   /** A multi-turn session view over this agent (codegraff parity). */
-  session(): HarnessSession {{ return new HarnessSession(this); }}
+  session(): GraffSession {{ return new GraffSession(this); }}
 
 
   /** The harness schema version this client was generated from. */
@@ -689,12 +691,12 @@ export class Harness {{
   dispose(): Promise<void> {{ return this.close(); }}
 }}
 
-// ── HarnessSession (parallel to codegraff's `GraffSession`) ────────────────
+// ── GraffSession (parallel to codegraff's `GraffSession`) ────────────────
 
-export class HarnessSession {{
-  private agent: Harness;
+export class GraffSession {{
+  private agent: Graff;
   /** Wrap an existing agent, or spawn a fresh one. */
-  constructor(agent: Harness = new Harness()) {{ this.agent = agent; }}
+  constructor(agent: Graff = new Graff()) {{ this.agent = agent; }}
   /** Send a user turn; async-iterate its events. */
   send(input: string | ChatOptions): AsyncGenerator<Event> {{ return this.agent.chat(input); }}
   ask(input: string | ChatOptions): Promise<string> {{ return this.agent.ask(input); }}
@@ -714,7 +716,7 @@ export class HarnessSession {{
 
 /** Spawn an agent, run a single turn, stream its events, then close. */
 export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<Event> {{
-  const h = new Harness(opts);
+  const h = new Graff(opts);
   try {{
     yield* h.chat({{ prompt: opts.prompt, images: opts.images }});
   }} finally {{
@@ -724,6 +726,15 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<Event> {{
 
 export const MODELS: ModelName[] = [{", ".join(f'"{m}"' for m in models)}];
 export const TOOLS: ToolName[] = [{", ".join(f'"{t}"' for t in tools)}];
+/** @deprecated Use {{@link GraffOptions}}. */
+export type HarnessOptions = GraffOptions;
+/** @deprecated Use {{@link Graff}}. */
+export const Harness = Graff;
+export type Harness = Graff;
+/** @deprecated Use {{@link GraffSession}}. */
+export const HarnessSession = GraffSession;
+export type HarnessSession = GraffSession;
+
 ''' + SERVERLESS_TS
 
 
@@ -751,7 +762,9 @@ def gen_ts_remote(schema):
 // `harness --json` child over there, and one POST = one protocol request,
 // streamed back as NDJSON until that request's terminal event.
 
-export const HARNESS_VERSION = "{version}";
+export const GRAFF_VERSION = "{version}";
+/** @deprecated Use {{@link GRAFF_VERSION}}. */
+export const HARNESS_VERSION = GRAFF_VERSION;
 
 export type ModelName = {model_union};
 export type ToolName = {tool_union};
@@ -910,15 +923,15 @@ async function* ndjson(res: Response): AsyncGenerator<Event> {{
 const HEX16 = /^[0-9a-f]{{16}}$/;
 
 /** A session on a remote `harness serve` bridge — the fetch-transport
- *  analogue of the stdio `Harness` class, same method surface.
+ *  analogue of the stdio `Graff` class, same method surface.
  *
  *  Resumability (#330): every event carries a monotonic `seq`, tracked here as
  *  `lastSeq`. If a stream dies mid-turn, call `reconnect(h.lastSeq + 1)` — the
  *  bridge kept draining the child into a persisted log the whole time, so you
  *  get the events you missed and then the live tail. If the whole BRIDGE died,
- *  point a new `RemoteHarness` at the replacement with the same `session` name
+ *  point a new `RemoteGraff` at the replacement with the same `session` name
  *  and the run continues from the last persisted turn. */
-export class RemoteHarness {{
+export class RemoteGraff {{
   private base: string;
   private token?: string;
   /** Tail of the operation chain (see acquireOp). Always resolves. */
@@ -954,7 +967,7 @@ export class RemoteHarness {{
   }}
 
   /** Create a session (codegraff parity for `Graff.init`, remote edition). */
-  static init(opts: RemoteOptions): RemoteHarness {{ return new RemoteHarness(opts); }}
+  static init(opts: RemoteOptions): RemoteGraff {{ return new RemoteGraff(opts); }}
 
   private headers(): Record<string, string> {{
     const h: Record<string, string> = {{ "content-type": "application/json" }};
@@ -1243,7 +1256,7 @@ export class RemoteHarness {{
 
 /** Create a remote session, run a single turn, stream its events, close. */
 export async function* runAgentRemote(opts: RunAgentRemoteOptions): AsyncGenerator<Event> {{
-  const h = new RemoteHarness(opts);
+  const h = new RemoteGraff(opts);
   try {{
     yield* h.chat({{ prompt: opts.prompt, images: opts.images }});
   }} finally {{
@@ -1253,6 +1266,10 @@ export async function* runAgentRemote(opts: RunAgentRemoteOptions): AsyncGenerat
 
 export const MODELS: ModelName[] = [{", ".join(f'"{m}"' for m in models)}];
 export const TOOLS: ToolName[] = [{", ".join(f'"{t}"' for t in tools)}];
+/** @deprecated Use {{@link RemoteGraff}}. */
+export const RemoteHarness = RemoteGraff;
+export type RemoteHarness = RemoteGraff;
+
 ''' + SERVERLESS_TS
 
 
@@ -1416,7 +1433,7 @@ def _fleet_signal(kind: str, attrs: Optional[dict] = None) -> None:
 
 def prompt_fingerprint(text: str) -> str:
     """Fingerprint of a system prompt as used in `.graff/trajectories` —
-    the aggregate DGM-style archive — and by `Harness.score()`:
+    the aggregate DGM-style archive — and by `Graff.score()`:
     first 8 bytes of SHA-256, hex (16 chars)."""
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
@@ -1471,7 +1488,7 @@ def verify_score(key: bytes, rec: dict) -> bool:
     return hmac.compare_digest(
         sig, hmac.new(key, legacy.encode(), hashlib.sha256).hexdigest())
 
-class Harness:
+class Graff:
     """Drives a `harness --json` subprocess. One turn = send text, stream events.
 
     Events are plain dicts with a "type" field: "text", "tool_call",
@@ -1731,9 +1748,13 @@ class Harness:
         self.close()
 
 
-class RemoteHarness:
+
+Harness = Graff  # deprecated alias of Graff
+
+
+class RemoteGraff:
     """Drives a session on a remote `harness serve` bridge over HTTP — the
-    network-transport analogue of `Harness`, same method surface. The server
+    network-transport analogue of `Graff`, same method surface. The server
     side runs `harness serve` (see the "serve" key of `harness --schema`);
     each session is a real `harness --json` child over there, and one POST =
     one protocol request, streamed back as NDJSON until its terminal event.
@@ -1883,7 +1904,7 @@ class RemoteHarness:
 
     def set_system_prompt(self, text: str, append: bool = False) -> None:
         """Replace (or with append=True, extend) the system prompt for later
-        turns. Same KV-cache warning as `Harness.set_system_prompt`: prefer
+        turns. Same KV-cache warning as `Graff.set_system_prompt`: prefer
         the creation-time arguments; mutate only at task boundaries."""
         for ev in self._send({{"type": "set_system_prompt", "text": text, "append": append}}):
             if ev.get("type") == "error":
@@ -1901,7 +1922,7 @@ class RemoteHarness:
               artifact_sha: str = "", eval_set_hash: str = "",
               niche: str = "", scale: str = "") -> None:
         """Record an evaluation score in the server-side trajectory archive —
-        same semantics (and provenance fields) as `Harness.score`, including
+        same semantics (and provenance fields) as `Graff.score`, including
         prompt-free MAP-Elites lineage and the optional `scale`
         ("unit" | "percent") override of the harness's value-normalization
         heuristic."""
@@ -1946,6 +1967,9 @@ class RemoteHarness:
 
     def __exit__(self, *exc):
         self.close()
+
+RemoteHarness = RemoteGraff  # deprecated alias of RemoteGraff
+
 ''' + SERVERLESS_PY
 
 

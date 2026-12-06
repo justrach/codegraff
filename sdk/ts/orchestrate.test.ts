@@ -1,7 +1,7 @@
 // Tests for orchestrate.ts (#276 P0-2). Everything here runs against a
 // FakeRunner — no live `graff` process, no API keys, no network — since the
 // thing under test is the orchestration logic (concurrency/barriers/
-// budget/journal), not the transport (HarnessRunner, which needs a real
+// budget/journal), not the transport (GraffRunner, which needs a real
 // binary and is exercised structurally by the pure-helper tests instead).
 
 import { describe, expect, test } from "bun:test";
@@ -35,7 +35,7 @@ function ok(text: string, contextTokens = 0): AgentResult {
   return { ok: true, text, usage: usage(contextTokens), cached: false };
 }
 
-/** Deterministic, in-process stand-in for HarnessRunner. */
+/** Deterministic, in-process stand-in for GraffRunner. */
 class FakeRunner implements AgentRunner {
   calls: SubagentSpec[] = [];
   constructor(private impl: (spec: SubagentSpec, callIndex: number) => Promise<AgentResult> | AgentResult) {}

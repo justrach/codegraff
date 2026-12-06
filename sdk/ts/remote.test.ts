@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  RemoteGraff,
   RemoteHarness,
   runAgentRemote,
+  ServerlessGraff,
   ServerlessHarness,
   InMemoryWorkspace,
   defineTool,
@@ -11,7 +13,7 @@ import {
 } from "./remote.ts";
 
 const originalFetch = globalThis.fetch;
-const live: RemoteHarness[] = [];
+const live: RemoteGraff[] = [];
 const enc = new TextEncoder();
 type InputEvent = Event extends infer T ? T extends { seq: number } ? Omit<T, "seq"> : never : never;
 const line = (event: Event) => enc.encode(`${JSON.stringify(event)}\n`);
@@ -108,7 +110,7 @@ class FakeBridge {
 
 const use = (bridge: FakeBridge) => {
   globalThis.fetch = bridge.fetch as typeof fetch;
-  const h = new RemoteHarness({ url: "http://bridge.test" });
+  const h = new RemoteGraff({ url: "http://bridge.test" });
   live.push(h);
   return h;
 };
@@ -123,7 +125,12 @@ afterEach(async () => {
   globalThis.fetch = originalFetch;
 });
 
-describe("RemoteHarness transport", () => {
+describe("RemoteGraff transport", () => {
+  test("RemoteHarness remains a deprecated alias of RemoteGraff", () => {
+    expect(RemoteHarness).toBe(RemoteGraff);
+    expect(ServerlessHarness).toBe(ServerlessGraff);
+  });
+
   test("serializes turns and controls and releases terminal response readers", async () => {
     const bridge = new FakeBridge();
     const h = use(bridge);
@@ -217,7 +224,7 @@ describe("RemoteHarness transport", () => {
     const listener = () => { unhandled += 1; };
     process.on("unhandledRejection", listener);
     globalThis.fetch = (async () => { throw new Error("create failed"); }) as unknown as typeof fetch;
-    const h = new RemoteHarness({ url: "http://bridge.test" });
+    const h = new RemoteGraff({ url: "http://bridge.test" });
     live.push(h);
     await Bun.sleep(30);
     // Current @types/node overloads collapse off/removeListener to memoryPressure.
@@ -227,7 +234,7 @@ describe("RemoteHarness transport", () => {
   });
 });
 
-describe("ServerlessHarness & InMemoryWorkspace", () => {
+describe("ServerlessGraff & InMemoryWorkspace", () => {
   test("InMemoryWorkspace supports read, write, edit, grep, diff, and snapshot", async () => {
     const ws = new InMemoryWorkspace({
       "src/math.ts": "export const add = (a: number, b: number) => a - b;\n",
@@ -290,7 +297,7 @@ describe("ServerlessHarness & InMemoryWorkspace", () => {
   });
 
   test("supports beforeToolCall gating/rewriting, afterToolCall, steer, and followUp", async () => {
-    const h = new ServerlessHarness({
+    const h = new ServerlessGraff({
       workspace: { "notes.txt": "hello\n" },
       beforeToolCall: ({ name, input }) => {
         if (name === "write_file" && String(input.path) === "secret.txt") {
@@ -331,7 +338,7 @@ describe("ServerlessHarness & InMemoryWorkspace", () => {
   });
 
   test("review runs in read-only isolation and exportState/fromState round-trips", async () => {
-    const h1 = new ServerlessHarness({
+    const h1 = new ServerlessGraff({
       workspace: { "a.txt": "alpha" },
       streamFn: async (req) => {
         const toolNames = req.tools.map((t) => t.name);
@@ -345,7 +352,7 @@ describe("ServerlessHarness & InMemoryWorkspace", () => {
     expect(h1.getMessages().length).toBe(2);
 
     const snap = h1.exportState();
-    const h2 = ServerlessHarness.fromState(snap, {
+    const h2 = ServerlessGraff.fromState(snap, {
       streamFn: async (req) => ({ text: `resumed with ${req.messages.length} msgs` }),
     });
     expect(await h2.ask("turn 2")).toBe("resumed with 3 msgs");

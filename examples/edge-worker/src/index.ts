@@ -2,7 +2,7 @@
 // imports, fetch + Web Streams only. src/remote.ts is a copy of
 // sdk/ts/remote.ts — in a real project, `npm install @codegraff/sdk` and
 // `import { ... } from "@codegraff/sdk/remote"` instead.
-import { RemoteHarness, runAgentRemote, HARNESS_VERSION } from "./remote";
+import { RemoteGraff, runAgentRemote, GRAFF_VERSION } from "./remote";
 
 interface Env {
   BRIDGE_URL: string;
@@ -29,7 +29,7 @@ export default {
     }
 
     // Default: a multi-turn session + a tool-using one-shot, summarized.
-    const h = RemoteHarness.init({ url, token, yolo: true });
+    const h = RemoteGraff.init({ url, token, yolo: true });
     const answer = await h.ask("what is 6*7? just the number");
     await h.close();
     const seen: string[] = [];
@@ -38,6 +38,6 @@ export default {
       seen.push(ev.type);
       if (ev.type === "turn") final = ev.text;
     }
-    return Response.json({ ok: true, sdk: HARNESS_VERSION, answer, events: seen, final });
+    return Response.json({ ok: true, sdk: GRAFF_VERSION, answer, events: seen, final });
   },
 };
