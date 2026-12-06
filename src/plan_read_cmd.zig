@@ -366,6 +366,16 @@ test "quoted alternation, read-only pipelines, and gh read queries pass safely (
     }
 }
 
+test "git -C <checkout> status and diff reach scoped external approval (#1993)" {
+    try std.testing.expect(externalAllowed("git -C /tmp/other status --short --branch"));
+    try std.testing.expect(externalAllowed("git -C /tmp/other diff HEAD -- src/styles.css"));
+    try std.testing.expect(externalAllowed("git -C \"/tmp/My Checkout\" status --short --branch"));
+    try std.testing.expect(!inCwdAllowed("git -C /tmp/other status --short --branch"));
+    const roots: []const []const u8 = &.{"/tmp/My Checkout"};
+    try std.testing.expect(planReadMatch("git -C \"/tmp/My Checkout\" diff HEAD -- src/styles.css", roots));
+    try std.testing.expect(!planReadMatch("git -C /tmp/other status", roots));
+}
+
 test "collectEscapingPaths and planReadMatch handle quoted external paths with spaces" {
     const gpa = std.testing.allocator;
     var roots: std.ArrayList([]const u8) = .empty;
