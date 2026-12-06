@@ -6,6 +6,11 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.93
+    \\  • Session transcripts keep every generation and line across rotation, rename and sweep; a deleted session's transcript is archived, not removed (#1995).
+    \\  • Each transcript generation has a sidecar index, and subagent histories are recorded next to their root session (#1995).
+    \\  • An Auto hand-off no longer recompacts history on every round trip (#1996).
+    \\
     \\0.302.74.92
     \\  • graff mcp login supports pre-registered OAuth clients on user-level remote MCP entries (#1982).
     \\
