@@ -142,12 +142,30 @@ pub fn gateSmolifySecrets(arena: std.mem.Allocator, call: ToolCall) !?ExecResult
 /// that takes effect on next load is self-privilege-escalation, cwd-jail or
 /// not. Applies to root AND subagents, before every other gate.
 pub fn gateHarnessPolicyWrite(self: *Agent, call: ToolCall) !?ExecResult {
+    if (try gatePlaybookLedger(self, call)) |blocked| return blocked;
     if (!(std.mem.eql(u8, call.name, "write_file") or std.mem.eql(u8, call.name, "edit_file"))) return null;
     const obj = json_args.object(call.input) orelse return null;
     const pv = obj.get("path") orelse return null;
     if (pv != .string) return null;
     const msg = Approvals.protectedWriteRefusal(pv.string) orelse return null;
     return .{ .text = try self.arena.dupe(u8, msg), .is_error = true };
+}
+
+/// ADR 0392: the playbook ledger is not the model's to write through a shell
+/// or a script either. A record there is a standing instruction for every
+/// later session, and note_constraint is the door that checks the user really
+/// said it. A command that only reads the file passes. The match is on the
+/// file's name in the text, so it stops the plain request and not a
+/// determined one; under --yolo it is the only check there is.
+fn gatePlaybookLedger(self: *Agent, call: ToolCall) !?ExecResult {
+    const obj = json_args.object(call.input) orelse return null;
+    const is_shell = shell_tool.runsCommand(call.name);
+    if (!is_shell and !@import("python_repl.zig").isTool(call.name)) return null;
+    const body = obj.get(if (is_shell) "command" else "code") orelse return null;
+    if (body != .string or !Approvals.mentionsPlaybook(body.string)) return null;
+    const cmd = std.mem.trim(u8, body.string, " \t");
+    if (is_shell and (Approvals.readOnlyAllowed(cmd) or plan_read_cmd.inCwdAllowed(cmd))) return null;
+    return .{ .text = try self.arena.dupe(u8, Approvals.playbook_write_refusal), .is_error = true };
 }
 
 /// An informational child keeps its read, search and read-only shell tools

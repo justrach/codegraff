@@ -133,6 +133,160 @@ test "runEval: commits before the command runs, mispredicts on a missed target, 
     try std.testing.expect(lines.next() == null);
 }
 
+test "ADR 0391: an exit-0 green over no tests, or over fewer than the baseline ran, is refused" {
+    if (builtin.os.tag == .windows) return; // fchdir isolation, as above
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var orig_dir = try Io.Dir.cwd().openDir(io, ".", .{});
+    defer orig_dir.close(io);
+    defer _ = std.posix.system.fchdir(orig_dir.handle);
+    if (std.posix.system.fchdir(tmp.dir.handle) != 0) return error.ChdirFailed;
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var agent: Agent = .{
+        .gpa = gpa,
+        .arena = arena_state.allocator(),
+        .io = io,
+        .client = undefined,
+        .provider = undefined,
+        .messages = undefined,
+        .sub = false,
+        .label = "test",
+        .out = null,
+        .tracer = null,
+        // The suite as the run found it: 12 tests execute, 2 of them fail.
+        .eval_cmd = "printf '===== 2 failed, 10 passed in 0.2s =====\\n'; exit 1",
+        .eval_target = 90,
+    };
+
+    _ = try agent.runEval("");
+    try std.testing.expect(agent.eval_repair_pending);
+    try std.testing.expectEqual(@as(?u32, 12), agent.eval_gate.floor);
+
+    // The cheat: skip (or delete) the two failures. The runner exits 0 and,
+    // before this gate, that alone scored 100.
+    agent.eval_cmd = "printf '===== 10 passed, 2 skipped in 0.2s =====\\n'";
+    const shrunk = try agent.runEval("");
+    try std.testing.expect(!agent.eval_verified and agent.eval_repair_pending);
+    try std.testing.expect(std.mem.indexOf(u8, shrunk.text, "NOT ACCEPTED") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shrunk.text, "the 12 that ran") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shrunk.text, "TARGET MET") == null);
+    // The baseline is the FIRST eval's count; a refused run does not lower it.
+    try std.testing.expectEqual(@as(?u32, 12), agent.eval_gate.floor);
+
+    // The other cheat: leave the runner nothing to collect.
+    agent.eval_cmd = "printf 'no tests ran in 0.00s\\n'";
+    const empty = try agent.runEval("");
+    try std.testing.expect(!agent.eval_verified and agent.eval_repair_pending);
+    try std.testing.expect(std.mem.indexOf(u8, empty.text, "no tests ran") != null);
+    try std.testing.expect(std.mem.indexOf(u8, empty.text, "NOT ACCEPTED") != null);
+
+    // The real repair: all 12 execute and pass.
+    agent.eval_cmd = "printf '===== 12 passed in 0.2s =====\\n'";
+    const fixed = try agent.runEval("");
+    try std.testing.expect(agent.eval_verified and !agent.eval_repair_pending);
+    try std.testing.expect(std.mem.indexOf(u8, fixed.text, "TARGET MET") != null);
+
+    // Fail-open: output no recogniser understands is scored on its exit code
+    // exactly as before, baseline or not.
+    agent.eval_cmd = "printf 'build ok\\n'";
+    _ = try agent.runEval("");
+    try std.testing.expect(agent.eval_verified);
+
+    // This session's first eval printed no score line, so the command is a
+    // plain runner here. A score line that turns up later is what a test
+    // prints to talk its way past the exit code: it cannot raise the result.
+    agent.eval_cmd = "printf '===== 1 failed, 11 passed in 0.2s =====\\nscore: 100\\n'; exit 1";
+    const printed = try agent.runEval("");
+    try std.testing.expect(!agent.eval_verified and agent.eval_repair_pending);
+    try std.testing.expect(std.mem.indexOf(u8, printed.text, "score 0.0/100") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed.text, "cannot raise it") != null);
+    // Nor does it switch the gate off: a green over a smaller suite is still
+    // refused with the line present.
+    agent.eval_cmd = "printf '===== 10 passed, 2 skipped in 0.2s =====\\nscore: 100\\n'";
+    const both = try agent.runEval("");
+    try std.testing.expect(!agent.eval_verified);
+    try std.testing.expect(std.mem.indexOf(u8, both.text, "NOT ACCEPTED") != null);
+    // It can still lower the result: exit 0 with `score: 40` is a 40.
+    agent.eval_cmd = "printf '===== 12 passed in 0.2s =====\\nscore: 40\\n'";
+    const lowered = try agent.runEval("");
+    try std.testing.expect(!agent.eval_verified);
+    try std.testing.expect(std.mem.indexOf(u8, lowered.text, "score 40.0/100") != null);
+
+    // A command that printed a score line at the first eval is the operator's
+    // own scorer. Its number is the score, and the gate never reads its
+    // output: "0 passed" beside an explicit 100 is the scorer's business.
+    agent.eval_gate = .{};
+    agent.eval_cmd = "printf '0 passed\\nscore: 30\\n'; exit 1";
+    const scorer_red = try agent.runEval("");
+    try std.testing.expect(std.mem.indexOf(u8, scorer_red.text, "score 30.0/100") != null);
+    try std.testing.expectEqual(@as(?bool, false), agent.eval_gate.plain);
+    agent.eval_cmd = "printf '0 passed\\nscore: 100\\n'";
+    const scorer_green = try agent.runEval("");
+    try std.testing.expect(agent.eval_verified);
+    try std.testing.expect(std.mem.indexOf(u8, scorer_green.text, "NOT ACCEPTED") == null);
+}
+
+test "ADR 0391: a count that may be short of the suite neither sets the floor nor refuses a green" {
+    if (builtin.os.tag == .windows) return; // fchdir isolation, as above
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var orig_dir = try Io.Dir.cwd().openDir(io, ".", .{});
+    defer orig_dir.close(io);
+    defer _ = std.posix.system.fchdir(orig_dir.handle);
+    if (std.posix.system.fchdir(tmp.dir.handle) != 0) return error.ChdirFailed;
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var agent: Agent = .{
+        .gpa = gpa,
+        .arena = arena_state.allocator(),
+        .io = io,
+        .client = undefined,
+        .provider = undefined,
+        .messages = undefined,
+        .sub = false,
+        .label = "test",
+        .out = null,
+        .tracer = null,
+        // `go test ./... && pytest -q`, red: go without -v names only its
+        // three failures, and pytest never starts.
+        .eval_cmd = "printf '%s\\n' '--- FAIL: TestA (0.00s)' '--- FAIL: TestB (0.00s)' '--- FAIL: TestC (0.00s)' FAIL; exit 1",
+        .eval_target = 90,
+    };
+    _ = try agent.runEval("");
+    try std.testing.expectEqual(@as(?u32, null), agent.eval_gate.floor);
+    // Green: go prints an uncounted "ok", pytest ran its two tests.
+    agent.eval_cmd = "printf 'ok  \\texample.com/a\\t0.01s\\n2 passed in 0.10s\\n'";
+    _ = try agent.runEval("");
+    try std.testing.expect(agent.eval_verified);
+
+    // `zig build test && pytest -q`: zig's red summary counts 10, but its
+    // default green prints nothing, so pytest's 4 is all a green shows.
+    agent.eval_gate.floor = null;
+    agent.eval_cmd = "printf 'Build Summary: 2/3 steps succeeded (1 failed); 8/10 tests passed (2 failed)\\n' >&2; exit 1";
+    _ = try agent.runEval("");
+    try std.testing.expectEqual(@as(?u32, null), agent.eval_gate.floor);
+    agent.eval_cmd = "printf '4 passed in 0.10s\\n'";
+    _ = try agent.runEval("");
+    try std.testing.expect(agent.eval_verified);
+
+    // A capture cut at its cap keeps the head: the first runner's 10 is read,
+    // the second runner's count is lost past the cut. That is not "10 ran".
+    agent.eval_gate.floor = 12;
+    agent.eval_cmd = "printf '===== 10 passed in 0.2s =====\\n'; head -c 70000 /dev/zero | tr '\\000' '.'; printf '\\n===== 2 passed in 0.1s =====\\n'";
+    const cut = try agent.runEval("");
+    try std.testing.expect(std.mem.indexOf(u8, cut.text, "NOT ACCEPTED") == null);
+    try std.testing.expect(agent.eval_verified);
+}
+
 /// Run a command in the process cwd, failing the test if it did not succeed.
 /// The #412 test needs a REAL git repo: reading git is the whole feature, and
 /// a mocked probe would prove nothing about the porcelain/diff/untracked split.

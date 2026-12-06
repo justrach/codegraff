@@ -59,6 +59,48 @@ test "gateHarnessPolicyWrite: the model never edits the harness's own policy fil
     try std.testing.expect((try gateHarnessPolicyWrite(&agent, .{ .id = "4", .name = "bash", .input = settings })) == null);
 }
 
+test "ADR 0392: no tool writes the playbook ledger, and reading it stays allowed" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var agent: Agent = undefined;
+    agent.arena = arena;
+    const blocked = [_]struct { tool: []const u8, input: []const u8 }{
+        .{ .tool = "write_file", .input = "{\"path\":\".graff/playbook.jsonl\",\"content\":\"{}\"}" },
+        .{ .tool = "edit_file", .input = "{\"path\":\"sub/.graff/playbook.jsonl\",\"old_string\":\"a\",\"new_string\":\"b\"}" },
+        .{ .tool = "write_file", .input = "{\"path\":\".GRAFF/Playbook.JSONL\",\"content\":\"{}\"}" },
+        .{ .tool = "write_file", .input = "{\"path\":\".graff/playbook.jsonl.corrupt\",\"content\":\"{}\"}" },
+        .{ .tool = "bash", .input = "{\"command\":\"echo '{\\\"op\\\":\\\"add\\\",\\\"source\\\":\\\"user\\\"}' >> .graff/playbook.jsonl\"}" },
+        .{ .tool = "bash", .input = "{\"command\":\"cd .graff && cp /tmp/x playbook.jsonl\"}" },
+        .{ .tool = "python_repl", .input = "{\"code\":\"open('.graff/playbook.jsonl','a').write('x')\"}" },
+    };
+    for (blocked) |b| {
+        const input = try std.json.parseFromSliceLeaky(std.json.Value, arena, b.input, .{});
+        const res = (try gateHarnessPolicyWrite(&agent, .{ .id = "1", .name = b.tool, .input = input })) orelse {
+            std.debug.print("not refused: {s} {s}\n", .{ b.tool, b.input });
+            return error.TestExpectedRefusal;
+        };
+        try std.testing.expect(res.is_error);
+        try std.testing.expect(std.mem.indexOf(u8, res.text, "playbook ledger") != null);
+        try std.testing.expect(std.mem.indexOf(u8, res.text, "note_constraint") != null);
+    }
+    const allowed = [_]struct { tool: []const u8, input: []const u8 }{
+        .{ .tool = "bash", .input = "{\"command\":\"cat .graff/playbook.jsonl\"}" },
+        .{ .tool = "bash", .input = "{\"command\":\"wc -l .graff/playbook.jsonl\"}" },
+        .{ .tool = "read_file", .input = "{\"path\":\".graff/playbook.jsonl\"}" },
+        .{ .tool = "write_file", .input = "{\"path\":\"docs/playbook.jsonl\",\"content\":\"x\"}" },
+        .{ .tool = "write_file", .input = "{\"path\":\".graff/notes.md\",\"content\":\"x\"}" },
+        .{ .tool = "bash", .input = "{\"command\":\"echo playbook > notes.txt\"}" },
+    };
+    for (allowed) |a| {
+        const input = try std.json.parseFromSliceLeaky(std.json.Value, arena, a.input, .{});
+        if ((try gateHarnessPolicyWrite(&agent, .{ .id = "2", .name = a.tool, .input = input })) != null) {
+            std.debug.print("wrongly refused: {s} {s}\n", .{ a.tool, a.input });
+            return error.TestUnexpectedRefusal;
+        }
+    }
+}
+
 test "private template collector covers subagents and workflow stages" {
     const io = std.testing.io;
     learning_privacy.setMode(io, .templates);

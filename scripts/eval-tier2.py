@@ -46,6 +46,19 @@ loudest of them being run_budget.exhaustedFatal (#368), the last line a
 one-shot run prints when the model-call pool runs dry. A timeout is never
 an expected exit and always fails.
 
+A scripted case is held to its script: the harness must make exactly as many
+model calls as the script has replies. Past the end of a script the mock
+answers "done", so before this rule a harness change that added a model call
+to every run (or a case whose setup step was refused and ended early) still
+passed, and a case with only negative assertions passed against a run that
+did nothing. A case that means to differ says so with {"request_count": N}:
+a trap reply that must never be requested, a run that dies early, a
+reconciliation call the script leaves to the filler.
+
+When a case fails, the report also lists scripted tool calls that came back
+as errors and model calls that ran past the script, since either is usually
+the reason the assertions missed.
+
 A case can set `verify_command` to an evaluator-owned argv executed after the
 agent exits. A failed or timed-out verifier fails the case independently of prose.
 
@@ -394,7 +407,47 @@ def evaluate(case: dict[str, Any], run: Run, live: bool = False) -> list[str]:
                 failures.append(f"stderr never mentioned {spec!r}")
         else:
             failures.append(f"unknown assertion {kind!r}")
-    return failures
+    return failures + script_accounting(case, run, live)
+
+
+def scripted_replies(case: dict[str, Any]) -> int | None:
+    """How many replies the case scripted, or None when a custom model answers."""
+    if "script" not in case or case.get("feedback_scenario") or "routing_reverse" in case:
+        return None
+    return len(case["script"])
+
+
+def script_accounting(case: dict[str, Any], run: Run, live: bool) -> list[str]:
+    """Hold a scripted run to its script unless the case pins its own count."""
+    scripted = scripted_replies(case)
+    if live or scripted is None:
+        return []
+    if any("request_count" in claim for claim in case.get("assert", [])):
+        return []
+    made = len(run.requests)
+    if made > scripted:
+        return [f"the harness made {made} model calls but the script holds {scripted} replies; "
+                f"the other {made - scripted} got the filler reply. Script them, or pin the count "
+                f'with {{"request_count": {made}}} if the extra calls are intended']
+    if made < scripted:
+        return [f"the script holds {scripted} replies but the harness made only {made} model calls, "
+                "so the rest were never requested. Drop them, or pin the count with "
+                f'{{"request_count": {made}}} if a reply is a trap that must not be reached']
+    return []
+
+
+def failure_notes(case: dict[str, Any], run: Run) -> list[str]:
+    """What usually explains a miss: a refused scripted call, or a run off its script."""
+    notes = []
+    for event in run.events:
+        if event.get("type") == "tool_result" and event.get("is_error"):
+            text = " ".join(str(event.get("text", "")).split())
+            notes.append(f"note: the {event.get('name')} call returned an error: {text[:200]}")
+    scripted = scripted_replies(case)
+    if scripted is not None and len(run.requests) > scripted:
+        notes.append(f"note: {len(run.requests) - scripted} model call(s) ran past the script "
+                     "and were answered with the filler reply")
+    return notes[:6]
 
 
 def main() -> None:
@@ -473,6 +526,8 @@ def main() -> None:
             print(f"        guards: {case['why']}")
             for problem in problems:
                 print(f"        - {problem}")
+            for note in failure_notes(case, run):
+                print(f"        {note}")
             if run.exit_code not in (want, None):
                 print(f"        graff exited {run.exit_code} (wanted {want}); stderr tail:")
                 print("        " + run.stderr.strip().splitlines()[-1] if run.stderr.strip() else "")
