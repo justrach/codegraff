@@ -125,6 +125,7 @@ fn restorePlannerSeat(
     allow_live_compact: bool,
 ) void {
     orchestrator.g_executor_seat = false; // compaction policy is the planner's again
+    orchestrator.g_planner_seat = null;
     const same_seat = std.mem.eql(u8, root.provider.id, saved_planner.id) and
         std.mem.eql(u8, root.provider.model, saved_planner.model);
     if (same_seat) return;
@@ -285,8 +286,10 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
         } else {
             root.invalidateRootTools();
         }
-        orchestrator.g_executor_seat = !preserve_compacted and !no_room and
-            !orchestrator.sharesCompactionState(root.provider, saved_planner);
+        // Whether this pass keeps the server arm is judged per request against
+        // the provider it actually runs on (orchestrator.executorLeavesState).
+        orchestrator.g_executor_seat = !preserve_compacted and !no_room;
+        orchestrator.g_planner_seat = saved_planner;
 
         const p2_banner = if (preserve_compacted)
             try std.fmt.allocPrint(arena, "[orchestrator] phase 2: executing on {s} to preserve compacted context", .{active_exec.model})

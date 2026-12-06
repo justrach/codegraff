@@ -242,6 +242,9 @@ pub fn appendToolStep(root: *Agent, a: Allocator, id: []const u8, output_bytes: 
 const Script = struct {
     var arena: Allocator = undefined;
     var url: []const u8 = "";
+    /// The executor seat's own local URL: these seats do not share compaction
+    /// state (orchestrator_mode.sharesCompactionState), #1996's path.
+    var exec_url: []const u8 = "";
     var seen: *Seen = undefined;
     var calls: usize = 0;
     var models: [8][]const u8 = @splat("");
@@ -255,6 +258,7 @@ const Script = struct {
     fn reset(a: Allocator, u: []const u8, s: *Seen) void {
         arena = a;
         url = u;
+        exec_url = std.fmt.allocPrint(a, "{s}?seat=executor", .{u}) catch u;
         seen = s;
         calls = 0;
         models = @splat("");
@@ -268,7 +272,8 @@ const Script = struct {
     fn runPhase(root: *Agent, _: *Keys, _: Allocator, _: ?*Io.Writer) anyerror![]const u8 {
         models[calls] = root.provider.model;
         calls += 1;
-        root.provider.url = url; // every seat in this fixture is served locally
+        // Every seat in this fixture is served locally, each at its own URL.
+        root.provider.url = if (main_mod.plan_mode) url else exec_url;
         if (main_mod.plan_mode) {
             // Phase 1 on the planner: what its request would carry.
             try root.ensureRootTools(root.provider.kind);
