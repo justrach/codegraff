@@ -109,11 +109,24 @@ pub const lean_tools = [_][]const u8{
     "load_tool_schemas",
 };
 
+/// `--eval` gave this process a scoring command (args.zig, set beside `lean`
+/// before the first catalog render). The eval steering and the completion
+/// gate then require a score, so a lean catalog must carry `eval`: lean
+/// hides the fold listing that would otherwise name it (ADR 0394).
+pub var eval_configured: bool = false;
+
+/// `eval` is on the lean wire from turn one: kept by the filter below and
+/// not folded (native_fold.isFolded), so it needs no load call.
+pub fn leanEval() bool {
+    return lean and eval_configured;
+}
+
 /// A name test only, so the catalog filter and tests share one list.
 pub fn leanKeeps(name: []const u8) bool {
     for (lean_tools) |tool| {
         if (std.mem.eql(u8, name, tool)) return true;
     }
+    if (eval_configured and std.mem.eql(u8, name, "eval")) return true;
     // A folded native the turn loaded (mcp_preload, load_tool_schemas) is on
     // the wire: the load note says it is callable, so lean must not drop it.
     // `agent_output` was the casualty: a subagent request loaded it, the
@@ -479,4 +492,67 @@ test "lean keeps a folded native the turn loaded: the load note's agent_output i
     fold.markLoaded("agent_output");
     try std.testing.expect(leanKeeps("agent_output"));
     try std.testing.expect(!leanKeeps("workflow"));
+}
+
+test "lean catalog carries a callable eval exactly when an eval command is configured (ADR 0394)" {
+    const schema = @import("schema.zig");
+    const fold = @import("native_fold.zig");
+    const gate = @import("mcp_schema_gate.zig");
+    const saved_lean = lean;
+    const saved_eval = eval_configured;
+    const saved_fold = fold.enabled;
+    const saved_stable = gate.g_stable_catalog;
+    const was_loaded = fold.isLoaded("eval");
+    defer {
+        lean = saved_lean;
+        eval_configured = saved_eval;
+        fold.enabled = saved_fold;
+        gate.g_stable_catalog = saved_stable;
+        if (was_loaded) fold.markLoaded("eval");
+    }
+    fold.enabled = true;
+    fold.unloadForTest("eval"); // another test may have loaded it: start folded
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const entry = "\"name\":\"eval\"";
+
+    // No eval command: lean drops eval, and a call would still need a load.
+    lean = true;
+    eval_configured = false;
+    const plain = try schema.effectiveRootSpecs(arena);
+    const plain_json = try schema.renderRootTools(arena, .openai, plain, &.{});
+    try std.testing.expect(std.mem.indexOf(u8, plain_json, entry) == null);
+    try std.testing.expect(!leanKeeps("eval") and fold.blocked("eval"));
+
+    // Eval command configured: on the wire with its real schema, and not
+    // behind the fold, under either catalog layout.
+    eval_configured = true;
+    const scored = try schema.effectiveRootSpecs(arena);
+    for ([_]bool{ true, false }) |stable| {
+        gate.g_stable_catalog = stable;
+        const json = try schema.renderRootTools(arena, .openai, scored, &.{});
+        const at = std.mem.indexOf(u8, json, entry) orelse return error.TestExpectedEvalOnLeanCatalog;
+        try std.testing.expect(std.mem.indexOfPos(u8, json, at + entry.len, entry) == null); // listed once
+        try std.testing.expect(std.mem.indexOf(u8, json, "What you changed since the last eval") != null);
+    }
+    try std.testing.expect(!fold.isFolded("eval") and !fold.blocked("eval"));
+    try std.testing.expect(fold.gateExec(std.testing.allocator, "eval", false) == null);
+    try std.testing.expect(!fold.isLoaded("eval")); // callable as listed: no load happened
+
+    // The scored lean catalog is the plain one plus that single entry.
+    try std.testing.expectEqual(plain.len + 1, scored.len);
+    var next: usize = 0;
+    for (scored) |spec| {
+        if (std.mem.eql(u8, spec.name, "eval")) continue;
+        try std.testing.expectEqualStrings(plain[next].name, spec.name);
+        try std.testing.expectEqualStrings(plain[next].desc, spec.desc);
+        try std.testing.expectEqualStrings(plain[next].schema, spec.schema);
+        next += 1;
+    }
+    try std.testing.expectEqual(plain.len, next);
+
+    // Outside lean the fold is untouched: eval stays a deferred native.
+    lean = false;
+    try std.testing.expect(fold.isFolded("eval") and fold.blocked("eval"));
 }

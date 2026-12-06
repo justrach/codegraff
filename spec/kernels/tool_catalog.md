@@ -32,6 +32,9 @@ run the keep-list.
 `webfetch`, every meta tool except the lean keepers, and every `mcp__*`
 name are **not** local. MCP is outside this kernel.
 
+Overlay (ADR 0394): with `--eval` set, lean also keeps `eval`. Like `rlm`,
+this is a session overlay outside the 64-cell cube, which holds it off.
+
 ## Dispatch (layer 2)
 
 Advertising is not enough. A hallucinated name must be refused **before**

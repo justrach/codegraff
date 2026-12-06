@@ -80,6 +80,9 @@ pub fn isFolded(name: []const u8) bool {
     // The workspace ships skills (its catalog is in the prompt): loading one
     // is the task's first step, so `skill` is not worth a load_tool_schemas trip.
     if (std.mem.eql(u8, name, "skill") and @import("skill_docs.zig").g_workspace_skills) return false;
+    // A lean scored run cannot finish without `eval`, and lean hides the
+    // listing that advertises folded tools (ADR 0394).
+    if (std.mem.eql(u8, name, "eval") and @import("no_local_tools.zig").leanEval()) return false;
     for (folded) |tool| {
         if (std.mem.eql(u8, name, tool)) return true;
     }

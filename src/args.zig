@@ -363,6 +363,8 @@ pub fn parse(init: std.process.Init) !Flags {
     // MCP half reads effectiveLean through session_start.leanMode; env
     // GRAFF_LEAN sets the same global in session_settings.applyEnvKnobs).
     if (flags.effectiveLean()) no_local_tools.lean = true;
+    // A scored run keeps `eval` on the lean catalog (ADR 0394).
+    no_local_tools.eval_configured = flags.eval_cmd_flag != null;
 
     // #502: GRAFF_XAI_WIRE (default responses; =chat opts out) must land before the initial Keys.build
     // (startup.resolveKeys) or the xAI provider is built on the chat wire and

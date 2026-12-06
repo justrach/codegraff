@@ -220,6 +220,8 @@ pub const Approvals = struct {
     pub const destructiveGitAllowed = policy.destructiveGitAllowed;
     pub const protectsGitMetadata = policy.protectsGitMetadata;
     pub const protectedWriteRefusal = policy.protectedWriteRefusal;
+    pub const mentionsPlaybook = policy.mentionsPlaybook;
+    pub const playbook_write_refusal = policy.playbook_write_refusal;
     pub const git_metadata_refusal = policy.git_metadata_refusal;
 };
 
@@ -228,6 +230,8 @@ pub const Approvals = struct {
 pub const confinedPath = policy.confinedPath;
 pub const noSymlinkEscape = policy.noSymlinkEscape;
 pub const protectsGitMetadata = policy.protectsGitMetadata;
+pub const protectsPlaybook = policy.protectsPlaybook;
+pub const playbook_write_refusal = policy.playbook_write_refusal;
 pub const protectedWriteRefusal = policy.protectedWriteRefusal;
 pub const symlinkEntersGitMetadata = policy.symlinkEntersGitMetadata;
 pub const git_metadata_refusal = policy.git_metadata_refusal;

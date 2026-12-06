@@ -94,8 +94,11 @@ pub const Source = enum {
     /// printed after every user item.
     learned,
 
+    /// Only the exact `user` tag (a v1 record with no source arrives here as
+    /// "user") is the user's. Anything else fails closed into the fenced,
+    /// screened learned section, never into the hard constraints (ADR 0392).
     pub fn parse(s: []const u8) Source {
-        return if (std.mem.eql(u8, s, "learned")) .learned else .user;
+        return if (std.mem.eql(u8, s, "user")) .user else .learned;
     }
 };
 
@@ -435,47 +438,10 @@ pub fn recordOutcome(io: Io, arena: Allocator, pass: bool) usize {
     return retired;
 }
 
-fn writeSection(w: *Io.Writer, items: []const Item, source: Source, scope: ?Scope, header: []const u8, cap_items: usize, cap_bytes: usize) !bool {
-    var shown: usize = 0;
-    var used: usize = 0;
-    var omitted: usize = 0;
-    // Newest first: the most recent "no" is the one most likely to be about
-    // the work in flight, and it must survive the cap.
-    var i = items.len;
-    while (i > 0) {
-        i -= 1;
-        const item = items[i];
-        if (item.source != source) continue;
-        if (scope) |wanted| if (item.scope != wanted) continue;
-        if (shown >= cap_items or used + item.text.len + 3 > cap_bytes) {
-            omitted += 1;
-            continue;
-        }
-        if (shown == 0) try w.print("{s}\n", .{header});
-        try w.print("- {s}\n", .{item.text});
-        shown += 1;
-        used += item.text.len + 3;
-    }
-    // An unstated truncation is a lie by omission: a worker told "these are
-    // the constraints" must know when it was told only some of them.
-    if (omitted > 0) try w.print("[{d} older item(s) omitted by the injection cap — the full ledger is {s}]\n", .{ omitted, path });
-    return shown > 0;
-}
-
-/// The injection block for `items`, or "" when there is nothing to say.
-/// Confirmed project rules lead; legacy unscoped records are visibly pending
-/// review; learned advice remains last and advisory.
-pub fn blockFrom(arena: Allocator, items: []const Item) []const u8 {
-    if (items.len == 0) return "";
-    var aw: Io.Writer.Allocating = .init(arena);
-    if (writeSection(&aw.writer, items, .user, .project, user_header, user_block_items, user_block_bytes) catch return "")
-        aw.writer.writeByte('\n') catch return "";
-    if (writeSection(&aw.writer, items, .user, .legacy_unscoped, legacy_header, user_block_items, user_block_bytes) catch return "")
-        aw.writer.writeByte('\n') catch return "";
-    _ = writeSection(&aw.writer, items, .learned, null, learned_header, learned_block_items, learned_block_bytes) catch return "";
-    const out = std.mem.trim(u8, aw.writer.buffered(), "\n");
-    return if (out.len == 0) "" else out;
-}
+/// The injection block for `items`, or "" when there is nothing to say. The
+/// rendering, and the fence around the learned section, live in
+/// playbook_block.zig (ADR 0392).
+pub const blockFrom = @import("playbook_block.zig").blockFrom;
 
 /// The block for the ledger as it exists on disk RIGHT NOW. This is the
 /// function every injection site calls, and reading the file here rather
@@ -594,4 +560,5 @@ test {
     _ = @import("playbook_tests.zig");
     _ = @import("issue_789_constraint_tests.zig");
     _ = @import("playbook_pick.zig");
+    _ = @import("playbook_fence.zig");
 }

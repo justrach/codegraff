@@ -58,6 +58,7 @@ test "spec/tool_catalog: implementation matches executable semantics" {
     const unharnessed = @import("unharnessed_mode.zig");
     const saved_local = no_local_tools.enabled;
     const saved_lean = no_local_tools.lean;
+    const saved_eval = no_local_tools.eval_configured;
     const saved_img = imagegen.available;
     const saved_clock = root.g_clock_sleep;
     const saved_learn = learn_store.active_agent_loaded;
@@ -67,6 +68,7 @@ test "spec/tool_catalog: implementation matches executable semantics" {
     defer {
         no_local_tools.enabled = saved_local;
         no_local_tools.lean = saved_lean;
+        no_local_tools.eval_configured = saved_eval;
         imagegen.available = saved_img;
         root.g_clock_sleep = saved_clock;
         learn_store.active_agent_loaded = saved_learn;
@@ -81,6 +83,8 @@ test "spec/tool_catalog: implementation matches executable semantics" {
     rlm.sync();
     orch_mode.handoff_active = false;
     unharnessed.g_enabled = false;
+    // `eval` under lean is a scored-run overlay (ADR 0394), outside the cube.
+    no_local_tools.eval_configured = false;
 
     const cases = parsed.value.object.get("cases").?.array.items;
     try std.testing.expect(cases.len == 64);

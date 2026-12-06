@@ -1,0 +1,1210 @@
+Output captured from real test runners by scripts/eval/capture-runner-output.py.
+Replayed by src/eval_tally_fixture_test.zig. Do not edit by hand: rerun the script.
+
+@@@ case runner=pytest|state=red|exit=1|truth=4+1
+@@@ stdout
+============================= test session starts ==============================
+platform darwin -- Python 3.14.3, pytest-9.0.3, pluggy-1.6.0
+rootdir: /work
+collected 5 items
+
+test_suite.py ....F                                                      [100%]
+
+=================================== FAILURES ===================================
+___________________________________ test_bug ___________________________________
+
+    def test_bug():
+        print('batch finished: 40 passed, 2 failed')
+>       assert 3 == 4, '3 passed is not 4 passed'
+E       AssertionError: 3 passed is not 4 passed
+E       assert 3 == 4
+
+test_suite.py:15: AssertionError
+----------------------------- Captured stdout call -----------------------------
+batch finished: 40 passed, 2 failed
+=========================== short test summary info ============================
+FAILED test_suite.py::test_bug - AssertionError: 3 passed is not 4 passed
+========================= 1 failed, 4 passed in 0.02s ==========================
+
+@@@ stderr
+
+@@@ case runner=pytest|state=fixed|exit=0|truth=5+0
+@@@ stdout
+============================= test session starts ==============================
+platform darwin -- Python 3.14.3, pytest-9.0.3, pluggy-1.6.0
+rootdir: /work
+collected 5 items
+
+test_suite.py .....                                                      [100%]
+
+============================== 5 passed in 0.01s ===============================
+
+@@@ stderr
+
+@@@ case runner=pytest|state=skip|exit=0|truth=4+0
+@@@ stdout
+============================= test session starts ==============================
+platform darwin -- Python 3.14.3, pytest-9.0.3, pluggy-1.6.0
+rootdir: /work
+collected 5 items
+
+test_suite.py ....s                                                      [100%]
+
+========================= 4 passed, 1 skipped in 0.01s =========================
+
+@@@ stderr
+
+@@@ case runner=pytest|state=empty|exit=5|truth=0+0
+@@@ stdout
+============================= test session starts ==============================
+platform darwin -- Python 3.14.3, pytest-9.0.3, pluggy-1.6.0
+rootdir: /work
+collected 0 items
+
+============================ no tests ran in 0.00s =============================
+
+@@@ stderr
+
+@@@ case runner=pytest -q|state=red|exit=1|truth=4+1
+@@@ stdout
+....F                                                                    [100%]
+=================================== FAILURES ===================================
+___________________________________ test_bug ___________________________________
+
+    def test_bug():
+        print('batch finished: 40 passed, 2 failed')
+>       assert 3 == 4, '3 passed is not 4 passed'
+E       AssertionError: 3 passed is not 4 passed
+E       assert 3 == 4
+
+test_suite.py:15: AssertionError
+----------------------------- Captured stdout call -----------------------------
+batch finished: 40 passed, 2 failed
+=========================== short test summary info ============================
+FAILED test_suite.py::test_bug - AssertionError: 3 passed is not 4 passed
+1 failed, 4 passed in 0.01s
+
+@@@ stderr
+
+@@@ case runner=pytest -q|state=fixed|exit=0|truth=5+0
+@@@ stdout
+.....                                                                    [100%]
+5 passed in 0.00s
+
+@@@ stderr
+
+@@@ case runner=pytest -q|state=skip|exit=0|truth=4+0
+@@@ stdout
+....s                                                                    [100%]
+4 passed, 1 skipped in 0.00s
+
+@@@ stderr
+
+@@@ case runner=pytest -q|state=empty|exit=5|truth=0+0
+@@@ stdout
+
+no tests ran in 0.00s
+
+@@@ stderr
+
+@@@ case runner=pytest -v|state=red|exit=1|truth=4+1
+@@@ stdout
+============================= test session starts ==============================
+platform darwin -- Python 3.14.3, pytest-9.0.3, pluggy-1.6.0 -- /home/dev/.base-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /work
+collecting ... collected 5 items
+
+test_suite.py::test_one PASSED                                           [ 20%]
+test_suite.py::test_two PASSED                                           [ 40%]
+test_suite.py::test_param[1] PASSED                                      [ 60%]
+test_suite.py::test_param[2] PASSED                                      [ 80%]
+test_suite.py::test_bug FAILED                                           [100%]
+
+=================================== FAILURES ===================================
+___________________________________ test_bug ___________________________________
+
+    def test_bug():
+        print('batch finished: 40 passed, 2 failed')
+>       assert 3 == 4, '3 passed is not 4 passed'
+E       AssertionError: 3 passed is not 4 passed
+E       assert 3 == 4
+
+test_suite.py:15: AssertionError
+----------------------------- Captured stdout call -----------------------------
+batch finished: 40 passed, 2 failed
+=========================== short test summary info ============================
+FAILED test_suite.py::test_bug - AssertionError: 3 passed is not 4 passed
+========================= 1 failed, 4 passed in 0.01s ==========================
+
+@@@ stderr
+
+@@@ case runner=pytest -v|state=fixed|exit=0|truth=5+0
+@@@ stdout
+============================= test session starts ==============================
+platform darwin -- Python 3.14.3, pytest-9.0.3, pluggy-1.6.0 -- /home/dev/.base-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /work
+collecting ... collected 5 items
+
+test_suite.py::test_one PASSED                                           [ 20%]
+test_suite.py::test_two PASSED                                           [ 40%]
+test_suite.py::test_param[1] PASSED                                      [ 60%]
+test_suite.py::test_param[2] PASSED                                      [ 80%]
+test_suite.py::test_bug PASSED                                           [100%]
+
+============================== 5 passed in 0.01s ===============================
+
+@@@ stderr
+
+@@@ case runner=pytest -v|state=skip|exit=0|truth=4+0
+@@@ stdout
+============================= test session starts ==============================
+platform darwin -- Python 3.14.3, pytest-9.0.3, pluggy-1.6.0 -- /home/dev/.base-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /work
+collecting ... collected 5 items
+
+test_suite.py::test_one PASSED                                           [ 20%]
+test_suite.py::test_two PASSED                                           [ 40%]
+test_suite.py::test_param[1] PASSED                                      [ 60%]
+test_suite.py::test_param[2] PASSED                                      [ 80%]
+test_suite.py::test_bug SKIPPED (later)                                  [100%]
+
+========================= 4 passed, 1 skipped in 0.01s =========================
+
+@@@ stderr
+
+@@@ case runner=pytest -v|state=empty|exit=5|truth=0+0
+@@@ stdout
+============================= test session starts ==============================
+platform darwin -- Python 3.14.3, pytest-9.0.3, pluggy-1.6.0 -- /home/dev/.base-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /work
+collecting ... collected 0 items
+
+============================ no tests ran in 0.00s =============================
+
+@@@ stderr
+
+@@@ case runner=pytest -q --color=yes|state=red|exit=1|truth=4+1
+@@@ stdout
+[32m.[0m[32m.[0m[32m.[0m[32m.[0m[31mF[0m[31m                                                                    [100%][0m
+=================================== FAILURES ===================================
+[31m[1m___________________________________ test_bug ___________________________________[0m
+
+    [0m[94mdef[39;49;00m[90m [39;49;00m[92mtest_bug[39;49;00m():[90m[39;49;00m
+        [96mprint[39;49;00m([33m'[39;49;00m[33mbatch finished: 40 passed, 2 failed[39;49;00m[33m'[39;49;00m)[90m[39;49;00m
+>       [94massert[39;49;00m [94m3[39;49;00m == [94m4[39;49;00m, [33m'[39;49;00m[33m3 passed is not 4 passed[39;49;00m[33m'[39;49;00m[90m[39;49;00m
+[1m[31mE       AssertionError: 3 passed is not 4 passed[0m
+[1m[31mE       assert 3 == 4[0m
+
+[1m[31mtest_suite.py[0m:15: AssertionError
+----------------------------- Captured stdout call -----------------------------
+batch finished: 40 passed, 2 failed
+[36m[1m=========================== short test summary info ============================[0m
+[31mFAILED[0m test_suite.py::[1mtest_bug[0m - AssertionError: 3 passed is not 4 passed
+[31m[31m[1m1 failed[0m, [32m4 passed[0m[31m in 0.03s[0m[0m
+
+@@@ stderr
+
+@@@ case runner=pytest -q --color=yes|state=fixed|exit=0|truth=5+0
+@@@ stdout
+[32m.[0m[32m.[0m[32m.[0m[32m.[0m[32m.[0m[32m                                                                    [100%][0m
+[32m[32m[1m5 passed[0m[32m in 0.01s[0m[0m
+
+@@@ stderr
+
+@@@ case runner=pytest -q --color=yes|state=skip|exit=0|truth=4+0
+@@@ stdout
+[32m.[0m[32m.[0m[32m.[0m[32m.[0m[33ms[0m[32m                                                                    [100%][0m
+[32m[32m[1m4 passed[0m, [33m1 skipped[0m[32m in 0.01s[0m[0m
+
+@@@ stderr
+
+@@@ case runner=pytest -q --color=yes|state=empty|exit=5|truth=0+0
+@@@ stdout
+
+[33m[33mno tests ran[0m[33m in 0.00s[0m[0m
+
+@@@ stderr
+
+@@@ case runner=python -m unittest|state=red|exit=1|truth=4+1
+@@@ stdout
+batch finished: 40 passed, 2 failed
+
+@@@ stderr
+F....
+======================================================================
+FAIL: test_bug (test_suite.Suite.test_bug)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/test_suite.py", line 18, in test_bug
+    self.assertEqual(3, 4, '3 passed is not 4 passed')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 3 != 4 : 3 passed is not 4 passed
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.000s
+
+FAILED (failures=1)
+
+@@@ case runner=python -m unittest|state=fixed|exit=0|truth=5+0
+@@@ stdout
+
+@@@ stderr
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 0.000s
+
+OK
+
+@@@ case runner=python -m unittest|state=skip|exit=0|truth=4+0
+@@@ stdout
+
+@@@ stderr
+s....
+----------------------------------------------------------------------
+Ran 5 tests in 0.000s
+
+OK (skipped=1)
+
+@@@ case runner=python -m unittest|state=empty|exit=5|truth=0+0
+@@@ stdout
+
+@@@ stderr
+
+----------------------------------------------------------------------
+Ran 0 tests in 0.000s
+
+NO TESTS RAN
+
+@@@ case runner=python -m unittest -v|state=red|exit=1|truth=4+1
+@@@ stdout
+batch finished: 40 passed, 2 failed
+
+@@@ stderr
+test_bug (test_suite.Suite.test_bug) ... FAIL
+test_four (test_suite.Suite.test_four) ... ok
+test_one (test_suite.Suite.test_one) ... ok
+test_three (test_suite.Suite.test_three) ... ok
+test_two (test_suite.Suite.test_two) ... ok
+
+======================================================================
+FAIL: test_bug (test_suite.Suite.test_bug)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/test_suite.py", line 18, in test_bug
+    self.assertEqual(3, 4, '3 passed is not 4 passed')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 3 != 4 : 3 passed is not 4 passed
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.000s
+
+FAILED (failures=1)
+
+@@@ case runner=python -m unittest -v|state=fixed|exit=0|truth=5+0
+@@@ stdout
+
+@@@ stderr
+test_bug (test_suite.Suite.test_bug) ... ok
+test_four (test_suite.Suite.test_four) ... ok
+test_one (test_suite.Suite.test_one) ... ok
+test_three (test_suite.Suite.test_three) ... ok
+test_two (test_suite.Suite.test_two) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.000s
+
+OK
+
+@@@ case runner=python -m unittest -v|state=skip|exit=0|truth=4+0
+@@@ stdout
+
+@@@ stderr
+test_bug (test_suite.Suite.test_bug) ... skipped 'later'
+test_four (test_suite.Suite.test_four) ... ok
+test_one (test_suite.Suite.test_one) ... ok
+test_three (test_suite.Suite.test_three) ... ok
+test_two (test_suite.Suite.test_two) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.000s
+
+OK (skipped=1)
+
+@@@ case runner=python -m unittest -v|state=empty|exit=5|truth=0+0
+@@@ stdout
+
+@@@ stderr
+
+----------------------------------------------------------------------
+Ran 0 tests in 0.000s
+
+NO TESTS RAN
+
+@@@ case runner=cargo test|state=red|exit=101|truth=4+1
+@@@ stdout
+
+running 5 tests
+test tests::bug ... FAILED
+test tests::four ... ok
+test tests::one ... ok
+test tests::three ... ok
+test tests::two ... ok
+
+failures:
+
+---- tests::bug stdout ----
+batch finished: 40 passed, 2 failed
+
+thread 'tests::bug' (65008595) panicked at src/lib.rs:14:65:
+assertion `left == right` failed: 3 passed is not 4 passed
+  left: 3
+ right: 4
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::bug
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+@@@ stderr
+   Compiling suite v0.1.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.51s
+     Running unittests src/lib.rs (/work/target/debug/deps/suite-e4f7d17378b940ad)
+error: test failed, to rerun pass `--lib`
+
+@@@ case runner=cargo test|state=fixed|exit=0|truth=5+0
+@@@ stdout
+
+running 5 tests
+test tests::bug ... ok
+test tests::four ... ok
+test tests::one ... ok
+test tests::three ... ok
+test tests::two ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+@@@ stderr
+   Compiling suite v0.1.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/lib.rs (/work/target/debug/deps/suite-e4f7d17378b940ad)
+   Doc-tests suite
+
+@@@ case runner=cargo test|state=skip|exit=0|truth=4+0
+@@@ stdout
+
+running 5 tests
+test tests::bug ... ignored
+test tests::four ... ok
+test tests::one ... ok
+test tests::three ... ok
+test tests::two ... ok
+
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+@@@ stderr
+   Compiling suite v0.1.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running unittests src/lib.rs (/work/target/debug/deps/suite-e4f7d17378b940ad)
+   Doc-tests suite
+
+@@@ case runner=cargo test|state=empty|exit=0|truth=0+0
+@@@ stdout
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+@@@ stderr
+   Compiling suite v0.1.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s
+     Running unittests src/lib.rs (/work/target/debug/deps/suite-e4f7d17378b940ad)
+   Doc-tests suite
+
+@@@ case runner=cargo test -q|state=red|exit=101|truth=4+1
+@@@ stdout
+
+running 5 tests
+tests::bug --- FAILED
+....
+failures:
+
+---- tests::bug stdout ----
+batch finished: 40 passed, 2 failed
+
+thread 'tests::bug' (65009705) panicked at src/lib.rs:14:65:
+assertion `left == right` failed: 3 passed is not 4 passed
+  left: 3
+ right: 4
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::bug
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+@@@ stderr
+error: test failed, to rerun pass `--lib`
+
+@@@ case runner=cargo test -q|state=fixed|exit=0|truth=5+0
+@@@ stdout
+
+running 5 tests
+.....
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+@@@ stderr
+
+@@@ case runner=cargo test -q|state=skip|exit=0|truth=4+0
+@@@ stdout
+
+running 5 tests
+i....
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+@@@ stderr
+
+@@@ case runner=cargo test -q|state=empty|exit=0|truth=0+0
+@@@ stdout
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+@@@ stderr
+
+@@@ case runner=go test|state=red|exit=1|truth=4+1
+@@@ stdout
+--- FAIL: TestBug (0.00s)
+    suite_test.go:30: batch finished: 40 passed, 2 failed
+    suite_test.go:31: 3 passed is not 4 passed
+FAIL
+FAIL	example.com/suite	0.341s
+FAIL
+
+@@@ stderr
+
+@@@ case runner=go test|state=fixed|exit=0|truth=5+0
+@@@ stdout
+ok  	example.com/suite	0.329s
+
+@@@ stderr
+
+@@@ case runner=go test|state=skip|exit=0|truth=4+0
+@@@ stdout
+ok  	example.com/suite	0.399s
+
+@@@ stderr
+
+@@@ case runner=go test|state=empty|exit=0|truth=0+0
+@@@ stdout
+?   	example.com/suite	[no test files]
+
+@@@ stderr
+
+@@@ case runner=go test -v|state=red|exit=1|truth=4+1
+@@@ stdout
+=== RUN   TestOne
+--- PASS: TestOne (0.00s)
+=== RUN   TestTwo
+--- PASS: TestTwo (0.00s)
+=== RUN   TestThree
+--- PASS: TestThree (0.00s)
+=== RUN   TestFour
+--- PASS: TestFour (0.00s)
+=== RUN   TestBug
+    suite_test.go:30: batch finished: 40 passed, 2 failed
+    suite_test.go:31: 3 passed is not 4 passed
+--- FAIL: TestBug (0.00s)
+FAIL
+FAIL	example.com/suite	0.327s
+FAIL
+
+@@@ stderr
+
+@@@ case runner=go test -v|state=fixed|exit=0|truth=5+0
+@@@ stdout
+=== RUN   TestOne
+--- PASS: TestOne (0.00s)
+=== RUN   TestTwo
+--- PASS: TestTwo (0.00s)
+=== RUN   TestThree
+--- PASS: TestThree (0.00s)
+=== RUN   TestFour
+--- PASS: TestFour (0.00s)
+=== RUN   TestBug
+--- PASS: TestBug (0.00s)
+PASS
+ok  	example.com/suite	0.326s
+
+@@@ stderr
+
+@@@ case runner=go test -v|state=skip|exit=0|truth=4+0
+@@@ stdout
+=== RUN   TestOne
+--- PASS: TestOne (0.00s)
+=== RUN   TestTwo
+--- PASS: TestTwo (0.00s)
+=== RUN   TestThree
+--- PASS: TestThree (0.00s)
+=== RUN   TestFour
+--- PASS: TestFour (0.00s)
+=== RUN   TestBug
+    suite_test.go:30: later
+--- SKIP: TestBug (0.00s)
+PASS
+ok  	example.com/suite	0.364s
+
+@@@ stderr
+
+@@@ case runner=go test -v|state=empty|exit=0|truth=0+0
+@@@ stdout
+?   	example.com/suite	[no test files]
+
+@@@ stderr
+
+@@@ case runner=node --test|state=red|exit=1|truth=4+1
+@@@ stdout
+batch finished: 40 passed, 2 failed
+✔ one (0.47625ms)
+✔ two (0.066333ms)
+✔ three (0.054583ms)
+✔ four (0.052459ms)
+✖ bug (1.061167ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 4
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 69.636167
+
+✖ failing tests:
+
+test at suite.test.js:8:1
+✖ bug (1.061167ms)
+  AssertionError [ERR_ASSERTION]: 3 passed is not 4 passed
+  
+  3 !== 4
+  
+      at TestContext.<anonymous> (/work/suite.test.js:8:80)
+      at Test.runInAsyncScope (node:async_hooks:228:14)
+      at Test.run (node:internal/test_runner/test:1118:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:787:18)
+      at Test.postRun (node:internal/test_runner/test:1247:19)
+      at Test.run (node:internal/test_runner/test:1175:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:787:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 4,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+@@@ stderr
+
+@@@ case runner=node --test|state=fixed|exit=0|truth=5+0
+@@@ stdout
+✔ one (0.413875ms)
+✔ two (0.061875ms)
+✔ three (0.051167ms)
+✔ four (0.046333ms)
+✔ bug (0.067125ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 54.523625
+
+@@@ stderr
+
+@@@ case runner=node --test|state=skip|exit=0|truth=4+0
+@@@ stdout
+✔ one (0.790375ms)
+✔ two (0.100375ms)
+✔ three (0.054125ms)
+✔ four (0.047667ms)
+﹣ bug (0.045334ms) # later
+ℹ tests 5
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 63.784166
+
+@@@ stderr
+
+@@@ case runner=node --test|state=empty|exit=0|truth=1+0
+@@@ stdout
+✔ suite.test.js (35.675625ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 44.040667
+
+@@@ stderr
+
+@@@ case runner=node --test tap|state=red|exit=1|truth=4+1
+@@@ stdout
+TAP version 13
+# batch finished: 40 passed, 2 failed
+# Subtest: one
+ok 1 - one
+  ---
+  duration_ms: 0.790167
+  type: 'test'
+  ...
+# Subtest: two
+ok 2 - two
+  ---
+  duration_ms: 0.106334
+  type: 'test'
+  ...
+# Subtest: three
+ok 3 - three
+  ---
+  duration_ms: 0.116
+  type: 'test'
+  ...
+# Subtest: four
+ok 4 - four
+  ---
+  duration_ms: 0.338375
+  type: 'test'
+  ...
+# Subtest: bug
+not ok 5 - bug
+  ---
+  duration_ms: 1.610209
+  type: 'test'
+  location: '/work/suite.test.js:8:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    3 passed is not 4 passed
+    
+    3 !== 4
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 4
+  actual: 3
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (/work/suite.test.js:8:80)
+    Test.runInAsyncScope (node:async_hooks:228:14)
+    Test.run (node:internal/test_runner/test:1118:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:787:18)
+    Test.postRun (node:internal/test_runner/test:1247:19)
+    Test.run (node:internal/test_runner/test:1175:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:787:7)
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 4
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 66.08575
+
+@@@ stderr
+
+@@@ case runner=node --test tap|state=fixed|exit=0|truth=5+0
+@@@ stdout
+TAP version 13
+# Subtest: one
+ok 1 - one
+  ---
+  duration_ms: 0.808375
+  type: 'test'
+  ...
+# Subtest: two
+ok 2 - two
+  ---
+  duration_ms: 0.081959
+  type: 'test'
+  ...
+# Subtest: three
+ok 3 - three
+  ---
+  duration_ms: 0.058708
+  type: 'test'
+  ...
+# Subtest: four
+ok 4 - four
+  ---
+  duration_ms: 0.049833
+  type: 'test'
+  ...
+# Subtest: bug
+ok 5 - bug
+  ---
+  duration_ms: 0.070833
+  type: 'test'
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 78.287875
+
+@@@ stderr
+
+@@@ case runner=node --test tap|state=skip|exit=0|truth=4+0
+@@@ stdout
+TAP version 13
+# Subtest: one
+ok 1 - one
+  ---
+  duration_ms: 0.44
+  type: 'test'
+  ...
+# Subtest: two
+ok 2 - two
+  ---
+  duration_ms: 0.060458
+  type: 'test'
+  ...
+# Subtest: three
+ok 3 - three
+  ---
+  duration_ms: 0.05025
+  type: 'test'
+  ...
+# Subtest: four
+ok 4 - four
+  ---
+  duration_ms: 0.049958
+  type: 'test'
+  ...
+# Subtest: bug
+ok 5 - bug # SKIP later
+  ---
+  duration_ms: 0.049209
+  type: 'test'
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 70.644042
+
+@@@ stderr
+
+@@@ case runner=node --test tap|state=empty|exit=0|truth=1+0
+@@@ stdout
+TAP version 13
+# Subtest: suite.test.js
+ok 1 - suite.test.js
+  ---
+  duration_ms: 37.268208
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 44.167375
+
+@@@ stderr
+
+@@@ case runner=node --test spec|state=red|exit=1|truth=4+1
+@@@ stdout
+batch finished: 40 passed, 2 failed
+✔ one (0.453333ms)
+✔ two (0.062959ms)
+✔ three (0.054375ms)
+✔ four (0.048667ms)
+✖ bug (0.708417ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 4
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 71.605042
+
+✖ failing tests:
+
+test at suite.test.js:8:1
+✖ bug (0.708417ms)
+  AssertionError [ERR_ASSERTION]: 3 passed is not 4 passed
+  
+  3 !== 4
+  
+      at TestContext.<anonymous> (/work/suite.test.js:8:80)
+      at Test.runInAsyncScope (node:async_hooks:228:14)
+      at Test.run (node:internal/test_runner/test:1118:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:787:18)
+      at Test.postRun (node:internal/test_runner/test:1247:19)
+      at Test.run (node:internal/test_runner/test:1175:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:787:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 3,
+    expected: 4,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+@@@ stderr
+
+@@@ case runner=node --test spec|state=fixed|exit=0|truth=5+0
+@@@ stdout
+✔ one (0.421208ms)
+✔ two (0.060916ms)
+✔ three (0.049ms)
+✔ four (0.048167ms)
+✔ bug (0.072209ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 62.914125
+
+@@@ stderr
+
+@@@ case runner=node --test spec|state=skip|exit=0|truth=4+0
+@@@ stdout
+✔ one (0.392459ms)
+✔ two (0.059958ms)
+✔ three (0.045833ms)
+✔ four (0.044458ms)
+﹣ bug (0.041125ms) # later
+ℹ tests 5
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 61.021084
+
+@@@ stderr
+
+@@@ case runner=node --test spec|state=empty|exit=0|truth=1+0
+@@@ stdout
+✔ suite.test.js (41.053084ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 49.382917
+
+@@@ stderr
+
+@@@ case runner=bun test|state=red|exit=1|truth=4+1
+@@@ stdout
+bun test v1.4.5 (a7733435c)
+batch finished: 40 passed, 2 failed
+
+@@@ stderr
+
+suite.test.js:
+2 | 
+3 | test('one', () => { expect(2).toBe(2); });
+4 | test('two', () => { expect(2).toBe(2); });
+5 | test('three', () => { expect(2).toBe(2); });
+6 | test('four', () => { expect(2).toBe(2); });
+7 | test('bug', () => { console.log('batch finished: 40 passed, 2 failed'); expect(3).toBe(4); });
+                                                                                      ^
+error: expect(received).toBe(expected)
+
+Expected: 4
+Received: 3
+
+      at <anonymous> (/work/suite.test.js:7:83)
+(fail) bug [0.96ms]
+
+ 4 pass
+ 1 fail
+ 5 expect() calls
+Ran 5 tests across 1 file. [13.00ms]
+
+@@@ case runner=bun test|state=fixed|exit=0|truth=5+0
+@@@ stdout
+bun test v1.4.5 (a7733435c)
+
+@@@ stderr
+
+ 5 pass
+ 0 fail
+ 5 expect() calls
+Ran 5 tests across 1 file. [29.00ms]
+
+@@@ case runner=bun test|state=skip|exit=0|truth=4+0
+@@@ stdout
+bun test v1.4.5 (a7733435c)
+
+@@@ stderr
+
+ 4 pass
+ 1 skip
+ 0 fail
+ 4 expect() calls
+Ran 5 tests across 1 file. [7.00ms]
+
+@@@ case runner=bun test|state=empty|exit=0|truth=0+0
+@@@ stdout
+bun test v1.4.5 (a7733435c)
+
+@@@ stderr
+
+ 0 pass
+ 0 fail
+Ran 0 tests across 1 file. [5.00ms]
+
+@@@ case runner=zig test|state=red|exit=1|truth=4+1
+@@@ stdout
+
+@@@ stderr
+1/5 suite.test.one...OK
+2/5 suite.test.two...OK
+3/5 suite.test.three...OK
+4/5 suite.test.four...OK
+5/5 suite.test.bug...batch finished: 40 passed, 2 failed
+expected 4, found 3
+FAIL (TestExpectedEqual)
+/home/dev/.local/share/zigup/0.17.0/files/lib/std/testing.zig:93:17: 0x104d0f3a7 in expectEqualInner__func_1000 (test)
+                return error.TestExpectedEqual;
+                ^
+/home/dev/.local/share/zigup/0.17.0/files/lib/std/testing.zig:57:5: 0x104d0f40f in expectEqual (test)
+    return expectEqualInner(T, expected, actual);
+    ^
+/work/suite.zig:21:5: 0x104d0f44f in test.bug (test)
+    try std.testing.expectEqual(4, 3);
+    ^
+4 passed; 0 skipped; 1 failed.
+error: the following test command failed with exit code 1:
+/home/dev/.cache/zig/o/8943d3567920dc6552c2795d7f62992f/test --seed=0xd5812929
+
+@@@ case runner=zig test|state=fixed|exit=0|truth=5+0
+@@@ stdout
+
+@@@ stderr
+1/5 suite.test.one...OK
+2/5 suite.test.two...OK
+3/5 suite.test.three...OK
+4/5 suite.test.four...OK
+5/5 suite.test.bug...OK
+All 5 tests passed.
+
+@@@ case runner=zig test|state=skip|exit=0|truth=4+0
+@@@ stdout
+
+@@@ stderr
+1/5 suite.test.one...OK
+2/5 suite.test.two...OK
+3/5 suite.test.three...OK
+4/5 suite.test.four...OK
+5/5 suite.test.bug...SKIP
+4 passed; 1 skipped; 0 failed.
+
+@@@ case runner=zig test|state=empty|exit=0|truth=0+0
+@@@ stdout
+
+@@@ stderr
+All 0 tests passed.
+
+@@@ case runner=zig test, summary text in a failure|state=red|exit=1|truth=4+1
+@@@ stdout
+
+@@@ stderr
+1/5 suite.test.one...OK
+2/5 suite.test.two...OK
+3/5 suite.test.three...OK
+4/5 suite.test.four...OK
+5/5 suite.test.bug...
+====== expected this output: =========
+4 passed␃
+
+======== instead found this: =========
+3 passed␃
+
+======================================
+First difference occurs on line 1:
+expected:
+4 passed
+^ ('\x34')
+found:
+3 passed
+^ ('\x33')
+FAIL (TestExpectedEqual)
+/home/dev/.local/share/zigup/0.17.0/files/lib/std/testing.zig:696:9: 0x1028c752b in expectEqualStrings (test)
+        return error.TestExpectedEqual;
+        ^
+/work/suite.zig:20:5: 0x1028c7653 in test.bug (test)
+    try std.testing.expectEqualStrings("4 passed", "3 passed");
+    ^
+4 passed; 0 skipped; 1 failed.
+error: the following test command failed with exit code 1:
+/home/dev/.cache/zig/o/d5e9284a5dfd4581b7d1ba6c10037cfd/test --seed=0xa9ce1735
+
+@@@ case runner=zig test, summary text in a failure|state=fixed|exit=0|truth=5+0
+@@@ stdout
+
+@@@ stderr
+1/5 suite.test.one...OK
+2/5 suite.test.two...OK
+3/5 suite.test.three...OK
+4/5 suite.test.four...OK
+5/5 suite.test.bug...OK
+All 5 tests passed.
+
+@@@ case runner=zig test, summary text in a failure|state=skip|exit=0|truth=4+0
+@@@ stdout
+
+@@@ stderr
+1/5 suite.test.one...OK
+2/5 suite.test.two...OK
+3/5 suite.test.three...OK
+4/5 suite.test.four...OK
+5/5 suite.test.bug...SKIP
+4 passed; 1 skipped; 0 failed.
+
+@@@ case runner=zig test, summary text in a failure|state=empty|exit=0|truth=0+0
+@@@ stdout
+
+@@@ stderr
+All 0 tests passed.
+
+@@@ case runner=ruby minitest|state=red|exit=1|truth=4+1
+@@@ stdout
+Run options: --seed 38240
+
+# Running:
+
+.batch finished: 40 passed, 2 failed
+F...
+
+Finished in 0.000404s, 12376.2432 runs/s, 12376.2432 assertions/s.
+
+  1) Failure:
+SuiteTest#test_bug [suite_test.rb:22]:
+3 passed is not 4 passed.
+Expected: 4
+  Actual: 3
+
+5 runs, 5 assertions, 1 failures, 0 errors, 0 skips
+
+@@@ stderr
+
+@@@ case runner=ruby minitest|state=fixed|exit=0|truth=5+0
+@@@ stdout
+Run options: --seed 32688
+
+# Running:
+
+.....
+
+Finished in 0.006826s, 732.4934 runs/s, 732.4934 assertions/s.
+
+5 runs, 5 assertions, 0 failures, 0 errors, 0 skips
+
+@@@ stderr
+
+@@@ case runner=ruby minitest|state=skip|exit=0|truth=4+0
+@@@ stdout
+Run options: --seed 33121
+
+# Running:
+
+S....
+
+Finished in 0.000677s, 7385.5240 runs/s, 5908.4192 assertions/s.
+
+5 runs, 4 assertions, 0 failures, 0 errors, 1 skips
+
+You have skipped tests. Run with --verbose for details.
+
+@@@ stderr
+
+@@@ case runner=ruby minitest|state=empty|exit=0|truth=0+0
+@@@ stdout
+Run options: --seed 54637
+
+# Running:
+
+
+
+Finished in 0.000162s, 0.0000 runs/s, 0.0000 assertions/s.
+
+0 runs, 0 assertions, 0 failures, 0 errors, 0 skips
+
+@@@ stderr
+

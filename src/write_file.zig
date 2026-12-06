@@ -79,6 +79,7 @@ pub fn execWithRegistry(ctx: tools.ToolCtx, input: std.json.Value, registry: @im
     if (!approvals.confinedPath(path) or !approvals.noSymlinkEscape(io, path, ctx.agent_cwd)) return tools.outsideCwd(gpa, raw_path);
     if (approvals.protectsGitMetadata(path) or approvals.symlinkEntersGitMetadata(io, path, ctx.agent_cwd))
         return .{ .text = try gpa.dupe(u8, approvals.git_metadata_refusal), .is_error = true };
+    if (approvals.protectsPlaybook(path)) return .{ .text = try gpa.dupe(u8, approvals.playbook_write_refusal), .is_error = true }; // ADR 0392: here too, for callers that skip the tool gate
     // #747: share sessionAbs with edit_file so a write cannot land in
     // posix cwd while the next edit looks at a stale display cwd.
     const resolved = try codedbpro_paths.sessionAbs(gpa, io, ctx.agent_cwd, path);
