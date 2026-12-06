@@ -43,12 +43,10 @@ pub var max_session_bytes: usize = 256 * 1024 * 1024;
 /// something the OS produced. A path that came back OUT of the OS
 /// (realPathFile and friends, as in #409's spill marker) is the platform's
 /// shape, not ours, and ee28d8c is the commit that learned it.
-/// #441: the append-only transcript beside each session file, and the one
-/// rotated generation behind it. The suffixes live here, with the session
-/// suffix, because BOTH the writer (session_transcript.zig) and the sweep that
-/// reclaims them with their session (tool_spill.zig) have to agree on them.
+/// #441: the append-only transcript beside each session file. Its rotated
+/// generations and sidecar index are named in transcript_files.zig, which the
+/// writer, the rename and the archive sweep all share.
 pub const transcript_ext = ".transcript.jsonl";
-pub const transcript_rotated_ext = ".transcript.1.jsonl";
 
 /// Path to a session file: .graff/sessions/<name>.session.json.
 pub fn sessionPath(arena: Allocator, name: []const u8) ![]const u8 {

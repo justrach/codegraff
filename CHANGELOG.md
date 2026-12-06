@@ -10,6 +10,20 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.93
+
+### Session transcripts
+
+- The per-session transcript keeps every generation and line (#1995). Rotation moves the live file to the next unused `.transcript.N.jsonl` instead of replacing the one older generation, an AI-title rename moves the whole transcript with the session, and the compaction note cites every generation.
+- A deleted session's transcript is moved to `.graff/sessions/archive/` with its generations, indexes and subagent directory instead of being removed, so that directory grows over time (#1995).
+- Each generation has a sidecar index, `<name>.transcript[.N].idx.jsonl`, with one row per line: line number, byte offset and length, plus timestamp, commit, branch, model and run id when known. A missing or short index is rebuilt from the transcript (#1995).
+- Each subagent's history is written to `.graff/sessions/<root>.sub/<subagent-id>.transcript.jsonl`. These files are a record only; nothing restores a subagent from them (#1995).
+- Seeding, index repair, crash-tail recovery and ACP `session/load` replay read a transcript through one fixed 64 KiB buffer whatever the file or line size, and report a named outcome to the session trace instead of failing silently. The writer rotates before a line that would cross the per-file cap (#1995).
+
+### Orchestrator
+
+- An Auto hand-off no longer recompacts history on every round trip (#1996, fixes #1906). The executor seat compacts into plain text, so nothing is expanded back when the planner takes the turn again. Auto keeps a turn on the planner, and Phase 2 stays there, when the context is already within a quarter of the executor's compaction threshold.
+
 ## v0.302.74.92
 
 ### MCP

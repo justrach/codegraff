@@ -49,7 +49,7 @@ def main() -> None:
             rendered = terminal_text(bytes(session.raw[cursor:end]))
             lines = rendered.split("\n")
             out_idx = next(
-                (i for i, ln in enumerate(lines) if ln.startswith("commands (bare")),
+                (i for i, ln in enumerate(lines) if ln.startswith("graff — type naturally")),
                 None,
             )
             if out_idx is None:

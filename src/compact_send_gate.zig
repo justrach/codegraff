@@ -33,7 +33,7 @@ pub fn compact(self: *Agent, recovery_meter: u64) !void {
     const rewrites = self.history_rewrites;
     self.last_request_ladder_spent = false; // only this compaction's request may set it
     const server = @import("agent_server_compact.zig");
-    server.autocompactForRequest(self, recovery_meter, server.enabled(self.provider)) catch |err| switch (err) {
+    server.autocompactForRequest(self, recovery_meter, server.armFor(self)) catch |err| switch (err) {
         // A terminal resolver error on a standalone POST has no request() ladder.
         error.ApiError => self.last_request_ladder_spent = true,
         error.RunBudgetExhausted => return err,

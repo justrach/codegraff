@@ -85,7 +85,9 @@ def main():
                     assert len(usage) == 1 and usage[0]['unreported_failed_attempts'] == 1, usage
                     assert usage[0]['api_calls'] == 1 and usage[0]['input_tokens'] == 10, usage
                     assert not usage[0]['usage_complete'] and usage[0]['cost_usd'] is None, usage
-                    assert any('network error:' in u.get('content', {}).get('text', '') for u in updates), updates
+                    # Retry housekeeping is terminal chrome only; ACP has no sink for it, so the
+                    # retry shows up in the usage counts above, never as message text.
+                    assert not any('network error' in u.get('content', {}).get('text', '') for u in updates), updates
                     assert len(requests) == 2, len(requests)
                     reply, events = call('session/prompt', prompt, 4)
                     assert 'error' in reply, reply

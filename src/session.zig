@@ -89,13 +89,20 @@ pub fn renameSession(root: *Agent, arena: Allocator, slug: []const u8) void {
     var n: usize = 2;
     while (n < 100) : (n += 1) {
         const p = sessionPath(arena, name) catch return;
-        if (Io.Dir.cwd().statFile(root.io, p, .{})) |_| {
-            name = std.fmt.allocPrint(arena, "{s}-{d}", .{ slug, n }) catch return;
-        } else |_| break; // free
+        // Free means no session file AND no transcript of a deleted session
+        // still waiting for the sweep: the rename carries ours there (#441).
+        const taken = if (Io.Dir.cwd().statFile(root.io, p, .{})) |_| true else |_| !session_transcript.nameFree(root.io, .cwd(), arena, name);
+        if (!taken) break;
+        name = std.fmt.allocPrint(arena, "{s}-{d}", .{ slug, n }) catch return;
     }
     const old_name = root.session_name;
     const next_name = arena.dupe(u8, name) catch return;
-    @import("compaction_checkpoint.zig").rename(root, old_name, next_name) catch return;
+    // #441: the transcript first, so a compaction's discards move with it.
+    if (!session_transcript.rename(root.io, .cwd(), arena, old_name, next_name)) return;
+    @import("compaction_checkpoint.zig").rename(root, old_name, next_name) catch {
+        _ = session_transcript.rename(root.io, .cwd(), arena, next_name, old_name);
+        return;
+    };
     root.session_name = next_name;
     @import("subagent_interactive.zig").rename(root.io, old_name, root.session_name);
     saveSession(root, arena, root.session_name) catch {};
@@ -437,7 +444,8 @@ pub fn loadSession(root: *Agent, keys: *Keys, arena: Allocator, name: []const u8
     if (!claude_import and std.mem.endsWith(u8, found.path, session_ext)) {
         const stem = found.path[0 .. found.path.len - session_ext.len];
         if (std.fmt.allocPrint(scratch, "{s}{s}", .{ stem, session_index.transcript_ext })) |tpath| {
-            session_transcript.recoverCrashTailFromPath(root.io, .cwd(), scratch, tpath, &msgs);
+            const outcome = session_transcript.recoverCrashTailFromPath(root.io, .cwd(), scratch, tpath, &msgs);
+            if (root.tracer) |tr| tr.note("transcript_recovery", @tagName(outcome));
         } else |_| {}
     }
     root.messages = msgs;

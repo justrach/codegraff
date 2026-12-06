@@ -130,6 +130,12 @@ def _run(error_obj: dict, tmp: str, *, raw: dict | None = None, wait_for: str = 
             cursor = len(session.raw)
             session.send_line("hello")
             session.wait_for_literal(wait_for, start=cursor)
+            if wait_for != "api error:":
+                # The #414 shapes are empty replies, which also ride the bounded
+                # empty-completion retry ladder; end that turn so /help below runs
+                # as a command at the prompt instead of queueing mid-turn.
+                session.send_key("esc")
+                session.wait_for_prompt(start=cursor)
             session.pump_for(1.5)
 
             # Session must remain usable after the failed turn (no wedge): a local

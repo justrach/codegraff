@@ -9,6 +9,7 @@ const session = @import("session.zig");
 const session_index = @import("session_index.zig");
 const replay = @import("acp_replay.zig");
 const transcript = @import("session_transcript.zig");
+const scan = @import("transcript_scan.zig");
 const LiveTurn = @import("acp_live_turn.zig").LiveTurn;
 const util = @import("util.zig");
 const session_version = @import("session_version.zig");
@@ -60,25 +61,49 @@ pub fn replayHistory(arena: Allocator, root: *@import("agent.zig").Agent, w: *Io
     _ = arena;
     // The provider context can be compacted. The append-only transcript keeps
     // earlier visible turns; a legacy save without one uses current history.
-    // #1858: parse both transcript generations in a scoped scratch arena so
-    // neither the raw JSONL bytes nor the parsed Value trees stay in `arena`.
+    // #1858: parse the newest two transcript generations in a scoped scratch
+    // arena so neither the raw JSONL bytes nor the parsed Value trees stay in
+    // `arena`. Older generations stay on disk; replay keeps its old bound.
     var replay_scratch = std.heap.ArenaAllocator.init(root.gpa);
     defer replay_scratch.deinit();
     const scratch = replay_scratch.allocator();
     var retained: std.ArrayList(std.json.Value) = .empty;
-    for ([_][]const u8{
-        try transcript.rotatedPath(scratch, sid),
-        try transcript.transcriptPath(scratch, sid),
-    }) |path| {
-        const bytes = Io.Dir.cwd().readFileAlloc(root.io, path, scratch, .limited(transcript.cap_bytes + 1024)) catch continue;
-        var lines = std.mem.splitScalar(u8, bytes, '\n');
-        while (lines.next()) |line| {
-            if (line.len == 0) continue;
-            const value = std.json.parseFromSliceLeaky(std.json.Value, scratch, line, .{ .allocate = .alloc_always }) catch continue;
-            try retained.append(scratch, value);
-        }
-    }
+    const paths = try transcript.pathsOnDisk(root.io, Io.Dir.cwd(), scratch, sid);
+    // Streamed (transcript_scan): a generation of any size is replayed, and a
+    // line too long to load is skipped by name in the trace, not silently.
+    var skipped: usize = 0;
+    for (paths[paths.len -| 2..]) |path| skipped += try replayLines(root.io, scratch, path, &retained);
+    if (skipped > 0) if (root.tracer) |tr| tr.note("transcript_replay", "line_too_long");
     try replay.replay(scratch, w, sid, if (retained.items.len > 0) retained.items else root.messages.items);
+}
+
+const LineList = struct {
+    arena: Allocator,
+    lines: std.ArrayList(scan.Line) = .empty,
+    fn visit(self: *LineList, line: scan.Line) void {
+        if (line.complete and !line.empty) self.lines.append(self.arena, line) catch {};
+    }
+};
+
+/// Parse each complete line of `path` onto `out`; returns how many were too
+/// long to load. A missing generation contributes nothing.
+fn replayLines(io: Io, arena: Allocator, path: []const u8, out: *std.ArrayList(std.json.Value)) !usize {
+    var list: LineList = .{ .arena = arena };
+    _ = scan.scan(io, Io.Dir.cwd(), path, 0, 1, &list, LineList.visit) catch return 0;
+    var skipped: usize = 0;
+    for (list.lines.items) |line| {
+        const raw = scan.readLine(io, Io.Dir.cwd(), std.heap.page_allocator, path, line) catch |err| switch (err) {
+            error.LineTooLong => {
+                skipped += 1;
+                continue;
+            },
+            else => continue,
+        };
+        defer std.heap.page_allocator.free(raw);
+        const value = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{ .allocate = .alloc_always }) catch continue;
+        try out.append(arena, value);
+    }
+    return skipped;
 }
 
 pub fn load(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Request) anyerror!void {
