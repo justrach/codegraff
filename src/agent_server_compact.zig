@@ -45,6 +45,22 @@ pub fn enabled(p: Provider) bool {
     return g_server_compact_override orelse true;
 }
 
+/// The root on an orchestrator hand-off's executor seat (#1906): it goes back
+/// to the planner when the turn ends, and opaque state minted here would be
+/// expanded again on the way (ADR 0317). It compacts into plain text instead.
+pub fn leavingSeat(self: anytype) bool {
+    return !self.sub and @import("orchestrator_mode.zig").g_executor_seat;
+}
+
+/// The server arm for this agent's own requests.
+pub fn armFor(self: anytype) bool {
+    return enabled(self.provider) and !leavingSeat(self);
+}
+
+pub fn serverOnlyFor(self: anytype) bool {
+    return armFor(self) and manualServerEligible(self.provider);
+}
+
 /// One OTLP log record: body="experiment", kind="compact_ab", detail carries
 /// the fact ("arm=server", "prune_items=5", "summary_chars=8481"). Static or
 /// numeric content only — never user text. No-op without a telemetry sink.
@@ -105,7 +121,7 @@ pub fn directive(self: anytype) ?u64 {
     // — probed live; compaction goes through explicitCompact instead.
     if (self.provider.serverCompactUrl() != null) return null;
     if (self.server_compaction_request and manualRoute(self.provider) == .in_stream) return 1_000;
-    if (!enabled(self.provider)) return null;
+    if (!armFor(self)) return null;
     // #1686: while a compaction that bought no room holds the next one.
     const threshold = @import("compact_backoff.zig").threshold(self.compact_backoff, self.provider.compactAt(), self.provider.context);
     // A request carrying the directive answers every GPT-6 `response.steer`
@@ -453,10 +469,10 @@ pub fn pruneIf(self: *Agent, server_arm: bool) bool {
 /// between-turns checks). Non-responses providers get the legacy policy
 /// unchanged.
 pub fn autocompact(self: *Agent, recovery_meter: u64) void {
-    autocompactIf(self, recovery_meter, enabled(self.provider));
+    autocompactIf(self, recovery_meter, armFor(self));
 }
 pub fn autocompactResumed(self: *Agent) void {
-    autocompactIf(self, 0, enabled(self.provider));
+    autocompactIf(self, 0, armFor(self));
 }
 
 pub fn autocompactIf(self: *Agent, recovery_meter: u64, server_arm: bool) void {
@@ -469,7 +485,7 @@ pub fn autocompactForRequest(self: *Agent, recovery_meter: u64, server_arm: bool
     // first-party compaction: one POST folds history into an opaque blob.
     // Any failure falls through to the client policy so a broken endpoint
     // can never wedge the session.
-    if (self.provider.serverCompactUrl() != null) {
+    if (self.provider.serverCompactUrl() != null and !leavingSeat(self)) {
         if (explicitCompact(self)) return;
         return compactBeforeRequest(self, self.provider.nearContextLimit(recovery_meter));
     }

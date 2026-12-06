@@ -71,6 +71,11 @@ pub var handoff_active: bool = false;
 pub var g_handoff_plan: ?[]const u8 = null;
 pub var g_replan_reason: ?[]const u8 = null;
 pub var g_replan_exhausted: bool = false;
+/// The root is on the executor seat of a hand-off and returns to the planner
+/// when the turn ends (#1906). Opaque compaction state minted here could only
+/// be expanded again on the way back (ADR 0317), so this seat compacts into
+/// plain text instead (agent_server_compact.leavingSeat).
+pub var g_executor_seat: bool = false;
 
 pub fn setFromCli(mode: Mode) void {
     g_mode = mode;
@@ -331,6 +336,16 @@ pub fn stripHarnessNotes(text: []const u8) []const u8 {
         if (std.mem.indexOf(u8, text, m)) |idx| cut = @min(cut, idx);
     }
     return text[0..cut];
+}
+
+/// Room on `exec` for the plan and its work (#1906): the current context plus
+/// a quarter of the executor's compaction line must stay under that line.
+/// Without it the executor would compact on arrival, and that compaction is
+/// redone by every later hand-off once the planner has the history back.
+pub fn executorHasRoom(root: *Agent, exec: Provider) bool {
+    const at = exec.compactAt();
+    if (at == 0) return true;
+    return root.effectiveContextTokens() +| at / 4 < at;
 }
 
 pub fn shouldPlanAuto(root: *const Agent, user_text: []const u8) bool {
