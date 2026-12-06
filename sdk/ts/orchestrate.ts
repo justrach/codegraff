@@ -8,7 +8,7 @@
 // `workflow` tool call.
 //
 // ── How agent() gets determinism out of an LLM loop ─────────────────────
-// Each `agent()` call spawns its own short-lived `harness --json` process
+// Each `agent()` call spawns its own short-lived `graff --json` process
 // (idiomatic to this SDK's existing style — see runAgent in harness.ts) with
 // its system prompt replaced by DISPATCH_SYSTEM_PROMPT: a rigid instruction
 // to call exactly one named tool with an exact, SDK-supplied JSON input and
@@ -20,7 +20,7 @@
 // restated final answer), and background completions ride the same
 // mechanism as a second scripted turn against `agent_output` on the same
 // process (background jobs are process-local Zig state — see subagent.zig's
-// g_agent_jobs — so spawn and poll must share one Harness). This is honest,
+// g_agent_jobs — so spawn and poll must share one Graff process). This is honest,
 // LLM-instruction-following determinism, not hard protocol-level
 // determinism; the orchestration *control flow* around it (concurrency,
 // barriers, budget admission, journal replay) is what's actually
@@ -58,7 +58,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Harness, promptFingerprint, type Event, type HarnessOptions } from "./harness.ts";
+import { Graff, promptFingerprint, type Event, type GraffOptions } from "./harness.ts";
 
 // ── Shared task shape ───────────────────────────────────────────────────
 
@@ -104,10 +104,10 @@ export interface AgentOptions extends Omit<SubagentSpec, "prompt"> {
    *  child's, which inherits the parent's provider verbatim — see
    *  subagent.zig's runSub: `.provider = ctx.provider`). */
   model?: string;
-  /** Passthrough to the spawned Harness. `yolo` defaults to true: these are
+  /** Passthrough to the spawned Graff process. `yolo` defaults to true: these are
    *  non-interactive, fully scripted dispatches with nothing to confirm. */
-  harness?: Pick<HarnessOptions, "binary" | "cwd" | "env" | "yolo" | "maxToolCalls" | "maxModelCalls" | "dedupeToolCalls" | "args">;
-  /** Injectable transport. Defaults to a shared `HarnessRunner`; tests
+  harness?: Pick<GraffOptions, "binary" | "cwd" | "env" | "yolo" | "maxToolCalls" | "maxModelCalls" | "dedupeToolCalls" | "args">;
+  /** Injectable transport. Defaults to a shared `GraffRunner`; tests
    *  substitute a fake so orchestration logic never needs a live binary. */
   runner?: AgentRunner;
   /** Attach this call to a `Run`'s budget/journal/concurrency instead of
@@ -189,9 +189,9 @@ function usageFromEvent(ev: Extract<Event, { type: "agent_usage" }>): AgentUsage
 
 /** Real `AgentRunner`: spawns a `graff --json` process per call and scripts
  *  it into exactly one `subagent` tool call (see the file header). */
-export class HarnessRunner implements AgentRunner {
+export class GraffRunner implements AgentRunner {
   async run(spec: SubagentSpec, opts: { model?: string; harness?: AgentOptions["harness"] } = {}): Promise<AgentResult> {
-    const h = new Harness({
+    const h = new Graff({
       ...opts.harness,
       model: opts.model,
       yolo: opts.harness?.yolo ?? true,
@@ -228,7 +228,7 @@ export class HarnessRunner implements AgentRunner {
   /** Drive one scripted turn, stopping as soon as the target tool's
    *  tool_result — and whatever agent_usage event preceded it — have been
    *  seen. Never waits for the dispatcher's own turn/attempt_completion. */
-  private async drive(h: Harness, prompt: string, toolName: string): Promise<{ result: AgentResult | null; usage: AgentUsage }> {
+  private async drive(h: Graff, prompt: string, toolName: string): Promise<{ result: AgentResult | null; usage: AgentUsage }> {
     let usage = { ...zeroUsage };
     let result: AgentResult | null = null;
     for await (const ev of h.chat(prompt)) {
@@ -243,7 +243,11 @@ export class HarnessRunner implements AgentRunner {
   }
 }
 
-export const defaultRunner: AgentRunner = new HarnessRunner();
+export const defaultRunner: AgentRunner = new GraffRunner();
+
+/** @deprecated Use {@link GraffRunner}. */
+export const HarnessRunner = GraffRunner;
+export type HarnessRunner = GraffRunner;
 
 export function backgroundResultRunning(text: string, id: number): boolean {
   return text.trimStart().startsWith(`[agent ${id}: running]`);

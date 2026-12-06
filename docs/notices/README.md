@@ -1,7 +1,7 @@
 # Notices
 
 Standing notes for anyone building a client on graff: the desktop app,
-[Harness](https://github.com/justrach/harness), and third-party ACP clients.
+[the CodeGraff app](https://github.com/justrach/nanoharness), and third-party ACP clients.
 
 ## Clients stay 1:1 with ACP
 

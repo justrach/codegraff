@@ -1,6 +1,6 @@
 # ACP client behavior and limits
 
-> Written against the desktop app that used to live in this repository. The desktop app is now [Harness](https://github.com/justrach/harness), which drives graff over the same ACP surface.
+> Written against the desktop app that used to live in this repository. The desktop app is now [the CodeGraff app](https://github.com/justrach/nanoharness), which drives graff over the same ACP surface.
 
 The live `graff acp` process speaks [ACP v1](https://agentclientprotocol.com/protocol/v1/overview). The desktop is its client: it sends prompts and renders `session/update` notifications. A streamed tool row is identified by `toolCallId`; updates change that row, and a new `content` array replaces its prior content. The turn ends when the original `session/prompt` request responds with a `stopReason`, including `cancelled` after cancellation. [Tool calls](https://agentclientprotocol.com/protocol/v1/tool-calls) and [prompt turns](https://agentclientprotocol.com/protocol/v1/prompt-turn) define those wire rules.
 

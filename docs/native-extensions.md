@@ -51,8 +51,8 @@ Nodes are `text` (`text`), `stat` (`label`, string `value`), `row`/`column`
 (`children`), and `button` (`label`, `action`). Each panel permits 64 nodes,
 depth 8, 8 KiB total text and a title of 1–120 bytes. Unknown node types are
 rejected; unknown fields are never interpreted. No HTML, scripts or arbitrary
-native methods are supported. Engine and Harness validators use the same JSON
-vectors in `src/extension_panel_vectors.json` and Harness's generated copy.
+native methods are supported. Engine and CodeGraff app validators use the same JSON
+vectors in `src/extension_panel_vectors.json` and the app's generated copy.
 
 `action` receives `{"action":"refresh"}` after an explicit UI click or operator
 CLI invocation of a button action declared in the current validated panel. It may return an updated
@@ -60,7 +60,7 @@ panel; the frontend refreshes the list afterward. Stateful plugins persist their
 own state explicitly; each callback is a bounded one-shot process.
 
 `graff extensions list --json` lists trusted panels, and
-`graff extensions invoke checks refresh` invokes a declared action. Harness's
+`graff extensions invoke checks refresh` invokes a declared action. The CodeGraff app's
 current Nano frontend exposes these through **Settings → Extensions**, scoped
 to the selected local project. Its daemon resolves registered project ownership
 before launching graff; arbitrary caller-supplied working directories are not

@@ -1,4 +1,4 @@
-# simple-harness SDKs
+# graff SDKs
 
 TypeScript (`ts/`) and Python (`py/`) clients that drive graff over its
 `--json` stdio protocol. **Both are auto-generated** — never hand-edit the
@@ -26,8 +26,8 @@ committed SDKs are stale, and publishes to npm/PyPI via OIDC trusted publishing
 Python:
 
 ```python
-from harness_sdk import Harness
-with Harness(yolo=True, model="gpt-5.5") as h:
+from harness_sdk import Graff
+with Graff(yolo=True, model="gpt-5.5") as h:
     print(h.ask("what is 2+2?"))
     for ev in h.chat("read foo.txt"):
         print(ev["type"], ev)
@@ -35,15 +35,15 @@ with Harness(yolo=True, model="gpt-5.5") as h:
 # replace or extend the system prompt (passes --system-prompt /
 # --append-system-prompt; the cwd AGENTS.md/HARNESS.md/CLAUDE.md project
 # file is still appended on top of a replaced prompt)
-with Harness(yolo=True, system_prompt="You are a code-review bot. Only report bugs.") as bot:
+with Graff(yolo=True, system_prompt="You are a code-review bot. Only report bugs.") as bot:
     print(bot.ask("review main.py"))
 ```
 
 TypeScript — the API mirrors [`@codegraff/sdk`](https://www.npmjs.com/package/@codegraff/sdk)
-(`runAgent` one-shot, `Harness.init` long-lived, `.session()`, `.chat()`/`.ask()`):
+(`runAgent` one-shot, `Graff.init` long-lived, `.session()`, `.chat()`/`.ask()`):
 
 ```ts
-import { Harness, runAgent } from "@codegraff/sdk"; // or "./harness.ts"
+import { Graff, runAgent } from "@codegraff/sdk"; // or "./harness.ts"
 
 // one-shot, streamed (parallel to codegraff's runAgent)
 for await (const ev of runAgent({ prompt: "summarize README.md", model: "gpt-5.5", yolo: true })) {
@@ -53,8 +53,8 @@ for await (const ev of runAgent({ prompt: "summarize README.md", model: "gpt-5.5
 }
 
 // long-lived, multi-turn (parallel to Graff.init / GraffSession)
-const harness = Harness.init({ model: "claude-opus-4-8", yolo: true });
-const session = harness.session();
+const graff = Graff.init({ model: "claude-opus-4-8", yolo: true });
+const session = graff.session();
 console.log(await session.ask("what files are here?"));
 console.log(await session.review("review HEAD against main")); // isolated + read-only
 for await (const ev of session.send("ask me a follow-up before continuing")) {
@@ -67,6 +67,8 @@ session.close();
 Options: `binary`, `cwd`, `env`, `model` (model name *or* provider id, e.g. `"codex"`),
 `yolo`, and raw `args`. `chat()`/`send()`/`ask()` accept a string or `{ prompt }`;
 `review()` runs an isolated read-only review turn with fresh model-visible history.
+`Harness`, `HarnessOptions`, `RemoteHarness`, and the other old names remain
+exported as deprecated aliases.
 
 ## Remote (edge runtimes — no local binary)
 
@@ -78,13 +80,13 @@ instead. Same method surface, same event stream:
 ```ts
 // fetch + Web Streams only — works on Cloudflare Workers, Deno, Bun,
 // browsers, and Node >= 18
-import { RemoteHarness, runAgentRemote } from "@codegraff/sdk/remote";
+import { RemoteGraff, runAgentRemote } from "@codegraff/sdk/remote";
 
 for await (const ev of runAgentRemote({ url: "https://my-bridge.example", token, yolo: true, prompt: "summarize README.md" })) {
   if (ev.type === "text") console.log(ev.text);
 }
 
-const h = RemoteHarness.init({ url: "http://127.0.0.1:8787", yolo: true });
+const h = RemoteGraff.init({ url: "http://127.0.0.1:8787", yolo: true });
 console.log(await h.ask("what files are here?"));
 console.log(await h.ask({
   prompt: "read the code in this image",
@@ -96,10 +98,10 @@ await h.close(); // graceful: the bridge EOFs the child's stdin
 ```python
 import base64
 from pathlib import Path
-from harness_sdk import RemoteHarness  # stdlib urllib only
+from harness_sdk import RemoteGraff  # stdlib urllib only
 
 png_base64 = base64.b64encode(Path("code.png").read_bytes()).decode()
-with RemoteHarness("http://127.0.0.1:8787", token="...", yolo=True) as h:
+with RemoteGraff("http://127.0.0.1:8787", token="...", yolo=True) as h:
     print(h.ask("read this image", images=[
         {"type": "image_base64", "media_type": "image/png", "data": png_base64},
     ]))
@@ -124,7 +126,7 @@ a replacement `graff serve` in the same workspace with the same name and it
 picks up from the last persisted turn.
 
 ```ts
-const h = RemoteHarness.init({ url, session: "nightly-run", yolo: true });
+const h = RemoteGraff.init({ url, session: "nightly-run", yolo: true });
 try {
   for await (const ev of h.chat("keep going")) console.log(ev.seq, ev.type);
 } catch {
@@ -133,7 +135,7 @@ try {
 ```
 
 ```python
-h = RemoteHarness(url, session="nightly-run", yolo=True)
+h = RemoteGraff(url, session="nightly-run", yolo=True)
 print(h.info)          # {'session_id': 'nightly-run', 'resumed': True, 'last_seq': 42}
 for ev in h.reconnect():
     print(ev["seq"], ev["type"])

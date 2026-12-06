@@ -33,13 +33,13 @@ If optional dependencies are disabled, the SDK falls back to `graff` on `PATH`.
 Development and custom builds can always set an explicit binary:
 
 ```ts
-const graff = Harness.init({ binary: "./zig-out/bin/graff" });
+const graff = Graff.init({ binary: "./zig-out/bin/graff" });
 ```
 
 ## Quick start
 
 ```ts
-import { Harness, runAgent } from "@codegraff/sdk";
+import { Graff, runAgent } from "@codegraff/sdk";
 
 // one-shot, streamed
 for await (const ev of runAgent({ prompt: "summarize README.md", model: "gpt-5.5", yolo: true })) {
@@ -49,8 +49,8 @@ for await (const ev of runAgent({ prompt: "summarize README.md", model: "gpt-5.5
 }
 
 // long-lived, multi-turn session
-const harness = Harness.init({ model: "claude-opus-4-8", yolo: true });
-const session = harness.session();
+const graff = Graff.init({ model: "claude-opus-4-8", yolo: true });
+const session = graff.session();
 console.log(await session.ask("what files are here?")); // returns final text
 const result = await session.askResult("summarize the changes");
 console.log(result.text, result.inputTokens, result.costUsd);
@@ -61,10 +61,11 @@ for await (const ev of session.send("ask me a follow-up before continuing")) {
 await session.close();
 ```
 
-`Harness.init` accepts `{ model, yolo, cwd, env, binary, systemPrompt,
+`Graff.init` accepts `{ model, yolo, cwd, env, binary, systemPrompt,
 maxToolCalls, maxModelCalls, dedupeToolCalls, args }`.
 `model` may be a model name **or** a provider id (e.g. `"codex"`, `"moonshot"`).
-Also exported: `MODELS` and `PROVIDERS`.
+Also exported: `MODELS` and `PROVIDERS`. `Harness` and `HarnessOptions` remain
+deprecated aliases of `Graff` and `GraffOptions`.
 
 ## Runtime controls and cancellation
 
@@ -86,7 +87,7 @@ await pending;      // rejects with the terminal cancellation error
 `askResult()` returns final text plus context, token, cache, cost, and provider-call
 usage. `ask()` remains the compatibility shorthand that returns only final text.
 The same controls, abort behavior, structured results, and out-of-band answers are
-available on `RemoteHarness`.
+available on `RemoteGraff`.
 
 ## Events
 
@@ -106,13 +107,13 @@ over HTTP with fetch + Web Streams (works on Cloudflare Workers, Deno, Bun,
 browsers, Node >= 18):
 
 ```ts
-import { RemoteHarness, runAgentRemote } from "@codegraff/sdk/remote";
+import { RemoteGraff, runAgentRemote } from "@codegraff/sdk/remote";
 
 for await (const ev of runAgentRemote({ url: "https://my-bridge.example", token, prompt: "summarize README.md" })) {
   if (ev.type === "text") console.log(ev.text);
 }
 
-const h = RemoteHarness.init({ url: "http://127.0.0.1:8787", token, yolo: true });
+const h = RemoteGraff.init({ url: "http://127.0.0.1:8787", token, yolo: true });
 console.log(await h.ask("what files are here?"));
 console.log(await h.ask({
   prompt: "read the code in this image",
@@ -125,7 +126,7 @@ await h.close();
 ```
 
 `images` are native provider vision parts, not text pasted into the prompt.
-They work on local `Harness` and edge-safe `RemoteHarness` turns and are
+They work on local `Graff` and edge-safe `RemoteGraff` turns and are
 validated against the selected model and the 16-image/3.7 MB-per-image limits.
 
 ## Managed sessions and opt-in traces
@@ -136,7 +137,7 @@ from another SDK process. `@codegraff/sdk/otel` adds optional content-free OTLP
 export. See [the managed-session guide](./MANAGED.md) for a short example,
 authentication, deployment requirements and explicit durability limits.
 
-Both `ManagedHarness` and `createWorkerAgent()` accept `observe: exporter.observe`
+Both `ManagedGraff` and `createWorkerAgent()` accept `observe: exporter.observe`
 from the same `createOtlpExporter()`. Flush explicitly after the turn (await it or
 use the Worker's `ctx.waitUntil`). Observer failures cannot fail or hold a turn
 open; no prompt, tool content or error body is exported.
@@ -145,8 +146,8 @@ For custom deployments or integrations, email **rach@standardharness.com**.
 
 ## Orchestration (#276): agent()/parallel()/pipeline(), budgets, resumable runs
 
-`@codegraff/sdk/orchestrate` is a deterministic scripting layer on top of the
-harness's `subagent`/`workflow` tools/`agent_output` — instead of asking the
+`@codegraff/sdk/orchestrate` is a deterministic scripting layer on top of graff's
+`subagent`/`workflow` tools/`agent_output`. Instead of asking the
 root model to decide, on its own judgement, to fan out, the SDK drives those
 tools programmatically:
 
@@ -194,7 +195,7 @@ concurrency/determinism guarantees (and their documented edges) for
 ## ACP (`graff acp`)
 
 A host that wants ACP v1 `session/update`s (thought / tool_call / text), not
-`--json` events, should spawn `graff acp` instead of `Harness`.
+`--json` events, should spawn `graff acp` instead of `Graff`.
 `@codegraff/sdk/acp` is the spawn plus JSON-RPC write/read:
 
 ```ts

@@ -98,14 +98,15 @@ try {
   npmRun(["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], consumer);
 
   const smoke = `
-import { Harness } from "@codegraff/sdk";
-import { ManagedHarness } from "@codegraff/sdk/managed";
+import { Graff, Harness } from "@codegraff/sdk";
+import { ManagedGraff, ManagedHarness } from "@codegraff/sdk/managed";
 import { createOtlpExporter } from "@codegraff/sdk/otel";
 import { createWorkerAgent } from "@codegraff/sdk/worker";
 import * as sandbox from "@codegraff/sdk/worker-sandbox";
-if ([ManagedHarness, createOtlpExporter, createWorkerAgent].some(value => typeof value !== "function") ||
+if (Harness !== Graff || ManagedHarness !== ManagedGraff) throw new Error("deprecated SDK aliases missing");
+if ([ManagedGraff, createOtlpExporter, createWorkerAgent].some(value => typeof value !== "function") ||
     Object.keys(sandbox).length === 0) throw new Error("missing packed SDK execution exports");
-const harness = Harness.init({ env: { ...process.env, PATH: process.env.CLEAN_PATH, Path: process.env.CLEAN_PATH, GRAFF_NO_TELEMETRY: "1" } });
+const harness = Graff.init({ env: { ...process.env, PATH: process.env.CLEAN_PATH, Path: process.env.CLEAN_PATH, GRAFF_NO_TELEMETRY: "1" } });
 try {
   ${suppliedBinary ? "await harness.setEffort(\"low\");" : "const text = await harness.ask(\"out-of-box\"); if (text !== \"user:out-of-box\") throw new Error(`unexpected reply: \${text}`);"}
 } finally {
@@ -129,9 +130,9 @@ console.log("packed SDK resolved and ran its optional native package with no gra
   nativeManifest.graffProtocol = "incompatible-test-version";
   await writeFile(nativeManifestPath, `${JSON.stringify(nativeManifest, null, 2)}\n`);
   await writeFile(join(consumer, "mismatch.mjs"), `
-import { Harness } from "@codegraff/sdk";
+import { Graff } from "@codegraff/sdk";
 try {
-  Harness.init({ env: { ...process.env, PATH: process.env.CLEAN_PATH, Path: process.env.CLEAN_PATH } });
+  Graff.init({ env: { ...process.env, PATH: process.env.CLEAN_PATH, Path: process.env.CLEAN_PATH } });
   throw new Error("expected protocol mismatch");
 } catch (error) {
   if (!String(error).includes("uses graff protocol incompatible-test-version")) throw error;

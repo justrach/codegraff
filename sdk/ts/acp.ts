@@ -5,7 +5,7 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 
-/** stdin/stdout piped; stderr inherited — same stdio as the generated Harness. */
+/** stdin/stdout piped; stderr inherited — same stdio as the generated Graff client. */
 type AcpChild = ChildProcessByStdio<Writable, Readable, null>;
 
 export const ACP_PROTOCOL_VERSION = 1;

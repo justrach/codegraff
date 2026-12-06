@@ -1,6 +1,6 @@
 # ACP permission ownership model
 
-> The desktop transport modeled here was the desktop app that used to live in this repository. The desktop app is now [Harness](https://github.com/justrach/harness); the server-side half of the model still describes `graff acp`.
+> The desktop transport modeled here was the desktop app that used to live in this repository. The desktop app is now [the CodeGraff app](https://github.com/justrach/nanoharness); the server-side half of the model still describes `graff acp`.
 
 `AcpPermissions.tla` checks the permission decision path across a server bridge and the desktop transport. The finite baseline has two worker generations. Both use the same saved session name and the same server request ID (`1`); their token atoms differ. This makes a stale desktop response meaningful even when ordinary ID and session checks would pass. The token atoms abstract unpredictable, distinct UUIDs, not their random number generator.
 

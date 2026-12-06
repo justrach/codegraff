@@ -39,7 +39,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sdk", "py"))
-from harness_sdk import Harness, prompt_fingerprint, verify_score  # noqa: E402
+from harness_sdk import Graff, prompt_fingerprint, verify_score  # noqa: E402
 from dgm_formal_gate import FormalGate  # noqa: E402
 
 ARCHIVE_DIR = os.path.join(".graff", "trajectories")
@@ -210,7 +210,7 @@ def main():
         child_env.update(gate.replay_env())
         child_env.pop("GRAFF_DGM_FORMAL_PIN", None)
         _replay_env = child_env
-    h = Harness(yolo=True, binary=gate.binary if gate else None, env=child_env,
+    h = Graff(yolo=True, binary=gate.binary if gate else None, env=child_env,
                 model=gate.main_model if gate else None)
     try:
         for gen in range(iters):

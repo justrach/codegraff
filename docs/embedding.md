@@ -8,9 +8,9 @@ below and does not provide full native CLI parity.
 | Host API | Wire | When |
 |---|---|---|
 | `graff acp` | ACP v1 JSON-RPC, one message per line | The host wants thought / tool / text `session/update`s (Zed, a product UI) |
-| `@codegraff/sdk` `Harness` | `graff --json` — JSON requests in, JSONL events out | The host wants our event types (`text`, `tool_call`, `turn`, …) |
+| `@codegraff/sdk` `Graff` | `graff --json` — JSON requests in, JSONL events out | The host wants our event types (`text`, `tool_call`, `turn`, …) |
 
-The desktop ACP host is [Harness](https://github.com/justrach/harness), which
+The desktop ACP host is [the CodeGraff app](https://github.com/justrach/nanoharness), which
 spawns `graff acp`. Mid-turn updates map onto thinking and tool
 chips (ADR [0032](adr/0032-acp-streams-mid-turn.md)). `graff serve` is not
 required.
@@ -98,13 +98,13 @@ await rpc("session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" 
 ## `@codegraff/sdk` — `graff --json`
 
 When the host wants graff's JSONL events instead of ACP, spawn through
-`Harness` (local) or `RemoteHarness` (`graff serve` over HTTP). Same agent
+`Graff` (local) or `RemoteGraff` (`graff serve` over HTTP). Same agent
 loop; different framing. See [`sdk/ts/README.md`](../sdk/ts/README.md).
 
 ```ts
-import { Harness } from "@codegraff/sdk";
+import { Graff } from "@codegraff/sdk";
 
-const session = Harness.init({ yolo: true, model: "gpt-5.5" }).session();
+const session = Graff.init({ yolo: true, model: "gpt-5.5" }).session();
 console.log(await session.ask("what files are here?"));
 console.log(await session.ask({
   prompt: "read the code in this image",
@@ -113,7 +113,7 @@ console.log(await session.ask({
 await session.close();
 ```
 
-The same `images` option works through edge-safe `RemoteHarness`: HTTP(S)
+The same `images` option works through edge-safe `RemoteGraff`: HTTP(S)
 URLs and base64 payloads stay native vision parts across `graff serve` rather
 than being flattened into prompt text.
 

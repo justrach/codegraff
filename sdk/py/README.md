@@ -14,7 +14,7 @@ pip install codegraff
 > but the importable module is `harness_sdk`:
 >
 > ```python
-> from harness_sdk import Harness
+> from harness_sdk import Graff
 > ```
 
 ### Prerequisite: the `graff` binary
@@ -26,14 +26,14 @@ curl -fsSL https://github.com/justrach/codegraff/releases/latest/download/instal
 ```
 
 If `graff` isn't on your `PATH`, point at it explicitly with the `binary`
-argument (`Harness(binary="./zig-out/bin/graff")`).
+argument (`Graff(binary="./zig-out/bin/graff")`).
 
 ## Quick start
 
 ```python
-from harness_sdk import Harness
+from harness_sdk import Graff
 
-with Harness(yolo=True, model="gpt-5.5") as h:
+with Graff(yolo=True, model="gpt-5.5") as h:
     # one-shot: ask() returns just the final text
     print(h.ask("what is 2+2?"))
 
@@ -45,11 +45,12 @@ with Harness(yolo=True, model="gpt-5.5") as h:
     print(h.review("review HEAD against main"))
 
 # replace or extend the system prompt
-with Harness(yolo=True, system_prompt="You are a code-review bot. Only report bugs.") as bot:
+with Graff(yolo=True, system_prompt="You are a code-review bot. Only report bugs.") as bot:
     print(bot.ask("review main.py"))
 ```
 
-`Harness` accepts `yolo`, `model`, `cwd`, `system_prompt`, `binary`, and more.
+`Graff` accepts `yolo`, `model`, `cwd`, `system_prompt`, `binary`, and more.
+`Harness` remains a deprecated alias.
 `model` may be a model name **or** a provider id (e.g. `"codex"`, `"moonshot"`).
 Also exported: `MODELS` and `PROVIDERS`.
 
@@ -72,9 +73,9 @@ and drive it over HTTP (stdlib `urllib` only):
 ```python
 import base64
 from pathlib import Path
-from harness_sdk import RemoteHarness
+from harness_sdk import RemoteGraff
 
-with RemoteHarness("http://127.0.0.1:8787", token="...", yolo=True) as h:
+with RemoteGraff("http://127.0.0.1:8787", token="...", yolo=True) as h:
     print(h.ask("what is 2+2?"))
     png = base64.b64encode(Path("code.png").read_bytes()).decode()
     print(h.ask("read the code in this image", images=[

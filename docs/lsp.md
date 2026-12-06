@@ -52,7 +52,7 @@ The optional native `lsp` tool supports `status`, `diagnostics`, `hover`,
 folded behind `load_tool_schemas` (or auto-loads on direct call, including in
 plan mode) and is advertised only when servers were configured at trusted session
 startup/adoption. Workers inherit eager access. The engine path is
-the same for line REPL, ACP/Harness, RLM calls, and inherited worker tools.
+the same for line REPL, ACP/the CodeGraff app, RLM calls, and inherited worker tools.
 `tool.use` policies on `lsp` and `--no-local-tools` also block execution.
 
 Positions use **1-based lines and 0-based UTF-16 character offsets**. Source
