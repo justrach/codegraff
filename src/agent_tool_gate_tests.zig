@@ -367,4 +367,28 @@ test "plan_mode routes git -C <checkout> read queries to scoped external approva
     try diff_obj.put(a, "command", .{ .string = diff_cmd });
     try std.testing.expect((try gate.gateTool(&agent, .{ .id = "g3", .name = "bash", .input = .{ .object = diff_obj } })) == null);
     try std.testing.expectEqual(@as(usize, 2), fixture.calls);
+
+    // Unsupported forms never prompt, even under an approved root, and say why.
+    const orchestrator = @import("orchestrator_mode.zig");
+    const saved_phase = orchestrator.g_phase;
+    defer orchestrator.g_phase = saved_phase;
+    for ([_]orchestrator.Phase{ .none, .planning }) |phase| {
+        orchestrator.g_phase = phase;
+        for ([_][]const u8{
+            "git -c diff.external=sh -C \"/tmp/My Checkout\" diff",
+            "git -C \"/tmp/My Checkout\" diff --ext-diff",
+            "git -C \"/tmp/My Checkout\" diff \"--output=/tmp/My Checkout/x.patch\"",
+        }) |cmd| {
+            var obj: std.json.ObjectMap = .empty;
+            try obj.put(a, "command", .{ .string = cmd });
+            const refused = (try gate.gateTool(&agent, .{ .id = "g4", .name = "bash", .input = .{ .object = obj } })).?;
+            try std.testing.expect(refused.is_error);
+            try std.testing.expect(std.mem.indexOf(u8, refused.text, "Git query form is not supported") != null);
+        }
+        var commit_obj: std.json.ObjectMap = .empty;
+        try commit_obj.put(a, "command", .{ .string = "git -C \"/tmp/My Checkout\" commit -m wip" });
+        const write = (try gate.gateTool(&agent, .{ .id = "g5", .name = "bash", .input = .{ .object = commit_obj } })).?;
+        try std.testing.expect(std.mem.indexOf(u8, write.text, "only read-only commands run") != null);
+    }
+    try std.testing.expectEqual(@as(usize, 2), fixture.calls);
 }
