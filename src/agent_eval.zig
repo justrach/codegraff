@@ -8,7 +8,7 @@ const Agent = @import("agent.zig").Agent;
 const ExecResult = @import("tools.zig").ExecResult;
 const ToolCtx = @import("tools.zig").ToolCtx;
 const ToolOutput = @import("tools.zig").ToolOutput;
-const parseEvalScore = @import("repl_glue.zig").parseEvalScore;
+const parseEvalScore = @import("eval_score.zig").parseEvalScore;
 const utf8Prefix = @import("util.zig").utf8Prefix;
 
 const scoring = @import("scoring.zig");
@@ -29,9 +29,11 @@ const orch_rows = @import("orchestration_rows.zig"); // the orchestration outcom
 const shapes = @import("shapes.zig");
 const failure_evidence = @import("failure_evidence.zig"); // a RED verdict is parked as escalation evidence
 const verify_fingerprint = @import("verify_fingerprint.zig"); // #412 no-progress guard: an unmoved worktree is not re-verified
+const eval_tally = @import("eval_tally.zig"); // ADR 0391: an exit-0 green over no tests, or over fewer than the baseline, is refused
 
 test {
     _ = @import("agent_eval_tests.zig");
+    _ = @import("eval_tally.zig"); // reached above through calls only, which analyse no tests
 }
 
 /// Run the configured --eval scoring command, append the result to the
@@ -101,16 +103,37 @@ pub fn runEval(self: *Agent, note: []const u8) !ExecResult {
     // the box instead of scraping nonsense off its summary line. An explicit
     // `score: N` line always wins; judges (runJudge) keep parse-only.
     const parsed = parseEvalScore(run.stdout) orelse parseEvalScore(run.stderr);
-    const exit_derived = parsed == null;
-    const det: ?f64 = parsed orelse if (exit_code == 0) @as(f64, 100) else @as(f64, 0);
+    // ADR 0391: the first eval that ran to an exit fixes what this command is.
+    // If it printed no score line it is a plain runner for the session, and a
+    // score line that shows up later (any test can print one) may lower the
+    // result but not raise it. A run that was killed fixes nothing.
+    if (self.eval_gate.plain == null and exit_code >= 0) self.eval_gate.plain = parsed == null;
+    const plain = self.eval_gate.plain orelse (parsed == null);
+    const exit_derived = parsed == null or plain;
+    // ADR 0391: an exit code says the runner was satisfied, not that it ran
+    // anything. When the score rides the exit code, read the runner's own
+    // summary: a green over zero executed tests, or over fewer than the first
+    // eval of this session ran, is not a pass (deleting or skipping the failing
+    // tests would otherwise go green). Output no recogniser understands leaves
+    // `tally` null and the gate open, so an unknown runner behaves as before.
+    // A capture cut at its cap keeps only the head, so its count can be short:
+    // it neither refuses nor sets the floor (only a whole-suite count does).
+    const tally: ?eval_tally.Tally = if (exit_derived) eval_tally.parseCapture(run.stdout, run.stderr, run.stdout_truncated or run.stderr_truncated) else null;
+    const gate = eval_tally.gate(tally, exit_code, self.eval_gate.floor);
+    if (self.eval_gate.floor == null) self.eval_gate.floor = eval_tally.floorFrom(tally);
+    if (gate != .ok) if (self.tracer) |tr| tr.note("eval", if (gate == .none_ran) "green refused: no tests ran" else "green refused: fewer tests ran than the baseline");
+    const det: ?f64 = eval_tally.score(plain, parsed, exit_code, gate);
+    const score_capped = if (parsed) |p| plain and p > det.? else false;
+    if (score_capped) if (self.tracer) |tr| tr.note("eval", "score line capped: this command was a plain runner at the first eval");
 
     // LLM-as-judge (--judge): an independent subagent inspects the actual
     // artifacts against the rubric and returns its own 0-100 score. Both
     // scores must clear the target, so the binding value is their min().
     // Skip the judge when the deterministic command itself produced no
     // score - fix that first rather than burn a judge run.
-    const judge: ?f64 = if (self.eval_judge != null and det != null) self.runJudge(self.eval_judge.?, run.stdout, note) else null;
-    const combined: ?f64 = if (self.eval_judge == null)
+    // A refused green is already a 0: no judge run is spent on it.
+    const judge: ?f64 = if (self.eval_judge != null and det != null and gate == .ok) self.runJudge(self.eval_judge.?, run.stdout, note) else null;
+    const combined: ?f64 = if (self.eval_judge == null or gate != .ok)
         det
     else if (det != null and judge != null)
         @min(det.?, judge.?)
@@ -301,13 +324,19 @@ pub fn runEval(self: *Agent, note: []const u8) !ExecResult {
 
     var aw: Io.Writer.Allocating = .init(self.arena);
     const w = &aw.writer;
-    if (combined) |s| {
+    if (gate != .ok) {
+        var refusal_buf: [512]u8 = undefined;
+        try w.print("eval #{d}: NOT ACCEPTED - {s} Completion is blocked. ", .{ self.eval_iter, eval_tally.refusal(&refusal_buf, gate, tally, self.eval_gate.floor) });
+    } else if (combined) |s| {
         if (self.eval_judge != null) {
             try w.print("eval #{d}: deterministic {d:.1} + judge {d:.1} -> {d:.1}/100 (best {d:.1}, target {d}). ", .{ self.eval_iter, det.?, judge.?, s, self.eval_best, self.eval_target });
         } else {
             try w.print("eval #{d}: score {d:.1}/100 (best {d:.1}, target {d}). ", .{ self.eval_iter, s, self.eval_best, self.eval_target });
         }
-        if (exit_derived) try w.writeAll("(Score derived from the command's exit code — its output had no score line; make it print `score: N` for finer grading.) ");
+        if (score_capped)
+            try w.writeAll("(The output carries a `score:` line, but this command printed none at this session's first eval, so it is scored as a test runner: the line can lower the result and cannot raise it above what the exit code allows.) ")
+        else if (parsed == null)
+            try w.writeAll("(Score derived from the command's exit code — its output had no score line; make it print `score: N` for finer grading.) ");
         if (met)
             try w.writeAll("TARGET MET - verifier gate is green; finish only if no workspace-changing tool runs after this eval.")
         else if (improved)

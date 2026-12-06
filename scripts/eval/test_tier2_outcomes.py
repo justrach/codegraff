@@ -60,6 +60,35 @@ class OutcomeIntegrity(unittest.TestCase):
         run.requests = []
         self.assertEqual([], tier2.evaluate(case, run, live=True))
 
+    def test_a_scripted_run_is_held_to_its_script(self):
+        # Only a negative assertion: before the rule this passed against any run.
+        case = {'script': [{'tool': 'bash', 'arguments': {}}, {'text': 'ok'}],
+                'assert': [{'no_event': {'type': 'tool_call', 'name': 'write_file'}}]}
+        run = tier2.Run([], [{}, {}], '', 0)
+        self.assertEqual([], tier2.evaluate(case, run))
+        run.requests = [{}, {}, {}]  # one call past the script got the filler reply
+        self.assertIn('filler reply', tier2.evaluate(case, run)[0])
+        run.requests = [{}]  # the run ended before the script did
+        self.assertIn('never requested', tier2.evaluate(case, run)[0])
+
+    def test_a_pinned_count_or_a_custom_model_replaces_the_script_rule(self):
+        script = [{'text': 'ok'}, {'tool': 'bash', 'arguments': {'command': 'echo must-not-run'}}]
+        run = tier2.Run([], [{}], '', 0)
+        self.assertEqual([], tier2.evaluate({'script': script, 'assert': [{'request_count': 1}]}, run))
+        self.assertEqual([], tier2.evaluate({'script': script, 'feedback_scenario': 'x'}, run))
+        self.assertEqual([], tier2.evaluate({'script': script, 'routing_reverse': False}, run))
+        # A live provider records no requests, so there is nothing to count.
+        self.assertEqual([], tier2.evaluate({'script': script}, run, live=True))
+
+    def test_failure_notes_name_refused_calls_and_filler_replies(self):
+        case = {'script': [{'tool': 'write_file', 'arguments': {}}]}
+        run = tier2.Run([{'type': 'tool_result', 'name': 'write_file', 'is_error': True, 'text': 'state already exists'},
+                         {'type': 'tool_result', 'name': 'bash', 'is_error': False, 'text': 'fine'}], [{}, {}], '', 0)
+        notes = tier2.failure_notes(case, run)
+        self.assertEqual(2, len(notes))
+        self.assertIn('write_file call returned an error: state already exists', notes[0])
+        self.assertIn('1 model call(s) ran past the script', notes[1])
+
 
 if __name__ == '__main__':
     unittest.main()

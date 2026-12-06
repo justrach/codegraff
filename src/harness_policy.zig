@@ -26,6 +26,7 @@ pub const global_lsp_dir = ".graff/lsp";
 pub const settings_write_refusal = "refused: " ++ settings_path ++ " is the harness's own policy file (approvals, hooks, pre-approvals) — a model never widens its own permissions. Ask the USER to change config, or proceed without this tool.";
 pub const global_lsp_write_refusal = "refused: " ++ global_lsp_dir ++ " is the harness's user-level LSP directory — a model never modifies configured language servers. Ask the USER to run `graff lsp setup` or edit config.";
 pub const git_metadata_refusal = "refused: .git metadata (config, hooks, refs) is read-only to file tools — run git commands in shell instead";
+pub const playbook_write_refusal = "refused: .graff/playbook.jsonl is the playbook ledger, appended only by the harness — a model never writes its own standing instructions (ADR 0392). Record an explicit user rule with note_constraint, which needs the user's exact words, or ask the USER to run /never.";
 
 /// Read-only basics plus the build, so subagents are useful out of the box.
 /// Deliberately excludes `find` (its -exec/-delete make it an exec tool, not
@@ -209,28 +210,44 @@ pub fn protectsGitMetadata(path: []const u8) bool {
     return false;
 }
 
-fn protectsGlobalLsp(trimmed: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, trimmed, "/\\");
+/// True when a `.graff` component of `path` is followed by `name` (or, with
+/// `prefix`, by a component that starts with it), in any letter case.
+fn underGraff(path: []const u8, name: []const u8, prefix: bool) bool {
+    var it = std.mem.tokenizeAny(u8, std.mem.trim(u8, path, " \t"), "/\\");
     var prev_graff = false;
     while (it.next()) |comp| {
         const clean = std.mem.trimEnd(u8, comp, ". ");
-        if (prev_graff and std.ascii.eqlIgnoreCase(clean, "lsp")) return true;
+        if (prev_graff and (if (prefix) std.ascii.startsWithIgnoreCase(clean, name) else std.ascii.eqlIgnoreCase(clean, name))) return true;
         prev_graff = std.ascii.eqlIgnoreCase(clean, ".graff");
     }
     return false;
 }
 
-/// Refusal message when `write_file` or `edit_file` targets `.harness/settings.json`,
-/// `.graff/lsp`, or `.git` internals, or null when the target is an ordinary file path.
+/// True when `path` names the playbook ledger or its `.corrupt` backup, under
+/// any directory. A record there is a standing instruction for every later
+/// session, so no file tool writes it (ADR 0392).
+pub fn protectsPlaybook(path: []const u8) bool {
+    return underGraff(path, "playbook.jsonl", true);
+}
+
+/// The same question for a shell command or a script body. Lexical: it stops
+/// the plain `echo ... >> .graff/playbook.jsonl`, not a command that hides the name.
+pub fn mentionsPlaybook(text: []const u8) bool {
+    return std.ascii.findIgnoreCase(text, "playbook.jsonl") != null;
+}
+
+/// Refusal message when `write_file` or `edit_file` targets `.harness/settings.json`, `.graff/lsp`,
+/// the playbook ledger, or `.git` internals, or null when the target is an ordinary file path.
 pub fn protectedWriteRefusal(path: []const u8) ?[]const u8 {
     const trimmed = std.mem.trim(u8, path, " \t");
+    if (protectsPlaybook(trimmed)) return playbook_write_refusal;
     if (std.mem.eql(u8, trimmed, settings_path) or
         std.mem.endsWith(u8, trimmed, "/" ++ settings_path) or
         std.mem.endsWith(u8, trimmed, "\\" ++ settings_path))
     {
         return settings_write_refusal;
     }
-    if (protectsGlobalLsp(trimmed)) return global_lsp_write_refusal;
+    if (underGraff(trimmed, "lsp", false)) return global_lsp_write_refusal;
     if (protectsGitMetadata(trimmed)) return git_metadata_refusal;
     return null;
 }

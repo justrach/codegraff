@@ -30,6 +30,7 @@ pub fn execBatch(ctx: ToolCtx, input: Value) !ToolOutput {
         return .{ .text = try std.fmt.allocPrint(gpa, "{s} is outside the working directory — edit_file stays inside it", .{raw_path}), .is_error = true };
     if (approvals.protectsGitMetadata(path) or approvals.symlinkEntersGitMetadata(ctx.io, path, ctx.agent_cwd))
         return .{ .text = try gpa.dupe(u8, approvals.git_metadata_refusal), .is_error = true };
+    if (approvals.protectsPlaybook(path)) return .{ .text = try gpa.dupe(u8, approvals.playbook_write_refusal), .is_error = true }; // ADR 0392
     const edits = input.object.get("edits") orelse return tools.missingArg(gpa, "edits");
     if (edits != .array) return .{ .text = try gpa.dupe(u8, "edits must be an array of edit span objects"), .is_error = true };
     const list = edits.array;

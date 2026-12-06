@@ -3,5 +3,8 @@
 /src/test_fixtures/*.txt text eol=lf
 /src/test_fixtures/*.tsv text eol=lf
 
+# Captured runner output; the Zig test splits it on LF-terminated markers.
+/src/testdata/*.txt text eol=lf
+
 # The wire fixtures verify the hash of this upstream release asset.
 /scripts/fixtures/acp-v2/schema.json text eol=lf
