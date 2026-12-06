@@ -76,7 +76,7 @@ pub const folded = [_][]const u8{
 /// `rlm` joins the stack while available (default); `--old` drops it so the
 /// structured-only catalog and the meta-tool listing stay unchanged.
 pub fn isFolded(name: []const u8) bool {
-    if (std.mem.eql(u8, name, "rlm")) return @import("rlm_spec.zig").available;
+    if (std.mem.eql(u8, name, "rlm")) return @import("rlm_spec.zig").available.load(.monotonic);
     // The workspace ships skills (its catalog is in the prompt): loading one
     // is the task's first step, so `skill` is not worth a load_tool_schemas trip.
     if (std.mem.eql(u8, name, "skill") and @import("skill_docs.zig").g_workspace_skills) return false;
@@ -162,7 +162,7 @@ pub fn noticeContext(_: u64, _: u64) bool {
 /// REPL or persistent bindings is a predictable discovery path without
 /// advertising it on every short task.
 pub fn noticeExplicit(text: []const u8) bool {
-    if (listed() or !@import("rlm_spec.zig").available) return false;
+    if (listed() or !@import("rlm_spec.zig").available.load(.monotonic)) return false;
     var words = std.mem.tokenizeAny(u8, text, " \t\r\n,.;:!?()[]{}\"'`");
     var saw = false;
     while (words.next()) |word| {
@@ -179,17 +179,17 @@ pub fn noticeExplicit(text: []const u8) bool {
 
 /// Folded-native listing: advertised whenever rlm is on (ADR 0140).
 pub fn listed() bool {
-    return @import("rlm_spec.zig").available;
+    return @import("rlm_spec.zig").available.load(.monotonic);
 }
 
 pub fn showcaseRlm() void {
-    if (!@import("rlm_spec.zig").available) return;
+    if (!@import("rlm_spec.zig").available.load(.monotonic)) return;
     g_showcased = true;
 }
 
 /// `--rlm` / `setFromCli(true)`: schema on the first catalog, sPTC live.
 pub fn showcaseFromCli() void {
-    if (!@import("rlm_spec.zig").available) return;
+    if (!@import("rlm_spec.zig").available.load(.monotonic)) return;
     g_showcased = true;
     g_cli_forced = true;
     markLoaded("rlm");
@@ -318,7 +318,7 @@ pub fn renderLoadedTail(s: *std.json.Stringify, kind: @import("provider.zig").Pr
     const Entry = struct { seq: usize, native: ?[]const u8 = null, external: ?mcp.Tool = null };
     var loaded: std.ArrayList(Entry) = .empty;
     for (loadedNames(), g_loaded_seq[0..g_loaded_len]) |name, seq| {
-        if (std.mem.eql(u8, name, "rlm") and @import("rlm_spec.zig").available) continue;
+        if (std.mem.eql(u8, name, "rlm") and @import("rlm_spec.zig").available.load(.monotonic)) continue;
         try loaded.append(out, .{ .seq = seq, .native = name });
     }
     for (mcp_tools) |m| if (mcp_schema_gate.policyDeferred(mcp_tools, m)) {
@@ -345,7 +345,7 @@ pub fn catalogSkips(name: []const u8) bool {
     if (!enabled) return false;
     // ADR 0140: when rlm is on, keep it on the catalog so the first turn
     // can use it. --old still hides. No batch-size or compactAt gate.
-    if (std.mem.eql(u8, name, "rlm") and @import("rlm_spec.zig").available) return false;
+    if (std.mem.eql(u8, name, "rlm") and @import("rlm_spec.zig").available.load(.monotonic)) return false;
     if (mcp_schema_gate.g_stable_catalog) return isFolded(name);
     return blocked(name);
 }

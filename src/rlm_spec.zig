@@ -12,8 +12,13 @@ const order = @import("rlm_order.zig");
 const ToolCtx = tools.ToolCtx;
 const ToolOutput = tools.ToolOutput;
 
-pub var available: bool = true;
-pub var run_host: ?*const fn (ToolCtx, spec_ptc.Call) ToolOutput = null;
+/// Atomic, like `run_host`: `rlm.sync` stores both on the root's streaming
+/// thread while subagents' streams read them on pool threads.
+pub var available: std.atomic.Value(bool) = .init(true);
+pub const HostFn = *const fn (ToolCtx, spec_ptc.Call) ToolOutput;
+/// Atomic: `rlm.sync` stores it on the streaming thread while host thunks
+/// launched earlier read it on pool threads.
+pub var run_host: std.atomic.Value(?HostFn) = .init(null);
 
 /// Cheap discovery while the full spec stays folded (ADR 0022). Startup
 /// splices this only while `available` (off under `--old`).
@@ -127,7 +132,7 @@ pub fn resetLive(gpa: Allocator, io: Io) void {
 }
 
 pub fn feedLive(ctx: ToolCtx, delta: []const u8) void {
-    if (!available or delta.len == 0) return;
+    if (!available.load(.monotonic) or delta.len == 0) return;
     live.mu.lockUncancelable(ctx.io);
     defer live.mu.unlock(ctx.io);
     liveInit(ctx.gpa);
@@ -198,12 +203,12 @@ fn resetUnlocked(gpa: Allocator, io: Io) void {
 }
 
 fn runHostThunk(ctx: ToolCtx, call: spec_ptc.Call) ToolOutput {
-    if (run_host) |f| return f(ctx, call);
+    if (run_host.load(.acquire)) |f| return f(ctx, call);
     return .{ .text = ctx.gpa.dupe(u8, "rlm: host not installed") catch &.{}, .is_error = true };
 }
 
 fn launchStmts(ctx: ToolCtx, stmts: []const []const u8) void {
-    if (run_host == null) return;
+    if (run_host.load(.acquire) == null) return;
     var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -221,7 +226,7 @@ fn launchStmts(ctx: ToolCtx, stmts: []const []const u8) void {
 }
 
 fn launchOne(ctx: ToolCtx, arena: Allocator, call: spec_ptc.Call) void {
-    if (run_host == null) return;
+    if (run_host.load(.acquire) == null) return;
     const key = call.key(arena) catch return;
     if (live.launched.contains(key) or live.done.contains(key)) return;
     const owned_key = ctx.gpa.dupe(u8, key) catch return;

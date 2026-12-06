@@ -51,6 +51,32 @@ class SuiteCountTests(unittest.TestCase):
         text = "Build Summary: 4/4 steps succeeded\n"
         self.assertIsNone(binary.suite_count_from_summary(text))
 
+    def test_an_extra_test_step_beside_a_fresh_suite_defers_to_the_artifact(self) -> None:
+        # The aggregate sums both steps (2080 + 9); it is not the suite.
+        text = (
+            "Build Summary: 9/9 steps succeeded; 2088/2089 tests passed (1 skipped)\n"
+            "+- run test 2079 pass, 1 skip (2080 total)\n"
+            "+- run test guard-alloc-tests 9 pass (9 total)\n"
+        )
+        self.assertIsNone(binary.suite_count_from_summary(text))
+
+    def test_a_fresh_extra_step_beside_a_cached_suite_is_not_the_suite(self) -> None:
+        # Only the small step ran; reading its 9 as the suite fails the ratchet.
+        text = (
+            "Build Summary: 9/9 steps succeeded; 9/9 tests passed\n"
+            "+- run test cached\n"
+            "+- run test guard-alloc-tests 9 pass (9 total)\n"
+        )
+        self.assertIsNone(binary.suite_count_from_summary(text))
+
+    def test_a_lone_fresh_suite_step_is_the_suite(self) -> None:
+        text = (
+            "Build Summary: 9/9 steps succeeded; 2079/2080 tests passed (1 skipped)\n"
+            "+- run test 2079 pass, 1 skip (2080 total) 2m14s MaxRSS:900M\n"
+            "+- run guard-alloc-tests success 120ms\n"
+        )
+        self.assertEqual(2080, binary.suite_count_from_summary(text))
+
     def test_passed_count_alone_is_not_the_suite(self) -> None:
         # The old sed took 2079 from 2079/2080. That is the bug.
         text = "Build Summary: 6/6 steps succeeded; 2079/2080 tests passed (1 skipped)\n"
