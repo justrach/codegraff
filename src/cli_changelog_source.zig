@@ -6,6 +6,11 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.94
+    \\  • --eval refuses a green that ran no tests, or fewer than the session's first eval ran (#1997).
+    \\  • A -p run with --eval and --until can score its work and finish (#1999).
+    \\  • Learned playbook items are screened before they are stored or shown; tools cannot write the ledger (#1997).
+    \\
     \\0.302.74.93
     \\  • Session transcripts keep every generation and line across rotation, rename and sweep; a deleted session's transcript is archived, not removed (#1995).
     \\  • Each transcript generation has a sidecar index, and subagent histories are recorded next to their root session (#1995).
