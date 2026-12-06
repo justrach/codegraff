@@ -1,0 +1,26 @@
+{
+  "task": "fastapi-deprecation-response-headers",
+  "model": "branch-swarm",
+  "label": "branch-swarm",
+  "patch_bytes": 47017,
+  "patch_sha256": "7d4fa24aee11b55ce415f3a8f245a86de0c56f374ea6ff23dfdc252743942666",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh75azsnb5eqs3mf4xm0zkzha582rvcd-v1.1",
+  "prepare_tail": "ytes)\n[verifier] Resetting files touched by test.patch\n[verifier] Applying test.patch\n[verifier] base pytest rc=1; new pytest rc=0 (nonzero on failing tests is normal; graded from XML)\n[verifier] ===== FAILURES (1) =====\n[verifier] \u2717 [p2p] tests.test_operations_signatures.test_signatures_consistency",
+  "verify_rc": 0,
+  "verify_tail": "ertised in the `Sunset` response header.')] = None\">.annotation\n    \n    tests/test_operations_signatures.py:20: AssertionError\nP2P 3133/3134 pass 1 fail; F2P 137/137 pass 0 fail; PARTIAL 0.9996942830938551; BINARY 0\n[verifier] reward.json={\"reward\": 0, \"f2p_total\": 137, \"f2p_passed\": 137, \"p2p_total\": 3134, \"p2p_passed\": 3133, \"f2p\": 1.0, \"p2p\": 0.9996809189534142, \"partial\": 0.9996942830938551}\n",
+  "reward": {
+    "reward": 0,
+    "f2p_total": 137,
+    "f2p_passed": 137,
+    "p2p_total": 3134,
+    "p2p_passed": 3133,
+    "f2p": 1.0,
+    "p2p": 0.9996809189534142,
+    "partial": 0.9996942830938551
+  },
+  "pass_": false,
+  "f2p": 1.0,
+  "p2p": 0.9996809189534142,
+  "partial": 0.9996942830938551,
+  "apply_failed": false
+}

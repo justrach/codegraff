@@ -1,0 +1,26 @@
+{
+  "task": "httpx-multipart-response-parsing",
+  "model": "branch-swarm",
+  "label": "branch-swarm",
+  "patch_bytes": 18277,
+  "patch_sha256": "94b7c56e8a36067fb6652308b4daf60175bba5ffea9fd9c6706ac7a799d1780e",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh7fr6f1yw1289ye5ttsfvaqen8319dq-v1.1",
+  "prepare_tail": "[verifier] model.patch applied (18277 bytes)\n[verifier] Resetting files touched by test.patch\n[verifier] Applying test.patch",
+  "verify_rc": 0,
+  "verify_tail": "........................                       [100%]\n------------------ generated xml file: /logs/verifier/new.xml ------------------\n122 passed in 0.15s\n===== grade =====\nP2P 1272/1272 pass 0 fail; F2P 122/122 pass 0 fail; PARTIAL 1.0; BINARY 1\n[verifier] reward.json={\"reward\": 1, \"f2p_total\": 122, \"f2p_passed\": 122, \"p2p_total\": 1272, \"p2p_passed\": 1272, \"f2p\": 1.0, \"p2p\": 1.0, \"partial\": 1.0}\n",
+  "reward": {
+    "reward": 1,
+    "f2p_total": 122,
+    "f2p_passed": 122,
+    "p2p_total": 1272,
+    "p2p_passed": 1272,
+    "f2p": 1.0,
+    "p2p": 1.0,
+    "partial": 1.0
+  },
+  "pass_": true,
+  "f2p": 1.0,
+  "p2p": 1.0,
+  "partial": 1.0,
+  "apply_failed": false
+}

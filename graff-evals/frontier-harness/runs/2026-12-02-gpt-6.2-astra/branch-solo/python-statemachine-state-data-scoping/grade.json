@@ -1,0 +1,26 @@
+{
+  "task": "python-statemachine-state-data-scoping",
+  "model": "branch-solo",
+  "label": "branch-solo",
+  "patch_bytes": 31868,
+  "patch_sha256": "585b682e623cc0a65e052327de61b94ac3878b8938e8db4b8f78b36a5f18be85",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh719np6e210pf8skawv132rw183pfyy-v1.1",
+  "prepare_tail": "stStateDataEdgeCases.test_transition_from_data_state_to_no_data_state[async]\n[verifier] \u2717 [f2p] tests.test_state_data.TestStateDataEdgeCases.test_transition_from_data_state_to_no_data_state[sync]\n[verifier] \u2717 [f2p] tests.test_state_data.TestStateDataValidation.test_state_without_data_backward_compat",
+  "verify_rc": 0,
+  "verify_tail": "se) = SM(model=Model(state=s1), state_field='state', configuration=['s1']).s1\n    \n    tests/test_state_data.py:428: AssertionError\nP2P 1286/1286 pass 0 fail; F2P 69/72 pass 3 fail; PARTIAL 0.9977908689248896; BINARY 0\n[verifier] reward.json={\"reward\": 0, \"f2p_total\": 72, \"f2p_passed\": 69, \"p2p_total\": 1286, \"p2p_passed\": 1286, \"f2p\": 0.9583333333333334, \"p2p\": 1.0, \"partial\": 0.9977908689248896}\n",
+  "reward": {
+    "reward": 0,
+    "f2p_total": 72,
+    "f2p_passed": 69,
+    "p2p_total": 1286,
+    "p2p_passed": 1286,
+    "f2p": 0.9583333333333334,
+    "p2p": 1.0,
+    "partial": 0.9977908689248896
+  },
+  "pass_": false,
+  "f2p": 0.9583333333333334,
+  "p2p": 1.0,
+  "partial": 0.9977908689248896,
+  "apply_failed": false
+}
