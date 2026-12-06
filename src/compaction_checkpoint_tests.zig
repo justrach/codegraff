@@ -413,6 +413,38 @@ test "a seat switch without a checkpoint leaves history and window untouched" {
     try expectJson(window_json, agent.messages.items);
 }
 
+test "a rejected opaque item that never cut history is dropped; a cut or canonical one is not" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var agent = f.agent();
+    agent.codex_ws = null;
+    agent.codex_prev_id = null;
+    agent.tracer = null;
+    agent.history_rewrites = 0;
+    const recovery = @import("agent_encrypted_recovery.zig");
+    var restores: u8 = 0;
+
+    // In-stream state minted after the input it summarizes, never cut to.
+    try agent.messages.appendSlice(try f.values("[{\"role\":\"user\",\"content\":\"exact input\"},{\"type\":\"compaction\",\"encrypted_content\":\"opaque-test\"},{\"role\":\"user\",\"content\":\"later\"}]"));
+    try std.testing.expect(recovery.recover(&agent, "could not be verified", "invalid_encrypted_content", &restores));
+    try expectJson("[{\"role\":\"user\",\"content\":\"exact input\"},{\"role\":\"user\",\"content\":\"later\"}]", agent.messages.items);
+    try std.testing.expectEqual(@as(u8, 1), restores);
+    try std.testing.expect(!recovery.recover(&agent, "could not be verified", "invalid_encrypted_content", &restores));
+
+    // A cut history without its checkpoint: the item is all that is left.
+    agent.messages.clearRetainingCapacity();
+    try agent.messages.appendSlice(try f.values("[{\"type\":\"compaction\",\"encrypted_content\":\"opaque-test\"},{\"role\":\"user\",\"content\":\"later\"}]"));
+    try std.testing.expect(!recovery.recover(&agent, "could not be verified", "invalid_encrypted_content", &restores));
+    try std.testing.expectEqual(@as(usize, 2), agent.messages.items.len);
+
+    // A canonical window keeps only part of its input before the item.
+    agent.messages.clearRetainingCapacity();
+    try agent.messages.appendSlice(try f.values("[{\"role\":\"user\",\"content\":\"retained\"},{\"type\":\"compaction\",\"encrypted_content\":\"opaque-test\"}]"));
+    agent.compaction_window = try .canonical(agent.gpa, agent.messages.items);
+    try std.testing.expect(!recovery.recover(&agent, "could not be verified", "invalid_encrypted_content", &restores));
+    try std.testing.expectEqual(@as(usize, 2), agent.messages.items.len);
+}
+
 test "#1833 cross-format applyProviderInner expands checkpoint before translating history" {
     var f = try Fixture.init();
     defer f.deinit();

@@ -24,6 +24,7 @@ const task = "Refactor src/foo.zig and src/bar.zig to add timeout support and ru
 
 test { // main.zig's test root is at its line cap; carry the hand-off evidence tests in from here
     _ = @import("orchestrator_handoff_evidence_tests.zig");
+    _ = @import("orchestrator_seat_portable_tests.zig");
 }
 
 const Saved = struct {
