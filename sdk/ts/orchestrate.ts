@@ -8,7 +8,7 @@
 // `workflow` tool call.
 //
 // ── How agent() gets determinism out of an LLM loop ─────────────────────
-// Each `agent()` call spawns its own short-lived `harness --json` process
+// Each `agent()` call spawns its own short-lived `graff --json` process
 // (idiomatic to this SDK's existing style — see runAgent in harness.ts) with
 // its system prompt replaced by DISPATCH_SYSTEM_PROMPT: a rigid instruction
 // to call exactly one named tool with an exact, SDK-supplied JSON input and

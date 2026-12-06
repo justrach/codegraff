@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Demo of the generated Python SDK driving a real `harness --json` subprocess.
+"""Demo of the generated Python SDK driving a real `graff --json` subprocess.
 
 Shows what an SDK consumer does:
   1. `ask()`          — one-shot, just the final text
