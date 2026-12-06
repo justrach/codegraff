@@ -22,6 +22,10 @@ const testAgentFor = @import("agent_request_body_responses.zig").testAgentFor;
 
 const task = "Refactor src/foo.zig and src/bar.zig to add timeout support and run zig build test";
 
+test { // main.zig's test root is at its line cap; carry the hand-off evidence tests in from here
+    _ = @import("orchestrator_handoff_evidence_tests.zig");
+}
+
 const Saved = struct {
     mode: orchestrator.Mode,
     phase: orchestrator.Phase,
