@@ -53,7 +53,10 @@ pub const Summary = struct { size: u64 = 0, lines: usize = 0, torn: bool = false
 pub fn scan(io: Io, base: Io.Dir, path: []const u8, start: u64, first_number: usize, ctx: anytype, comptime visit: fn (@TypeOf(ctx), Line) void) ScanError!Summary {
     const f = base.openFile(io, path, .{}) catch |err| return if (err == error.FileNotFound) error.Missing else error.Unreadable;
     defer f.close(io);
-    const size = (f.stat(io) catch return error.Unreadable).size;
+    const stat = f.stat(io) catch return error.Unreadable;
+    // Windows opens a directory as a file and reports it empty.
+    if (stat.kind == .directory) return error.Unreadable;
+    const size = stat.size;
     var buf: [chunk_bytes]u8 = undefined;
     var st: LineState = .{ .offset = start, .number = first_number };
     var pos: u64 = start;
