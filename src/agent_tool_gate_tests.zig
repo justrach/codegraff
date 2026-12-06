@@ -362,3 +362,75 @@ test "plan_mode permits declared read_only MCP tools with normal consent and blo
     const sub_blocked = (try gate.gateTool(&agent, .{ .id = "m-sub-rw", .name = "mcp__srv__mutate_state", .input = .{ .object = .empty } })).?;
     try std.testing.expect(sub_blocked.is_error);
 }
+
+test "plan_mode routes git -C <checkout> read queries to scoped external approval (#1993)" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Fixture = struct {
+        calls: usize = 0,
+        decision: @import("engine_permission.zig").Decision = .deny,
+        fn ask(ptr: *anyopaque, _: std.Io, _: @import("engine_permission.zig").Request) @import("engine_permission.zig").Decision {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.calls += 1;
+            return self.decision;
+        }
+    };
+    var fixture: Fixture = .{};
+    var approvals: Approvals = .{};
+    defer {
+        for (approvals.plan_read_roots.items) |r| gpa.free(r);
+        approvals.plan_read_roots.deinit(gpa);
+    }
+    const saved_plan = main_mod.plan_mode;
+    defer main_mod.plan_mode = saved_plan;
+    main_mod.plan_mode = true;
+    var agent: Agent = .{ .gpa = gpa, .arena = a, .io = io, .client = undefined, .provider = .{ .id = "fixture", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "fixture", .context = 1000 }, .messages = .init(a), .sub = false, .label = "root", .out = null, .approvals = &approvals, .permission = .{ .ctx = &fixture, .request = Fixture.ask } };
+    defer agent.tools_used.deinit(gpa);
+    const status_cmd = "git -C \"/tmp/My Checkout\" status --short --branch";
+    const diff_cmd = "git -C \"/tmp/My Checkout\" diff HEAD -- src/styles.css";
+
+    var status_obj: std.json.ObjectMap = .empty;
+    try status_obj.put(a, "command", .{ .string = status_cmd });
+    const declined = (try gate.gateTool(&agent, .{ .id = "g1", .name = "bash", .input = .{ .object = status_obj } })).?;
+    try std.testing.expectEqual(@as(usize, 1), fixture.calls);
+    try std.testing.expect(declined.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, declined.text, "outside the project was declined") != null);
+
+    fixture.decision = .allow_once;
+    try std.testing.expect((try gate.gateTool(&agent, .{ .id = "g2", .name = "bash", .input = .{ .object = status_obj } })) == null);
+    try std.testing.expectEqual(@as(usize, 2), fixture.calls);
+    try std.testing.expect(approvals.consumePlanReadOnce(io, &agent, "g2", status_cmd));
+
+    try approvals.approvePlanRead(io, gpa, status_cmd);
+    var diff_obj: std.json.ObjectMap = .empty;
+    try diff_obj.put(a, "command", .{ .string = diff_cmd });
+    try std.testing.expect((try gate.gateTool(&agent, .{ .id = "g3", .name = "bash", .input = .{ .object = diff_obj } })) == null);
+    try std.testing.expectEqual(@as(usize, 2), fixture.calls);
+
+    // Unsupported forms never prompt, even under an approved root, and say why.
+    const orchestrator = @import("orchestrator_mode.zig");
+    const saved_phase = orchestrator.g_phase;
+    defer orchestrator.g_phase = saved_phase;
+    for ([_]orchestrator.Phase{ .none, .planning }) |phase| {
+        orchestrator.g_phase = phase;
+        for ([_][]const u8{
+            "git -c diff.external=sh -C \"/tmp/My Checkout\" diff",
+            "git -C \"/tmp/My Checkout\" diff --ext-diff",
+            "git -C \"/tmp/My Checkout\" diff \"--output=/tmp/My Checkout/x.patch\"",
+        }) |cmd| {
+            var obj: std.json.ObjectMap = .empty;
+            try obj.put(a, "command", .{ .string = cmd });
+            const refused = (try gate.gateTool(&agent, .{ .id = "g4", .name = "bash", .input = .{ .object = obj } })).?;
+            try std.testing.expect(refused.is_error);
+            try std.testing.expect(std.mem.indexOf(u8, refused.text, "Git query form is not supported") != null);
+        }
+        var commit_obj: std.json.ObjectMap = .empty;
+        try commit_obj.put(a, "command", .{ .string = "git -C \"/tmp/My Checkout\" commit -m wip" });
+        const write = (try gate.gateTool(&agent, .{ .id = "g5", .name = "bash", .input = .{ .object = commit_obj } })).?;
+        try std.testing.expect(std.mem.indexOf(u8, write.text, "only read-only commands run") != null);
+    }
+    try std.testing.expectEqual(@as(usize, 2), fixture.calls);
+}

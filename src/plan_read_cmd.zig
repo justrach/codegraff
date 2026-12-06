@@ -216,19 +216,58 @@ fn isReadOnlyGhArgv(argv: []const []const u8) bool {
     return true;
 }
 
+const git_read_verbs = [_][]const u8{ "status", "diff", "log", "show" };
+
+/// Index of the subcommand in `git [-C <dir>] <verb> ...`. Only one `-C` with a
+/// separate, non-option directory is a recognised selector; every other global
+/// option (`-c`, `--git-dir`, `--work-tree`, `--exec-path`, …) leaves the
+/// option itself at the returned index, so it never matches a read verb.
+fn gitVerbIndex(argv: []const []const u8) usize {
+    if (argv.len < 4 or !std.mem.eql(u8, argv[1], "-C")) return 1;
+    const dir = argv[2];
+    if (dir.len == 0 or dir[0] == '-') return 1;
+    return 3;
+}
+
+fn isReadOnlyGitArgv(argv: []const []const u8) bool {
+    if (argv.len < 2 or !std.mem.eql(u8, argv[0], "git")) return false;
+    const verb = gitVerbIndex(argv);
+    if (verb >= argv.len or !inList(argv[verb], &git_read_verbs)) return false;
+    for (argv[verb + 1 ..]) |tok| {
+        if (std.mem.eql(u8, tok, "--output") or std.mem.startsWith(u8, tok, "--output=") or
+            std.mem.eql(u8, tok, "--ext-diff") or std.mem.eql(u8, tok, "--textconv"))
+            return false;
+    }
+    return true;
+}
+
+/// True when a parseable command names a read-only Git query in a form
+/// `isReadOnlyGitArgv` does not accept (extra global options, a repeated
+/// selector, an output file or external diff). Only picks the refusal text.
+pub fn unsupportedGitQuery(cmd: []const u8) bool {
+    var parsed: Parsed = undefined;
+    if (!parse(cmd, &parsed)) return false;
+    for (0..parsed.seg_len) |i| {
+        const argv = parsed.slice(i);
+        if (!std.mem.eql(u8, argv[0], "git") or isReadOnlyGitArgv(argv)) continue;
+        var j: usize = 1;
+        while (j < argv.len and argv[j].len > 0 and argv[j][0] == '-') : (j += 1) {
+            if (inList(argv[j], &.{ "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env" })) j += 1;
+        }
+        if (j < argv.len and inList(argv[j], &git_read_verbs)) return true;
+    }
+    return false;
+}
+
+pub const unsupported_git_planning = "orchestrator Phase 1 planning: this Git query form is not supported, so it was not run. Supported: git [-C <dir>] status|diff|log|show, without other global options (-c, --git-dir, --work-tree, …), --output, --ext-diff or --textconv. Rewrite it in that form, or include it in exit_plan_mode(plan) for Phase 2.";
+pub const unsupported_git_plan = "plan mode is on: this Git query form is not supported, so it was not run. Supported: git [-C <dir>] status|diff|log|show, without other global options (-c, --git-dir, --work-tree, …), --output, --ext-diff or --textconv. Rewrite it in that form, or put it in the plan instead.";
+
 fn segmentAllowed(argv: []const []const u8) bool {
     if (argv.len == 0) return false;
     const verb = argv[0];
     if (std.mem.eql(u8, verb, "pdftotext")) return isStdoutPdfToTextArgv(argv);
     if (std.mem.eql(u8, verb, "gh")) return isReadOnlyGhArgv(argv);
-    if (std.mem.eql(u8, verb, "git")) {
-        if (argv.len < 2 or !inList(argv[1], &.{ "status", "diff", "log", "show" })) return false;
-        for (argv[2..]) |tok| {
-            if (std.mem.eql(u8, tok, "--output") or std.mem.startsWith(u8, tok, "--output=") or std.mem.eql(u8, tok, "--ext-diff"))
-                return false;
-        }
-        return true;
-    }
+    if (std.mem.eql(u8, verb, "git")) return isReadOnlyGitArgv(argv);
     if (!inList(verb, &.{ "ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "which", "file" })) return false;
     if (std.mem.eql(u8, verb, "rg") or std.mem.eql(u8, verb, "grep")) {
         for (argv[1..]) |tok| {
@@ -364,6 +403,69 @@ test "quoted alternation, read-only pipelines, and gh read queries pass safely (
         try std.testing.expect(!inCwdAllowed(bad));
         try std.testing.expect(!externalAllowed(bad));
     }
+}
+
+test "git -C <checkout> status and diff reach scoped external approval (#1993)" {
+    try std.testing.expect(externalAllowed("git -C /tmp/other status --short --branch"));
+    try std.testing.expect(externalAllowed("git -C /tmp/other diff HEAD -- src/styles.css"));
+    try std.testing.expect(externalAllowed("git -C \"/tmp/My Checkout\" status --short --branch"));
+    try std.testing.expect(!inCwdAllowed("git -C /tmp/other status --short --branch"));
+    const roots: []const []const u8 = &.{"/tmp/My Checkout"};
+    try std.testing.expect(planReadMatch("git -C \"/tmp/My Checkout\" diff HEAD -- src/styles.css", roots));
+    try std.testing.expect(!planReadMatch("git -C /tmp/other status", roots));
+}
+
+test "git -C selector admits only read-only queries; globals, writes and smuggling stay out (#1993)" {
+    for ([_][]const u8{
+        "git -C /tmp/other log --oneline -5",
+        "git -C /tmp/other show HEAD --stat",
+        "git -C ~/other diff --stat | head -n 20",
+        "git -C ../other status",
+    }) |ok| try std.testing.expect(externalAllowed(ok));
+    try std.testing.expect(inCwdAllowed("git -C sub status --short"));
+    try std.testing.expect(!unsupportedGitQuery("git -C /tmp/other status"));
+
+    for ([_][]const u8{
+        "git -c core.pager=sh -C /tmp/other status",
+        "git -C /tmp/other -c diff.external=sh diff",
+        "git --git-dir=/tmp/other/.git status",
+        "git --work-tree /tmp/other status",
+        "git --exec-path=/tmp/bin -C /tmp/other status",
+        "git -C /tmp/a -C /tmp/b status",
+        "git -C --git-dir=/tmp/x status",
+        "git -C \"\" status",
+        "git -C /tmp/other -- status",
+        "git --no-pager -C /tmp/other log",
+        "git -C /tmp/other diff --output=/tmp/patch.txt",
+        "git -C /tmp/other diff --output /tmp/patch.txt",
+        "git -C /tmp/other diff --ext-diff",
+        "git -C /tmp/other log -p --textconv",
+    }) |bad| {
+        try std.testing.expect(!externalAllowed(bad));
+        try std.testing.expect(!inCwdAllowed(bad));
+        try std.testing.expect(unsupportedGitQuery(bad));
+    }
+    for ([_][]const u8{
+        "git -C /tmp/other commit -m status",
+        "git -C /tmp/other update-index --refresh",
+        "git -C /tmp/other checkout -- .",
+        "git -C /tmp/other",
+        "GIT_EXTERNAL_DIFF=sh git -C /tmp/other diff",
+        "git -C /tmp/other status; rm -rf /tmp/other",
+        "git -C /tmp/other status && touch x",
+        "git -C /tmp/other status > out.txt",
+        "git -C /tmp/other status | sh",
+        "git -C \"$HOME/other\" status",
+        "git -C `pwd` status",
+    }) |bad| {
+        try std.testing.expect(!externalAllowed(bad));
+        try std.testing.expect(!inCwdAllowed(bad));
+        try std.testing.expect(!unsupportedGitQuery(bad));
+    }
+    const roots: []const []const u8 = &.{"/tmp/other"};
+    try std.testing.expect(!planReadMatch("git -C /tmp/other diff -- ../../etc/passwd", roots));
+    try std.testing.expect(!planReadMatch("git -C /tmp/other-sibling status", roots));
+    try std.testing.expect(!planReadMatch("git -C /tmp/other/../secret status", roots));
 }
 
 test "collectEscapingPaths and planReadMatch handle quoted external paths with spaces" {
