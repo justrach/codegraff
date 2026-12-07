@@ -1,4 +1,4 @@
-# 0395. `chatgpt/` is the ChatGPT plan; a signed-in plan outranks an OpenAI API key
+# 0396. `chatgpt/` is the ChatGPT plan; a signed-in plan outranks an OpenAI API key
 
 Status: accepted 2026-12-03
 

@@ -128,7 +128,7 @@ pub const provider_specs = [_]ProviderSpec{
     // `graff login chatgpt`, sent to the public Responses endpoint. Before
     // codex on purpose: it is the primary ChatGPT route (ADR 0229). A signed-in
     // plan also outranks a stored OpenAI API key for the same bare model id
-    // (ADR 0395); `chatgpt/` is that route, `openai/` stays the API key.
+    // (ADR 0396); `chatgpt/` is that route, `openai/` stays the API key.
     .{ .id = "chatgpt-new", .display_name = "ChatGPT plan (new sign-in)", .kind = .responses, .auth = .bearer, .url = "https://api.openai.com/v1/responses", .env_key = "CHATGPT_NEW_DISABLED", .default_model = "gpt-6.1-sol", .login = .chatgpt_browser, .sub_login = true, .catalog = .openai, .models_url = "https://api.openai.com/v1/models?client_version=0.170.0" },
     // codex: ChatGPT login via the Responses API. Its "key" isn't an env var
     // — it's the OAuth access token read from CODEX_HOME/auth.json at startup
@@ -156,7 +156,7 @@ pub fn specAt(index: usize) ?ProviderSpec {
 
 /// `chatgpt` is a model-prefix alias for the ChatGPT subscription route
 /// (`chatgpt-new`). Login names like `openai` stay login-only: `openai/`
-/// remains the API-key route (ADR 0395).
+/// remains the API-key route (ADR 0396).
 pub fn canonicalId(id: []const u8) []const u8 {
     return if (std.ascii.eqlIgnoreCase(id, "chatgpt")) "chatgpt-new" else id;
 }
@@ -455,7 +455,7 @@ pub const Keys = struct {
             return keys.build(specFor("kimi") orelse return error.MissingKey, kimi_key, native);
         };
         // A signed-in ChatGPT plan outranks a stored OpenAI API key for the
-        // same bare model id (ADR 0395). openai sits earlier in spec order, so
+        // same bare model id (ADR 0396). openai sits earlier in spec order, so
         // without this the API-key route would win. Explicit `openai/` still
         // goes through providerById and keeps the key.
         if (keys.chatgptPlanSeat(model)) |p| return p;
