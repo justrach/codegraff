@@ -61,9 +61,9 @@ pub fn runCommand(self: *Model, line: []const u8) void {
     } else if (std.mem.eql(u8, cmd, "/refresh")) {
         self.push(.info, "run `graff refresh` or use `/refresh` in the main `graff` session to pull live provider model catalogs") catch {};
     } else if (eqlAny(cmd, &.{ "/effort", "/reasoning" })) {
-        const normalized = if (std.mem.eql(u8, arg, "med")) "medium" else if (std.mem.eql(u8, arg, "extra") or std.mem.eql(u8, arg, "extra-high") or std.mem.eql(u8, arg, "extra high")) "xhigh" else arg;
+        const normalized = if (std.mem.eql(u8, arg, "med")) "medium" else if (std.mem.eql(u8, arg, "extra") or std.mem.eql(u8, arg, "extra-high") or std.mem.eql(u8, arg, "extra high")) "xhigh" else if (std.mem.eql(u8, arg, "off") or std.mem.eql(u8, arg, "minimal")) "none" else arg;
         self.effort = std.meta.stringToEnum(repl.Effort, normalized) orelse {
-            self.push(.info, "usage: /effort low|medium|high|xhigh|max|ultra") catch {};
+            self.push(.info, "usage: /effort none|low|medium|high|xhigh|max|ultra") catch {};
             return;
         };
         self.pushFmt(.info, "reasoning effort: {s}", .{@tagName(self.effort)}) catch {};
