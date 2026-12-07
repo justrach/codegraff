@@ -237,6 +237,7 @@ pub const Agent = struct {
     compact_backoff: @import("compact_backoff.zig").Backoff = .{}, // #1686: compactions that bought no room
     empty_completion_retries: u8 = 0, // degenerate empty completions re-asked this turn (agent_empty_completion.zig)
     length_cutoffs: u8 = 0, // cut-off or runaway replies rewound this turn (agent_length_cutoff.zig)
+    length_effort_override: ?ReasoningEffort = null,
     named_work_nudges: u8 = 0, // named-file / zero-tool nudge this turn (named_work.zig)
     named_work_task: []const u8 = "", // this turn's user text; arena-owned, never a child pointer
     named_work_settled: []const u8 = "", // mention already nudged or tooled
