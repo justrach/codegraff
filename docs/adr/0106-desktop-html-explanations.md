@@ -2,6 +2,8 @@
 
 Status: accepted
 
+Note: the in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was removed on 2026-09-27. The current desktop is the CodeGraff app in `justrach/nanoharness`. This record is kept for history.
+
 The desktop MCP adapter exposes `create_html` through ordinary deferred tool
 discovery. Each call validates and saves a private immutable title/source snapshot
 and returns an opaque result reference. Live ACP, ordinary result decoding and

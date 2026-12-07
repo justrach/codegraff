@@ -2,6 +2,8 @@
 
 Status: accepted for the local desktop trial
 
+Note: the in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was removed on 2026-09-27. The current desktop is the CodeGraff app in `justrach/nanoharness`. This record is kept for history.
+
 ## Decision
 
 Desktop profiling is off by default, bounded to ten minutes, and callable

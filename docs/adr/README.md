@@ -7,6 +7,8 @@ context that forced it, what was decided, and what it costs.
 **Start here.** The index below gives you the rule in one line; open the
 record only when you need the evidence or the edge cases.
 
+The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was removed on 2026-09-27. The current desktop is the CodeGraff app in [justrach/nanoharness](https://github.com/justrach/nanoharness). Desktop ADRs below are historical and are kept so the old identity and update rules stay recorded.
+
 ## Index
 
 | ADR | The rule |

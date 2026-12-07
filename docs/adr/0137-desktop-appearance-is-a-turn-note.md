@@ -2,6 +2,8 @@
 
 Status: accepted 2026-09-17
 
+Note: the in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was removed on 2026-09-27. The current desktop is the CodeGraff app in `justrach/nanoharness`. This record is kept for history.
+
 ## Context
 
 `render_html` snapshots run in an opaque origin (ADR 0107), so they cannot read
