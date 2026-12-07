@@ -378,7 +378,7 @@ fn resolveProviderRequest(keys: *Keys, arena: Allocator, query: []const u8) !Pro
             if (mdl.len == 0) return error.InvalidModel;
             if (!localProviderUrl(spec.url) and !catalog_selection.acceptsExplicitModel(spec, mdl)) return error.InvalidModel;
             const m = try arena.dupe(u8, mdl);
-            return keys.providerById(pid, m);
+            return keys.providerById(spec.id, m);
         }
     }
 
