@@ -470,3 +470,10 @@ fn throughClose(src: []const u8) ?[]const u8 {
     const end = if (lf) |a| (if (cr) |b| @min(a, b) else a) else cr orelse return null;
     return src[0..end];
 }
+
+test "throughClose finds a function that ends in CRLF" {
+    const src = "fn f() void {\r\n    return;\r\n}\r\nnext";
+    const body = throughClose(src) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.endsWith(u8, body, "return;"));
+    try std.testing.expect(std.mem.indexOf(u8, body, "next") == null);
+}
