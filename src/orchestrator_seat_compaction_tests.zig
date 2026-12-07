@@ -279,7 +279,7 @@ const Script = struct {
             try root.ensureRootTools(root.provider.kind);
             planner_estimate[round] = root.fullRequestEstimateTokens();
             const body = try root.buildBody(null, false, true, true);
-            defer std.testing.allocator.free(body);
+            defer root.gpa.free(body);
             if (carriesForeignBlob(body, root.provider.model)) planner_foreign = true;
             orchestrator.g_handoff_plan = "edit src/foo.zig and src/bar.zig, then run zig build test";
             return "planned";
@@ -349,18 +349,22 @@ fn makeRoot(a: Allocator, client: *std.http.Client, url: []const u8, session: []
     root.provider.url = url;
     root.provider.context = 4_000_000;
     root.client = client;
+    // The writer thread must not share std.testing.allocator.
+    root.gpa = std.heap.smp_allocator;
     root.session_name = session;
     root.tracer = null;
     return root;
 }
 
 test "#1906: a seat round trip keeps the executor's compaction and the next hand-off does not recompact" {
+    @import("session_writer.zig").resetForTest();
     const io = std.testing.io;
     const saved = Saved.save();
     defer saved.restore();
     setGlobals();
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
+    defer @import("session_writer.zig").resetForTest();
     const a = arena_state.allocator();
     var sd = try SessionDir.init();
     defer sd.deinit();
@@ -429,12 +433,14 @@ test "#1906: a seat round trip keeps the executor's compaction and the next hand
 }
 
 test "#1906 control: a low-context conversation switches seats with no compaction and no checkpoint restore" {
+    @import("session_writer.zig").resetForTest();
     const io = std.testing.io;
     const saved = Saved.save();
     defer saved.restore();
     setGlobals();
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
+    defer @import("session_writer.zig").resetForTest();
     const a = arena_state.allocator();
     var sd = try SessionDir.init();
     defer sd.deinit();

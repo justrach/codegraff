@@ -188,6 +188,9 @@ const Fixture = struct {
     url: []const u8,
 
     fn init(self: *Fixture) !void {
+        // A previous case may still have the session writer on the testing
+        // allocator. Join it before this case allocates.
+        @import("session_writer.zig").resetForTest();
         self.saved = fx.Saved.save();
         self.codex_url = provider_mod.g_codex_url_override;
         self.executor_seat = orchestrator.g_executor_seat;
@@ -204,6 +207,9 @@ const Fixture = struct {
     }
 
     fn deinit(self: *Fixture) void {
+        // Autosave is still on the writer thread when the turn returns. Join
+        // it before the testing allocator looks for leaks.
+        @import("session_writer.zig").resetForTest();
         self.client.deinit();
         self.server.deinit(std.testing.io);
         self.sd.deinit();
@@ -216,6 +222,8 @@ const Fixture = struct {
     fn root(self: *Fixture) !Agent {
         const a = self.arena_state.allocator();
         var r = try testAgentFor(a, "codex", .responses, "gpt-6-astra");
+        // The writer thread must not share std.testing.allocator.
+        r.gpa = std.heap.smp_allocator;
         r.provider = r.provider.withModel("gpt-6-astra");
         r.client = &self.client;
         r.session_name = &self.sd.name;
@@ -244,7 +252,7 @@ test "an Auto hand-off between same-provider seats compacts during the executor'
     var keys: Keys = .{ .values = @splat(null) };
 
     var root = try f.root();
-    defer root.tools_used.deinit(std.testing.allocator);
+    defer root.tools_used.deinit(root.gpa);
     const planner = root.provider.model;
     const exec = orchestrator.resolveExecutor(root.provider, root.reasoning).?;
     try std.testing.expectEqualStrings(root.provider.url, exec.url);
@@ -287,7 +295,7 @@ test "#1906 on same-provider seats: a compaction the executor's pass cut history
     var keys: Keys = .{ .values = @splat(null) };
 
     var root = try f.root();
-    defer root.tools_used.deinit(std.testing.allocator);
+    defer root.tools_used.deinit(root.gpa);
     const planner = root.provider.model;
     const exec = orchestrator.resolveExecutor(root.provider, root.reasoning).?;
     const exec_at = exec.compactAt();
@@ -325,7 +333,7 @@ test "a planner that rejects the executor's compaction item on its first request
     var keys: Keys = .{ .values = @splat(null) };
 
     var root = try f.root();
-    defer root.tools_used.deinit(std.testing.allocator);
+    defer root.tools_used.deinit(root.gpa);
     const planner = root.provider.model;
     const exec = orchestrator.resolveExecutor(root.provider, root.reasoning).?;
     // A planner whose line is far away keeps the executor's item where it
@@ -361,7 +369,7 @@ test "an executor pass that falls back to another provider compacts in plain tex
     var keys: Keys = .{ .values = @splat(null) };
 
     var root = try f.root();
-    defer root.tools_used.deinit(std.testing.allocator);
+    defer root.tools_used.deinit(root.gpa);
     const planner = root.provider.model;
     const exec = orchestrator.resolveExecutor(root.provider, root.reasoning).?;
     // The hand-off is decided on one provider; the pass then runs on another,
