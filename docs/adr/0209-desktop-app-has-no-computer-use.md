@@ -2,6 +2,8 @@
 
 Status: accepted 2026-09-28. Supersedes the `computer` half of ADR 0071.
 
+Note: the in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was removed on 2026-09-27. The current desktop is the CodeGraff app in `justrach/nanoharness`. This record is kept for history.
+
 ## Context
 
 ADR 0071 gave the desktop MCP server two tools: `browser` for the embedded

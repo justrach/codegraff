@@ -2,6 +2,8 @@
 
 Status: accepted
 
+Note: the in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was removed on 2026-09-27. The current desktop is the CodeGraff app in `justrach/nanoharness`. This record is kept for history.
+
 ## Context
 
 Making the active chat the first split column caused focus changes to move panes.

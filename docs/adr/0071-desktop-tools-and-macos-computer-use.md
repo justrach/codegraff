@@ -2,6 +2,8 @@
 
 Status: accepted for the local desktop trial; the `computer` tool is superseded by ADR 0209 (removed)
 
+Note: the in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was removed on 2026-09-27. The current desktop is the CodeGraff app in `justrach/nanoharness`. This record is kept for history.
+
 ## Decision
 
 The Electron desktop contributes a Bun stdio MCP server to graff's generated
