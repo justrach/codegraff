@@ -142,8 +142,8 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
             return true;
         }
         // `/model <provider> <model>` or `/model <provider>/<model>`: pin a
-        // model to a SPECIFIC provider (e.g. `/model codex gpt-5.5` to force
-        // codex when codegraff also serves gpt-5.5).
+        // model to a SPECIFIC provider (`/model chatgpt gpt-6.2-sol` is the
+        // ChatGPT plan; `/model openai gpt-6.2-sol` is the API-key route).
         if (std.mem.indexOfAny(u8, arg, " /\t")) |i| {
             const pid = arg[0..i];
             const mdl = std.mem.trim(u8, arg[i + 1 ..], " \t");
@@ -155,8 +155,8 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
                     return true;
                 }
                 const m = try arena.dupe(u8, mdl);
-                const provider = keys.providerById(pid, m) catch {
-                    try offerProviderAuth(root, keys, arena, out, pid, m, false);
+                const provider = keys.providerById(spec.id, m) catch {
+                    try offerProviderAuth(root, keys, arena, out, spec.id, m, false);
                     return true;
                 };
                 try switchProvider(root, arena, provider, out);
@@ -321,11 +321,11 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
         };
         const pid = rest[0..sp];
         const key = std.mem.trim(u8, rest[sp + 1 ..], " \t");
-        if (provider_mod.specFor(pid) == null) {
+        const spec = provider_mod.specFor(pid) orelse {
             try out.print("unknown provider '{s}' — see /model for the list\n", .{pid});
             try out.flush();
             return true;
-        }
+        };
         if (key.len == 0) {
             try out.writeAll("usage: /key <provider> <key>\n");
             try out.flush();
@@ -333,10 +333,10 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
         }
         const live_key = arena.dupe(u8, key) catch key;
         const home = root.home;
-        const saved = storeKey(root.io, root.gpa, arena, home, pid, key); // persist
-        _ = keys.set(pid, live_key, if (saved) .stored else .session);
-        if (std.mem.eql(u8, pid, "kimi")) _ = kimi_catalog.load(root.io, root.gpa, arena, live_key);
-        try out.print("✓ {s} key set (live{s}) — now: /model {s}\n", .{ pid, if (saved) " + Keychain" else "", pid });
+        const saved = storeKey(root.io, root.gpa, arena, home, spec.id, key); // persist
+        _ = keys.set(spec.id, live_key, if (saved) .stored else .session);
+        if (std.mem.eql(u8, spec.id, "kimi")) _ = kimi_catalog.load(root.io, root.gpa, arena, live_key);
+        try out.print("✓ {s} key set (live{s}) — now: /model {s}\n", .{ spec.id, if (saved) " + Keychain" else "", spec.id });
         try out.flush();
         return true;
     }

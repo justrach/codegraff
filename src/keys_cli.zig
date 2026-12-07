@@ -478,13 +478,13 @@ pub fn keyCommandTo(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, 
         }
         const provider = args[1];
         const key = args[2];
-        if (provider_mod.specFor(provider) == null) {
+        const spec = provider_mod.specFor(provider) orelse {
             try err.print("unknown provider '{s}' — `graff key list` shows the valid ids\n", .{provider});
             return 1;
-        }
-        if (storeKey(io, gpa, arena, home, provider, key)) {
+        };
+        if (storeKey(io, gpa, arena, home, spec.id, key)) {
             const where = if (builtin.os.tag == .macos) "macOS Keychain" else "~/" ++ keys_file;
-            try out.print("✓ stored {s} key in the {s}\n", .{ provider, where });
+            try out.print("✓ stored {s} key in the {s}\n", .{ spec.id, where });
             return 0;
         }
         try err.writeAll("✗ failed to store key\n");

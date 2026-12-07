@@ -197,7 +197,7 @@ graff mcp add <name> -- <cmd>
 graff learn <command>
 graff --schema
 
---model <name>   --yolo   --json   --no-local-tools
+--model <name|provider/model>   --yolo   --json   --no-local-tools
 --subagent-model <name>   --max-model-calls N
 ```
 
