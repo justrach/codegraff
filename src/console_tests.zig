@@ -453,10 +453,20 @@ test "pool-thread producers never reach the root's writer" {
     }
     const glue = @embedFile("repl_glue.zig");
     const echo_at = std.mem.indexOf(u8, glue, "pub fn steerEchoUnlocked").?;
-    const echo_body = glue[echo_at..][0..std.mem.indexOf(u8, glue[echo_at..], "\n}\n").?];
+    const echo_body = throughClose(glue[echo_at..]) orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.indexOf(u8, echo_body, "g_out") == null);
     const bash = @embedFile("exec_bash_stream.zig");
     const line_repl_at = std.mem.indexOf(u8, bash, "// Line REPL: live bytes").?;
-    const line_repl = bash[line_repl_at..][0..std.mem.indexOf(u8, bash[line_repl_at..], "\n}\n").?];
+    const line_repl = throughClose(bash[line_repl_at..]) orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.indexOf(u8, line_repl, "g_out") == null);
+}
+
+/// Bytes from the start of a function through its closing line. A Windows
+/// checkout stores CRLF, so `\n}\n` alone is not in the embedded source and
+/// unwrapping that search panics the test.
+fn throughClose(src: []const u8) ?[]const u8 {
+    const lf = std.mem.indexOf(u8, src, "\n}\n");
+    const cr = std.mem.indexOf(u8, src, "\r\n}\r\n");
+    const end = if (lf) |a| (if (cr) |b| @min(a, b) else a) else cr orelse return null;
+    return src[0..end];
 }
