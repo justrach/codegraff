@@ -70,16 +70,33 @@ fn reasoningOnly(kind: Kind, root: std.json.ObjectMap) bool {
 
 pub const State = struct {
     continuations: u8 = 0,
+    reasoning_cutoffs: u8 = 0,
+    clean_steps_since_cutoff: u8 = 0,
+    sticky_effort: bool = false,
 
     pub fn step(state: *State, self: *Agent, root: std.json.ObjectMap) !?[]const u8 {
         const done = try @import("agent_steps.zig").stepForWire(self, root);
         return state.afterStep(self, root, done);
     }
 
+    fn releaseRecoveryEffort(state: *const State, self: *Agent) void {
+        if (!state.sticky_effort and self.length_effort_override != null) {
+            self.length_effort_override = null;
+            self.closeCodexWs();
+        }
+    }
+
     pub fn afterStep(state: *State, self: *Agent, root: std.json.ObjectMap, done: ?[]const u8) !?[]const u8 {
-        if (!limited(self.provider.kind, root) or self.completed != null) return done;
+        if (!limited(self.provider.kind, root) or self.completed != null) {
+            if (state.reasoning_cutoffs > 0) state.clean_steps_since_cutoff +|= 1;
+            state.releaseRecoveryEffort(self);
+            return done;
+        }
         if (done) |text| {
-            if (@import("tool_call_repair.zig").isLoopStop(text) or std.mem.eql(u8, text, @import("agent_eval_control.zig").verifier_hard_stop)) return done;
+            if (@import("tool_call_repair.zig").isLoopStop(text) or std.mem.eql(u8, text, @import("agent_eval_control.zig").verifier_hard_stop)) {
+                state.releaseRecoveryEffort(self);
+                return done;
+            }
         }
         if (@import("agent_interrupt.zig").turnInterrupted(self)) return error.Interrupted;
         if (self.run_budget) |budget| {
@@ -106,6 +123,21 @@ pub const State = struct {
         // use its reasoning to break the reasoning-budget loop.
         if (done) |text| if (std.mem.trim(u8, text, " \t\r\n").len == 0 and reasoningOnly(self.provider.kind, root)) {
             body = try std.fmt.allocPrint(self.arena, "{s} {s}", .{ note, @import("agent_empty_completion.zig").reasoning_budget_note });
+            const oscillating = state.reasoning_cutoffs > 0 and state.clean_steps_since_cutoff <= 2;
+            state.reasoning_cutoffs +|= 1;
+            state.clean_steps_since_cutoff = 0;
+            if (self.sendReasoningEffort()) {
+                const current = self.length_effort_override orelse self.reasoning;
+                if (@import("effort_route.zig").stepDownForLength(self.provider.id, self.provider.model, @tagName(current))) |next_tag| {
+                    if (std.meta.stringToEnum(@TypeOf(self.reasoning), next_tag)) |next| {
+                        self.length_effort_override = next;
+                        self.closeCodexWs();
+                    }
+                }
+                if (oscillating and self.length_effort_override != null) {
+                    state.sticky_effort = true;
+                }
+            }
         };
         try self.messages.append(try messages.userNote(self.arena, self.provider.kind, body));
         state.continuations += 1;

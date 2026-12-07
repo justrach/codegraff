@@ -106,6 +106,12 @@ fn rewind(self: *Agent, hist_len: usize, line: []const u8) !bool {
     const keep = @min(hist_len, self.messages.items.len);
     self.closeCodexWs();
     self.messages.shrinkRetainingCapacity(keep);
+    if (self.sendReasoningEffort()) {
+        const current = self.length_effort_override orelse self.reasoning;
+        if (@import("effort_route.zig").stepDownForLength(self.provider.id, self.provider.model, @tagName(current))) |next_tag| {
+            if (std.meta.stringToEnum(@TypeOf(self.reasoning), next_tag)) |next| self.length_effort_override = next;
+        }
+    }
     try self.messages.append(try messages.userNote(self.arena, self.provider.kind, note));
     try self.say("{s}", .{line});
     if (self.tracer) |tr| tr.note("length_cutoff", "mid-task reply ran out of budget without a tool call; rewound once");

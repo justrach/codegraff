@@ -7,7 +7,7 @@ const LiveTurn = @import("acp_live_turn.zig").LiveTurn;
 const ReasoningEffort = @import("main.zig").ReasoningEffort;
 
 fn label(tag: []const u8, mimo: bool) []const u8 {
-    if (mimo and std.mem.eql(u8, tag, "none")) return "Off";
+    if (std.mem.eql(u8, tag, "none")) return "Off";
     if (mimo and std.mem.eql(u8, tag, "high")) return "On";
     if (std.mem.eql(u8, tag, "low")) return "Low";
     if (std.mem.eql(u8, tag, "medium")) return "Medium";
@@ -21,7 +21,7 @@ pub fn option(ctx: *anyopaque, arena: Allocator) anyerror!?engine.ConfigOption {
     const live: *LiveTurn = @ptrCast(@alignCast(ctx));
     const root = live.root;
     if (!root.effortApplies()) return null;
-    if (root.reasoning == .none and !er.mimoRoute(root.provider.id, root.provider.model)) return error.ReasoningOffUnsupported;
+    if (root.reasoning == .none and !er.supportsOff(root.provider.id, root.provider.model)) return error.ReasoningOffUnsupported;
     const levels = er.levels(root.provider.id, root.provider.model);
     const values = try arena.alloc(engine.ConfigValue, levels.len);
     for (levels, values) |tag, *value| value.* = .{ .value = tag, .name = label(tag, er.mimoRoute(root.provider.id, root.provider.model)) };

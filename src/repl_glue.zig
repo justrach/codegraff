@@ -507,7 +507,7 @@ pub fn loadThinkingSettings(io: Io, arena: Allocator, root: *Agent) void {
     if (v.object.get("session_recap")) |rv| {
         if (rv == .bool) root.ai_recap = rv.bool;
     }
-    if (root.reasoning == .none and !@import("effort_route.zig").mimoRoute(root.provider.id, root.provider.model)) {
+    if (root.reasoning == .none and !@import("effort_route.zig").supportsOff(root.provider.id, root.provider.model)) {
         root.reasoning = .medium;
         root.startup_effort_notice = "Saved reasoning Off is unsupported by this model; reset to Medium.";
         std.log.warn("{s}", .{root.startup_effort_notice.?});

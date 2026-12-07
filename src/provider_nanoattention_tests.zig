@@ -14,7 +14,7 @@ test "native Flint routes locally, honors its configured context, and never fall
     const spec = provider_mod.specFor("nanoattention").?;
     try std.testing.expectEqualStrings("flint", spec.default_model);
     try std.testing.expectEqualStrings("NANOATTENTION_API_KEY", spec.env_key);
-    try std.testing.expect(!spec.takes_effort);
+    try std.testing.expect(spec.takes_effort);
     try std.testing.expectEqualStrings("nanoattention", (try (provider_mod.Keys{ .values = @splat("local") }).providerById("nanoattention", "flint")).id);
     try std.testing.expectEqual(@as(u64, 32_768), (try (provider_mod.Keys{ .values = @splat("local") }).providerById("nanoattention", "flint")).context);
 
@@ -40,7 +40,7 @@ test "native Flint chat and catalog routes share a validated loopback override" 
     try std.testing.expect(!native.validEndpoint("http://example.com:43123/v1/chat/completions"));
 }
 
-test "native Flint request uses ordinary greedy-compatible OpenAI fields only" {
+test "native Flint request sends mapped reasoning_effort and omits sampling controls" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -65,10 +65,36 @@ test "native Flint request uses ordinary greedy-compatible OpenAI fields only" {
         .out = null,
         .sys_normal = "system",
     };
-    const body = try agent.buildBody(null, false, false, false);
-    defer std.testing.allocator.free(body);
-    try std.testing.expect(std.mem.indexOf(u8, body, "\"model\":\"flint\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "\"reasoning_effort\"") == null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "\"temperature\"") == null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "\"top_p\"") == null);
+    const default_body = try agent.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(default_body);
+    try std.testing.expect(std.mem.indexOf(u8, default_body, "\"model\":\"flint\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, default_body, "\"reasoning_effort\":\"low\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, default_body, "\"temperature\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, default_body, "\"top_p\"") == null);
+
+    agent.reasoning = .none;
+    const off_body = try agent.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(off_body);
+    try std.testing.expect(std.mem.indexOf(u8, off_body, "\"reasoning_effort\":\"off\"") != null);
+
+    agent.reasoning = .high;
+    const high_body = try agent.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(high_body);
+    try std.testing.expect(std.mem.indexOf(u8, high_body, "\"reasoning_effort\":\"high\"") != null);
+
+    agent.compaction_request = true;
+    const compact_body = try agent.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(compact_body);
+    try std.testing.expect(std.mem.indexOf(u8, compact_body, "\"reasoning_effort\":\"off\"") != null);
+    agent.compaction_request = false;
+
+    agent.reasoning = .max;
+    const max_body = try agent.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(max_body);
+    try std.testing.expect(std.mem.indexOf(u8, max_body, "\"reasoning_effort\":\"xhigh\"") != null);
+
+    agent.effort_rejected = true;
+    const fallback_body = try agent.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(fallback_body);
+    try std.testing.expect(std.mem.indexOf(u8, fallback_body, "\"reasoning_effort\"") == null);
 }

@@ -16,7 +16,9 @@ provider row is 32,768 tokens; an explicit value tells Codegraff how much KV
 cache the running local server actually supports. Do not set it higher than the
 server's configured capacity. Start with `graff --model nanoattention/flint`.
 
-This provider uses ordinary OpenAI-compatible chat requests and does not send
-reasoning-effort or sampling controls. Missing local credentials fail closed;
-there is no cloud fallback. The provider integration supplies routing and
-catalog discovery only, not inference itself.
+This provider uses OpenAI-compatible chat requests with `reasoning_effort`
+(`off`, `low` default, `high`, `xhigh`) and falls back automatically without it
+if a local runtime rejects the parameter, without sending temperature or top-p
+sampling controls. Missing local credentials fail closed; there is no cloud
+fallback. The provider integration supplies routing and catalog discovery only,
+not inference itself.

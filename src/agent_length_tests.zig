@@ -226,3 +226,91 @@ test "length continuation Responses terminal metadata survives scratch teardown 
     try terminal.apply(result.allocator(), &completed);
     try std.testing.expect(!length.limited(.responses, completed));
 }
+
+test "reasoning-only length cutoff uses oscillation-gated hysteresis without mutating session effort" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var buffer: [8192]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    const reasoning_length = "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"endless planning\",\"tool_calls\":[]}}]}";
+
+    // nanoattention default (medium -> wired low):
+    // 1st cutoff drops to .none ("off"), then restores session effort on chat_done.
+    // A distant 2nd cutoff (>= 3 clean steps later) stays non-sticky and also restores on chat_done.
+    // A recurring cutoff within <= 2 clean steps (oscillation) latches sticky_effort.
+    var nano = fixture(arena.allocator(), &writer, .openai);
+    nano.provider.id = "nanoattention";
+    nano.provider.model = "flint";
+    nano.reasoning = .medium;
+    var state: length.State = .{};
+    try std.testing.expect((try state.step(&nano, try parse(nano.arena, reasoning_length))) == null);
+    try std.testing.expectEqual(@as(u8, 1), state.reasoning_cutoffs);
+    try std.testing.expectEqual(@as(u8, 0), state.clean_steps_since_cutoff);
+    try std.testing.expect(!state.sticky_effort);
+    try std.testing.expectEqual(@import("main.zig").ReasoningEffort.medium, nano.reasoning);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, .none), nano.length_effort_override);
+    const off_body = try nano.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(off_body);
+    try std.testing.expect(std.mem.indexOf(u8, off_body, "\"reasoning_effort\":\"off\"") != null);
+    for (0..3) |_| {
+        try std.testing.expectEqualStrings("saved the document", (try state.step(&nano, try parse(nano.arena, chat_done))).?);
+    }
+    try std.testing.expectEqual(@as(u8, 3), state.clean_steps_since_cutoff);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, null), nano.length_effort_override);
+    const restored_body = try nano.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(restored_body);
+    try std.testing.expect(std.mem.indexOf(u8, restored_body, "\"reasoning_effort\":\"low\"") != null);
+
+    // Distant 2nd cutoff (>= 3 clean steps later) does not latch sticky_effort.
+    try std.testing.expect((try state.step(&nano, try parse(nano.arena, reasoning_length))) == null);
+    try std.testing.expect(!state.sticky_effort);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, .none), nano.length_effort_override);
+    try std.testing.expectEqualStrings("saved the document", (try state.step(&nano, try parse(nano.arena, chat_done))).?);
+    try std.testing.expectEqual(@as(u8, 1), state.clean_steps_since_cutoff);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, null), nano.length_effort_override);
+
+    // Oscillating cutoff (clean_steps_since_cutoff <= 2) latches sticky_effort across chat_done.
+    try std.testing.expect((try state.step(&nano, try parse(nano.arena, reasoning_length))) == null);
+    try std.testing.expect(state.sticky_effort);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, .none), nano.length_effort_override);
+    try std.testing.expectEqualStrings("saved the document", (try state.step(&nano, try parse(nano.arena, chat_done))).?);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, .none), nano.length_effort_override);
+
+    // nanoattention high with immediate consecutive cutoffs: 1st -> .low (non-sticky), immediate 2nd -> .none + sticky.
+    nano.length_effort_override = null;
+    nano.reasoning = .high;
+    var high_state: length.State = .{};
+    try std.testing.expect((try high_state.step(&nano, try parse(nano.arena, reasoning_length))) == null);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, .low), nano.length_effort_override);
+    try std.testing.expect(!high_state.sticky_effort);
+    try std.testing.expect((try high_state.step(&nano, try parse(nano.arena, reasoning_length))) == null);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, .none), nano.length_effort_override);
+    try std.testing.expect(high_state.sticky_effort);
+
+    // Partial-text (non-reasoning-only) length cutoffs do not alter reasoning effort or count.
+    nano.length_effort_override = null;
+    var partial_state: length.State = .{};
+    try std.testing.expect((try partial_state.step(&nano, try parse(nano.arena, chat_partial))) == null);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, null), nano.length_effort_override);
+    try std.testing.expectEqual(@as(u8, 0), partial_state.reasoning_cutoffs);
+
+    // DeepSeek default (medium): 1st cutoff -> .low (cleared on chat_done), immediate 2nd -> .low + sticky.
+    var ds = fixture(arena.allocator(), &writer, .openai);
+    ds.provider.id = "deepseek";
+    ds.provider.model = "deepseek-v4-pro";
+    ds.reasoning = .medium;
+    var ds_state: length.State = .{};
+    try std.testing.expect((try ds_state.step(&ds, try parse(ds.arena, reasoning_length))) == null);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, .low), ds.length_effort_override);
+    const ds_body = try ds.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(ds_body);
+    try std.testing.expect(std.mem.indexOf(u8, ds_body, "\"thinking\":{\"type\":\"disabled\"}") != null);
+    try std.testing.expectEqualStrings("saved the document", (try ds_state.step(&ds, try parse(ds.arena, chat_done))).?);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, null), ds.length_effort_override);
+    try std.testing.expect((try ds_state.step(&ds, try parse(ds.arena, reasoning_length))) == null);
+    try std.testing.expect(ds_state.sticky_effort);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, .low), ds.length_effort_override);
+    try std.testing.expectEqualStrings("saved the document", (try ds_state.step(&ds, try parse(ds.arena, chat_done))).?);
+    try std.testing.expectEqual(@as(?@import("main.zig").ReasoningEffort, .low), ds.length_effort_override);
+    try std.testing.expectEqual(@import("main.zig").ReasoningEffort.medium, ds.reasoning);
+}
