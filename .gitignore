@@ -56,3 +56,7 @@ spec/lean/lake-manifest.json
 
 # session-local stores
 .engram/
+
+# Local command output captures
+/err.txt
+/out.txt
