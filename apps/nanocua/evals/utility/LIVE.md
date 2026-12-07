@@ -1,7 +1,7 @@
 # Live format comparison
 
 Does an agent do macOS tasks better when `get_ui_tree` uses the compact format
-(ADR 0384) than with the lines format that is the default? This runs the
+(ADR 0395) than with the lines format that is the default? This runs the
 **same Codegraff agent, model, prompts and tasks** against real AppKit
 controls, through nanocua's own MCP hub and macOS backend, under two policies:
 
