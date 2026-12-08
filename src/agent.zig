@@ -148,6 +148,7 @@ pub const Agent = struct {
     pending_image: ?vision.PendingImage = null, // last staged image (history nav)
     pending_images: [16]vision.PendingImage = @splat(.{ .media_type = "", .b64 = "", .label = "" }),
     pending_image_len: u8 = 0, // queued pastes for this turn (#580)
+    tool_images: @import("image_inbox.zig").Sink = .{}, // per-agent tool image inbox (isolated across parallel subagents)
     home: []const u8 = "", // $HOME, for /key persistence (set by main)
     model_catalog: ?models_cache.LazyCodexCatalog = null, // demand-loaded dynamic Codex rows (root only)
     stored_keys_loaded: bool = true, // false after an explicit-provider launch; model surfaces fill the remaining Keychain slots
@@ -592,8 +593,7 @@ test "#1545 cancelled items are records: skipped by open/allDone, kept by replac
     try std.testing.expectEqualStrings("abandoned", self.todos.items[0].content);
     const rendered = goals.renderTodos(&self, 0);
     try std.testing.expect(std.mem.indexOf(u8, rendered, "[-] abandoned") != null);
-    // And the guard goes quiet: no open work left once live completes; live
-    // is completed here, cancelled never counted, so the final passes through.
+    // Guard goes quiet once live completes; cancelled never counted.
     var state: PendingWork = .{};
     try std.testing.expectEqualStrings("done", (try state.finish(&self, "done")).?);
     try std.testing.expectEqual(@as(usize, 0), self.messages.items.len);

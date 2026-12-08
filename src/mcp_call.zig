@@ -46,11 +46,23 @@ pub const Withdrawn = struct { qualified_name: []const u8, server: []const u8, r
 
 const restart_hint = "Inspect /mcp; `/mcp reconnect <server>` starts it again without a new session, then reload its tool schemas.";
 
+pub const CallTarget = struct {
+    seq: u32 = @import("image_inbox.zig").unsequenced,
+    sink: ?*@import("image_inbox.zig").Sink = null,
+    supports_vision: ?bool = null,
+};
+
 /// The registry lock is held throughout. Never replay a possibly executed call.
 pub fn call(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, turn: ?*@import("nanocua_turn.zig").Turn) !CallResult {
+    return callFor(reg, out_alloc, qualified, input, turn, .{ .seq = reg.staging_seq });
+}
+
+/// Call variant that stages any returned MCP images directly into `target.sink`
+/// with explicit `target.seq` and `target.supports_vision` instead of shared registry fields.
+pub fn callFor(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, turn: ?*@import("nanocua_turn.zig").Turn, target: CallTarget) !CallResult {
     if (@import("hard_policy_gate.zig").exec(.{ .gpa = out_alloc, .io = reg.io, .client = undefined, .provider = undefined, .registry = reg, .from_sub = false, .approvals = null, .tracer = null }, .{ .id = "policy", .name = qualified, .input = input })) |blocked|
         return .{ .text = blocked.text, .is_error = true };
-    return invoke(reg, out_alloc, qualified, input, turn) catch |err| switch (err) {
+    return invoke(reg, out_alloc, qualified, input, turn, target) catch |err| switch (err) {
         error.McpClosed, error.ReadFailed, error.WriteFailed, error.BrokenPipe, error.ConnectionResetByPeer => blk: {
             if (try @import("mcp_restart.zig").closeForRestart(reg, out_alloc, qualified, @errorName(err))) |text| break :blk .{ .text = text, .is_error = true };
             try withdrawServer(reg, qualified, @errorName(err));
@@ -159,7 +171,7 @@ pub fn unavailableLoad(reg: *Registry, a: Allocator, input: Value) ?[]const u8 {
     return unavailableLoadForPlatform(reg, a, input, @import("builtin").os.tag == .macos);
 }
 
-fn invoke(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, turn: ?*@import("nanocua_turn.zig").Turn) !CallResult {
+fn invoke(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, turn: ?*@import("nanocua_turn.zig").Turn, target: CallTarget) !CallResult {
     const tool = for (reg.tools) |t| {
         if (std.mem.eql(u8, t.qualified_name, qualified)) break t;
     } else {
@@ -273,9 +285,11 @@ fn invoke(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Va
     const structured_range = try renderResult(&ow.writer, result, .{
         .arena = reg.arena(),
         .inbox = &reg.pending_images,
-        .seq = reg.staging_seq,
+        .sink = target.sink,
+        .io = reg.io,
+        .seq = target.seq,
         .label = qualified,
-        .supports_vision = reg.vision_capable,
+        .supports_vision = target.supports_vision orelse reg.vision_capable,
     }, response_alloc);
     const text = try ow.toOwnedSlice();
     return .{ .text = text, .is_error = is_error, .run_task = run_task, .structured_text = if (structured_range) |range| text[range.start..range.end] else null };

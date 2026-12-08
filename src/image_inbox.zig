@@ -105,6 +105,41 @@ pub fn Queue(comptime slots: usize, comptime budget: usize) type {
 
 pub const Inbox = Queue(cap, byte_budget);
 
+/// Per-agent destination for images staged by native reads and MCP tools.
+/// Each Agent owns its own Sink so parallel subagents sharing one
+/// `mcp.Registry` never steal or race over each other's images.
+/// `mutex` is a strict leaf lock serializing concurrent tool calls inside
+/// one agent's parallel batch.
+pub const Sink = struct {
+    mutex: std.Io.Mutex = .init,
+    inbox: Inbox = .{},
+
+    pub fn admitLocked(self: *Sink, io: std.Io, size: usize) Verdict {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        return self.inbox.admit(size);
+    }
+
+    pub fn pushLocked(self: *Sink, io: std.Io, img: PendingImage, seq: u32) Verdict {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        return self.inbox.pushAt(img, seq);
+    }
+
+    pub fn drainLocked(self: *Sink, io: std.Io, supports_vision: bool, out: *[cap]PendingImage) []const PendingImage {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        const imgs = self.inbox.drain(out);
+        return if (supports_vision) imgs else imgs[0..0];
+    }
+
+    pub fn isEmptyLocked(self: *Sink, io: std.Io) bool {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        return self.inbox.isEmpty();
+    }
+};
+
 /// The tool error for an image the inbox would not take. It names the limit
 /// and the way out, so the model retries instead of reasoning without it.
 pub fn refusal(gpa: Allocator, path: []const u8, verdict: Verdict) ![]u8 {
@@ -281,4 +316,47 @@ test "handoff: queued images reach a vision model once; a text-only model gets n
     try std.testing.expectEqualStrings("aGVsbG8=", got[0].b64);
     try std.testing.expectEqualStrings("R0lG", got[1].b64);
     try std.testing.expectEqual(@as(usize, 0), handoff(&reg, true, &out).len);
+}
+
+test "per-agent Sink isolates sibling image batches and serializes concurrent pushes" {
+    const io = std.testing.io;
+    var a: Sink = .{};
+    var b: Sink = .{};
+    try std.testing.expectEqual(Verdict.queued, a.pushLocked(io, image("agent-a-1"), 1));
+    try std.testing.expectEqual(Verdict.queued, b.pushLocked(io, image("agent-b-0"), 0));
+    try std.testing.expectEqual(Verdict.queued, a.pushLocked(io, image("agent-a-0"), 0));
+
+    var out_a: [cap]PendingImage = undefined;
+    const got_a = a.drainLocked(io, true, &out_a);
+    try std.testing.expectEqual(@as(usize, 2), got_a.len);
+    try std.testing.expectEqualStrings("agent-a-0", got_a[0].b64);
+    try std.testing.expectEqualStrings("agent-a-1", got_a[1].b64);
+    try std.testing.expect(a.isEmptyLocked(io));
+    try std.testing.expect(!b.isEmptyLocked(io));
+
+    var out_b: [cap]PendingImage = undefined;
+    const got_b = b.drainLocked(io, true, &out_b);
+    try std.testing.expectEqual(@as(usize, 1), got_b.len);
+    try std.testing.expectEqualStrings("agent-b-0", got_b[0].b64);
+    try std.testing.expect(b.isEmptyLocked(io));
+
+    // Concurrent intra-batch pushes on one Sink keep call-sequence order.
+    var shared: Sink = .{};
+    const labels = [_][]const u8{ "seq-0", "seq-1", "seq-2", "seq-3" };
+    const Worker = struct {
+        fn run(s: *Sink, run_io: std.Io, label: []const u8, seq: u32) Verdict {
+            return s.pushLocked(run_io, image(label), seq);
+        }
+    };
+    var futs: [labels.len]std.Io.Future(Verdict) = undefined;
+    for (0..labels.len) |i| {
+        const idx = labels.len - 1 - i;
+        futs[i] = io.concurrent(Worker.run, .{ &shared, io, labels[idx], @as(u32, @intCast(idx)) }) catch
+            io.async(Worker.run, .{ &shared, io, labels[idx], @as(u32, @intCast(idx)) });
+    }
+    for (&futs) |*f| try std.testing.expectEqual(Verdict.queued, f.await(io));
+    var out_c: [cap]PendingImage = undefined;
+    const got_c = shared.drainLocked(io, true, &out_c);
+    try std.testing.expectEqual(labels.len, got_c.len);
+    for (got_c, labels) |img, want| try std.testing.expectEqualStrings(want, img.b64);
 }
