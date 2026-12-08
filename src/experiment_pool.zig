@@ -54,10 +54,20 @@ pub fn remaining() u8 {
 }
 
 pub fn reset() void {
-    setSeats(.{});
+    const g = g_seats.lock();
+    defer g.release();
+    g.get().* = .{};
     g_id = "";
     g_directive = "";
     g_slots = @splat(.{});
+}
+
+fn publish(n: u8, id: []const u8, text: []const u8) void {
+    const g = g_seats.lock();
+    defer g.release();
+    g_id = id;
+    g_directive = text;
+    g.get().* = .{ .n = n };
 }
 
 pub fn sanitizeId(buf: []u8, id: []const u8) []const u8 {
@@ -96,7 +106,9 @@ pub fn claimSeat() ?Seat {
 
 /// Root must spawn, not edit. Null when the pool is off.
 pub fn directive() ?[]const u8 {
-    if (seats().n == 0 or g_directive.len == 0) return null;
+    const g = g_seats.lock();
+    defer g.release();
+    if (g.get().n == 0 or g_directive.len == 0) return null;
     return g_directive;
 }
 
@@ -108,9 +120,12 @@ pub fn isExperimentTree(path: []const u8, branch: []const u8) bool {
 }
 
 pub fn statusLine(buf: []u8) []const u8 {
-    const n = seats().n;
-    if (n == 0) return "experiment pool off";
-    return std.fmt.bufPrint(buf, "experiment {s}: {d}/{d} seats left", .{ g_id, remaining(), n }) catch "experiment pool";
+    const g = g_seats.lock();
+    defer g.release();
+    const now = g.get().*;
+    if (now.n == 0) return "experiment pool off";
+    const left: u8 = if (now.next >= now.n) 0 else now.n - now.next;
+    return std.fmt.bufPrint(buf, "experiment {s}: {d}/{d} seats left", .{ g_id, left, now.n }) catch "experiment pool";
 }
 
 fn dirExists(io: Io, path: []const u8) bool {
@@ -164,15 +179,18 @@ pub fn arm(gpa: Allocator, io: Io, arena: Allocator, id: []const u8, n: u8) !u8 
 
     reset();
     var idbuf: [64]u8 = undefined;
-    g_id = try arena.dupe(u8, sanitizeId(&idbuf, id));
+    const id_copy = try arena.dupe(u8, sanitizeId(&idbuf, id));
     var i: u8 = 0;
     while (i < n) : (i += 1) {
-        g_slots[i] = try mintOne(gpa, io, arena, g_id, i);
+        g_slots[i] = try mintOne(gpa, io, arena, id_copy, i);
     }
-    setSeats(.{ .n = n });
-    g_directive = try std.fmt.allocPrint(arena, "{s}{s}` is armed with {d} pre-minted worktrees under `.graff/worktrees/exp-{s}/` (branches `graff/exp/{s}/0` …). You MUST call the subagent tool once per independent task or A/B arm so each child claims a seat. Do not edit files in this caller tree. After children return, synthesize — do not redo their work here.", .{
-        directive_marker, g_id, n, g_id, g_id,
+    // The seat count stays zero until the directive exists. Publishing `n`
+    // first left the pool enabled with an empty directive when this allocation
+    // failed, and let a reader observe the two fields apart.
+    const text = try std.fmt.allocPrint(arena, "{s}{s}` is armed with {d} pre-minted worktrees under `.graff/worktrees/exp-{s}/` (branches `graff/exp/{s}/0` …). You MUST call the subagent tool once per independent task or A/B arm so each child claims a seat. Do not edit files in this caller tree. After children return, synthesize — do not redo their work here.", .{
+        directive_marker, id_copy, n, id_copy, id_copy,
     });
+    publish(n, id_copy, text);
     return n;
 }
 
@@ -259,6 +277,34 @@ test "children claiming at once each get a distinct seat" {
     for (ts) |t| t.join();
     for (&taken) |*count| try std.testing.expectEqual(@as(u8, 1), count.load(.monotonic));
     try std.testing.expectEqual(@as(u8, 0), remaining());
+}
+
+test "readers never see a seat count without its directive" {
+    if (builtin.single_threaded) return error.SkipZigTest;
+    reset();
+    defer reset();
+    var stop = std.atomic.Value(bool).init(false);
+    var bad = std.atomic.Value(bool).init(false);
+    var ts: [4]std.Thread = undefined;
+    for (&ts) |*t| t.* = try std.Thread.spawn(.{}, struct {
+        fn run(stop_flag: *const std.atomic.Value(bool), bad_flag: *std.atomic.Value(bool)) void {
+            while (!stop_flag.load(.acquire)) {
+                const g = g_seats.lock();
+                const armed = g.get().n > 0;
+                const ready = g_directive.len != 0 and g_id.len != 0;
+                g.release();
+                if (armed and !ready) bad_flag.store(true, .release);
+            }
+        }
+    }.run, .{ &stop, &bad });
+    for (0..200) |_| {
+        publish(2, "live", "Experiment pool `live` MUST");
+        reset();
+    }
+    stop.store(true, .release);
+    for (ts) |t| t.join();
+    try std.testing.expect(!bad.load(.acquire));
+    try std.testing.expect(directive() == null);
 }
 
 test "statusLine names the id and remaining seats" {
