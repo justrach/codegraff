@@ -211,6 +211,26 @@ test "threads: a region and its handles belong to one thread" {
     region.deinit();
 }
 
+test "mutex: a guard copied onto another thread cannot use the lock" {
+    if (builtin.single_threaded) return error.SkipZigTest;
+    var m: checked.Mutex(u32) = .init(1);
+    const g = m.lock();
+    var leaked = std.atomic.Value(bool).init(false);
+    const t = try std.Thread.spawn(.{}, struct {
+        fn run(guard: checked.Mutex(u32).Guard, flag: *std.atomic.Value(bool)) void {
+            if (guard.tryGet()) |_| {
+                flag.store(true, .release);
+            } else |_| if (guard.tryRelease()) |_| {
+                flag.store(true, .release);
+            } else |_| return;
+        }
+    }.run, .{ g, &leaked });
+    t.join();
+    try testing.expect(!leaked.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), g.get().*);
+    g.release();
+}
+
 test "mutex: guards are checked" {
     var m: checked.Mutex(u32) = .init(1);
     const g = m.lock();
@@ -249,6 +269,30 @@ test "rwlock: guards are checked" {
     try testing.expectError(error.LockNotHeld, r1.tryGet());
     try testing.expectError(error.LockNotHeld, w.tryGet());
     r3.release();
+}
+
+test "rwlock: releasing one reader twice does not admit a writer" {
+    if (builtin.single_threaded) return error.SkipZigTest;
+    var l: checked.RwLock(u32) = .init(1);
+    const r1 = l.read();
+    const r2 = l.read();
+    r1.release();
+    try testing.expectError(error.LockNotHeld, r1.tryRelease());
+    try testing.expectError(error.LockNotHeld, r1.tryGet());
+    try testing.expectEqual(@as(u32, 1), r2.get().*);
+    var acquired = std.atomic.Value(bool).init(false);
+    const t = try std.Thread.spawn(.{}, struct {
+        fn run(lock: *checked.RwLock(u32), got: *std.atomic.Value(bool)) void {
+            const w = lock.write();
+            got.store(true, .release);
+            w.release();
+        }
+    }.run, .{ &l, &acquired });
+    std.testing.io.sleep(.fromMilliseconds(30), .awake) catch {};
+    try testing.expect(!acquired.load(.acquire));
+    r2.release();
+    t.join();
+    try testing.expect(acquired.load(.acquire));
 }
 
 test "arc: counted references, freed at zero" {

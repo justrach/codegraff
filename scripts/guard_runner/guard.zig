@@ -409,6 +409,12 @@ pub const GuardAllocator = struct {
         return std.fmt.bufPrint(buf, fmt, args) catch buf;
     }
 
+    /// What the fault handler prints when it cannot lock the allocator.
+    /// No table walk: a resize on another thread may have unmapped it.
+    pub fn busyFaultLine(buf: []u8, addr: usize) []const u8 {
+        return format(buf, "guard: fault at 0x{x}; allocator lock busy\n", .{addr});
+    }
+
     pub const fault_reporter = struct {
         var watched: std.atomic.Value(?*GuardAllocator) = .init(null);
         pub var previous: [signals.len]posix.Sigaction = undefined;
@@ -429,11 +435,17 @@ pub const GuardAllocator = struct {
         fn report(self: *GuardAllocator, addr: usize) void {
             var buf: [256]u8 = undefined;
             var trace: [free_trace_frames]usize = undefined;
-            // The fault may have happened with the lock held, by this thread
-            // or another, so wait only briefly and then read without it.
+            // The fault may have happened with the lock held. A failed try
+            // must not walk the tables: another thread can unmap them while
+            // growing the live set, and a second fault would hide this one.
             const locked = self.tryAcquire(1 << 20);
+            if (!locked) {
+                const line = busyFaultLine(&buf, addr);
+                _ = posix.system.write(2, line.ptr, line.len);
+                return;
+            }
             const r = self.describe(addr, &buf, &trace);
-            if (locked) self.unlock();
+            self.unlock();
 
             const stderr = std.debug.lockStderr(&.{}).terminal();
             defer std.debug.unlockStderr();
