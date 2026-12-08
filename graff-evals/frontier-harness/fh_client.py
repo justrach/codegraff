@@ -167,9 +167,14 @@ class JsonClient:
         with open(self.events_path, "wb") as self.events, open(self.stderr_path, "wb") as err:
             self.proc = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                          env=self.env, cwd=self.cwd, bufsize=0)
-            self._send(self.request_text.rstrip("\n"))
+            # Drain stdout before and during the write. A child that answers
+            # the first line with more than a pipe buffer, while this thread
+            # is still writing the rest, blocks both sides before the timeout
+            # loop starts.
             reader = threading.Thread(target=self._reader, daemon=True)
             reader.start()
+            writer = threading.Thread(target=self._send, args=(self.request_text.rstrip("\n"),), daemon=True)
+            writer.start()
             while True:
                 if self.proc.poll() is not None:
                     self.stdin_closed_after = self.stdin_closed_after or "process-exit"
@@ -201,6 +206,7 @@ class JsonClient:
                 self.proc.kill()
                 code = self.proc.wait(timeout=60)
             reader.join(timeout=30)
+            writer.join(timeout=5)
             try:
                 self.proc.stdout.close()
             except OSError:

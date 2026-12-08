@@ -219,6 +219,17 @@ class JsonClientOffline(unittest.TestCase):
         self.assertEqual([e["type"] for e in evs], ["ask_user", "fh_client_answer", "turn", "fh_client_stdin_closed"])
         self.assertEqual(evs[2]["text"], "got No one is c1")
 
+    def test_backpressure_on_both_pipes_still_times_out(self):
+        # More than a pipe buffer on both sides. Writing the whole request
+        # before reading stdout deadlocks and never reaches the timeout.
+        script = "import sys\nsys.stdout.buffer.write(b'x' * 200000)\nsys.stdout.buffer.flush()\nsys.stdin.read()\n"
+        request = '{"type":"user","text":"' + ("y" * 200000) + '"}\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            res = fh_client.drive([sys.executable, "-c", script], request, tmp / "e.jsonl", tmp / "err.txt", 2.0)
+        self.assertEqual(res["client_end"], "timeout")
+        self.assertTrue(res["timed_out"])
+
     def test_timeout_calls_the_stop_hook(self):
         hit = []
         with tempfile.TemporaryDirectory() as tmp:

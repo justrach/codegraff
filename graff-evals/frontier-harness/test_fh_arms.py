@@ -247,7 +247,9 @@ class Wiring(unittest.TestCase):
         self.assertEqual(src, "pack")
         self.assertTrue(str(pd).endswith("patches/kimi-k3") and str(out).endswith("swe-grades-kimi-k3.jsonl"))
         self.assertEqual(grade_swe.reward_fields({"reward": 0, "f2p": 0.5, "apply_failed": 1})["apply_failed"], True)
-        self.assertEqual(grade_swe.container_name("branch/swarm x", "t"), "grade-branch-swarm-x-t")
+        self.assertEqual(grade_swe.container_name("branch/swarm x", "t", "run1"), "grade-branch-swarm-x-run1-t")
+        self.assertNotEqual(grade_swe.container_name("branch/swarm x", "t", "run1"),
+                            grade_swe.container_name("branch/swarm x", "t", "run2"))
 
     def test_fh_run_dry_run(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("FH_")}

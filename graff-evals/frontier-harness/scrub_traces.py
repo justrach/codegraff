@@ -256,6 +256,19 @@ def _write(path: Path, text: str, gz: bool) -> None:
         path.write_bytes(data)
 
 
+_SESSION_IN_PATH = re.compile(r"session-\d+-\d+")
+_LONG_HEX = re.compile(r"[0-9a-f]{16,}")
+
+
+def publish_rel(rel: str) -> str:
+    """Drop session ids and long hex names from an output path.
+
+    Content scrubbing does not see archive member names, so a session id in
+    a filename would be published as-is.
+    """
+    return _LONG_HEX.sub("redacted", _SESSION_IN_PATH.sub("session-redacted", rel))
+
+
 def plan(src: Path) -> list[tuple[Path, str, bool]]:
     """(source file, relative output path, gzip?) for every file to publish."""
     out = []
@@ -279,6 +292,7 @@ def scrub_tree(src: Path, dest: Path, scrubber: Scrubber) -> tuple[int, list[str
     """Write the scrubbed tree to dest. Returns (files, findings, bytes)."""
     findings, n = [], 0
     for f, rel, gz in plan(src):
+        rel = publish_rel(rel)
         text = _read_text(f)
         if text is None:
             continue
@@ -297,9 +311,12 @@ def check_tree(dest: Path, scrubber: Scrubber) -> list[str]:
     for p in sorted(dest.rglob("*")):
         if not p.is_file():
             continue
+        rel = str(p.relative_to(dest))
+        if _SESSION_IN_PATH.search(rel) or _LONG_HEX.search(rel):
+            out.append(f"{rel}:0: identifier-in-path")
         data = gzip.decompress(p.read_bytes()) if p.suffix == ".gz" else p.read_bytes()
         for line, det in scrubber.findings(data.decode("utf-8", errors="replace")):
-            out.append(f"{p.relative_to(dest)}:{line}: {det}")
+            out.append(f"{rel}:{line}: {det}")
     return out
 
 

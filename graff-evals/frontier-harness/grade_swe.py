@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -43,9 +44,16 @@ def image_for(name: str, source: str = "pack") -> str:
     return re.search(r'^docker_image\s*=\s*"([^"]*)"', t, re.M).group(1)
 
 
-def container_name(label: str, name: str) -> str:
-    safe = re.sub(r"[^a-zA-Z0-9_.-]", "-", label)[:20]
-    return f"grade-{safe}-{name[:40]}"
+# One token per process, so two gradings of the same arm and task do not
+# share a container name and `docker rm -f` each other's containers.
+_INVOCATION = f"{os.getpid():x}{uuid.uuid4().hex[:6]}"
+
+
+def container_name(label: str, name: str, invocation: str | None = None) -> str:
+    safe = re.sub(r"[^a-zA-Z0-9_.-]", "-", label)[:16]
+    token = re.sub(r"[^a-zA-Z0-9_.-]", "-", invocation or _INVOCATION)[:12]
+    task = re.sub(r"[^a-zA-Z0-9_.-]", "-", name)[:24]
+    return f"grade-{safe}-{token}-{task}"
 
 
 def reward_fields(reward: dict) -> dict:

@@ -78,6 +78,10 @@ class ScrubTraces(unittest.TestCase):
                                                         "patch_clean_sha256": "ab" * 32}))
             (task / "grade.json").write_text(json.dumps({"reward": {"reward": 0}, "patch_sha256": "ab" * 32}))
             (task / "graff-state/app/.graff/traces/t.jsonl").write_text(json.dumps({"auth": FAKE_JWT}) + "\n")
+            (task / "graff-state/app/.graff/traces/1a2b0274f3ef32c2.jsonl").write_text("{}\n")
+            sessions = task / "graff-state/app/.graff/sessions"
+            sessions.mkdir(parents=True)
+            (sessions / "session-1796182860420-43.session.json").write_text("{}\n")
             (task / "graff-state/app/.graff/credentials.json").write_text(FAKE_CRED)  # never published
             s = st.Scrubber({FAKE_CRED: "<REDACTED:credential>"}, st.hex_allowlist(tmp / "runs"))
             dest = tmp / "out"
@@ -88,6 +92,10 @@ class ScrubTraces(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in base.iterdir()),
                              ["events.jsonl.gz", "grade.json", "meta.json", "patch.diff", "state", "stderr.txt.gz"])
             self.assertFalse((base / "state/app/.graff/credentials.json.gz").exists())
+            published = [str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file()]
+            self.assertFalse(any("1796182860420" in n or "1a2b0274f3ef32c2" in n for n in published))
+            self.assertTrue(any("session-redacted" in n for n in published))
+            self.assertTrue(any(n.endswith("/redacted.jsonl.gz") for n in published))
             self.assertIn("ab" * 32, (base / "meta.json").read_text())   # our own hashes survive
             ev = gzip.decompress((base / "events.jsonl.gz").read_bytes()).decode()
             self.assertNotIn(FAKE_KEY, ev)
