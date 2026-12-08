@@ -564,3 +564,22 @@ test "#543: handleStructuredOutput validates required keys, repairs via tool err
     try std.testing.expect(std.mem.indexOf(u8, final, "\"n\":4") != null);
     try std.testing.expect(std.mem.indexOf(u8, final, "\"name\":\"SKU-B\"") != null);
 }
+
+test "length-effort recovery does not chain its response into the next turn" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var agent = try testAgentFor(arena_state.allocator(), "codex", .responses, "gpt-5.6-sol");
+    var socket: @import("ws.zig").WsClient = undefined;
+    agent.codex_ws = &socket;
+    agent.codex_prev_id = "resp_reduced";
+    agent.codex_sent_upto = agent.messages.items.len;
+    agent.codex_chain_rewrites = @import("history_gen.zig").generation(&agent);
+    agent.length_effort_override = .low;
+    agent.codex_props_fp = @import("codex_chain.zig").propsFor(&agent);
+    agent.length_effort_override = null;
+    const body = try agent.buildBody(null, false, true, true);
+    defer std.testing.allocator.free(body);
+    try std.testing.expect(std.mem.indexOf(u8, body, "previous_response_id") == null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "resp_reduced") == null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "hello") != null);
+}
