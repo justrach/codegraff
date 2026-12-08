@@ -10,6 +10,18 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.99
+
+### Providers
+
+- The provider id `codex` is an alias of `chatgpt-new`, the ChatGPT sign-in: `codex/<model>`, `--model codex` and sessions saved on `codex` run on the sign-in. The old route's provider row and baked model rows are gone; its remaining code is removed in a later release (#2023, ADR 0400).
+- With both a ChatGPT sign-in and an OpenAI API key, the sign-in is the default; `openai/<model>` still uses the key (#2023).
+- `graff login codex` runs the ChatGPT sign-in, and `/models health` points a missing sign-in at `/login chatgpt` (#2023).
+
+### MCP
+
+- The MCP registry lock is split: a slow tool call holds only its own server's call lock, so calls to other servers, schema loads and reconnects no longer wait behind it (#1976, ADR 0387).
+
 ## v0.302.74.98
 
 ### Subagents and parallel agents

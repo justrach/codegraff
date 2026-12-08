@@ -6,6 +6,11 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.99
+    \\  • `codex` is now an alias of the ChatGPT sign-in; `codex/<model>` runs on `chatgpt-new` (#2023).
+    \\  • A ChatGPT sign-in is the default over an OpenAI API key; `openai/<model>` still uses the key (#2023).
+    \\  • A slow MCP tool call no longer blocks calls to other MCP servers (#1976).
+    \\
     \\0.302.74.98
     \\  • Parallel subagents each get their own tool images; they no longer take each other's screenshots (#2019).
     \\  • Agents sharing a plan all move to the fallback credential when the plan hits its cap (#1975).
