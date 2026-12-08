@@ -102,8 +102,8 @@ pub const Registry = struct {
     /// True when `global_config_path` came from `GRAFF_MCP_CONFIG`. `/mcp trust`
     /// re-reads through the same wholesale-off rule `init` used (#549).
     global_is_override: bool = false,
-    /// Per-server arenas from mcp_boot's parallel connect fan-out (the
-    /// registry arena is not thread-safe, so each task allocated its own).
+    /// Per-server arenas from mcp_boot's parallel connect fan-out (each
+    /// connect task allocates from its own).
     /// Freed in deinit AFTER the transports referencing them are torn down.
     task_arenas: []std.heap.ArenaAllocator = &.{},
     /// Unjoined startServer futures from a deferred --yolo boot.
