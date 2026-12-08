@@ -123,14 +123,15 @@ test "promptCatalog: names + descriptions only, never bodies" {
     try std.testing.expect(alpha_at < zeta_at);
 }
 
-test "bundled skills: both parse at comptime with a trigger description" {
-    try std.testing.expectEqual(@as(usize, 5), skill_docs.builtins.len);
+test "bundled skills: all parse at comptime with a trigger description" {
+    try std.testing.expectEqual(@as(usize, 6), skill_docs.builtins.len);
     try std.testing.expectEqualStrings("skill-creator", skill_docs.builtins[0].name);
     try std.testing.expectEqualStrings("mcp-config", skill_docs.builtins[1].name);
     try std.testing.expectEqualStrings("mcp", skill_docs.builtins[2].name);
     try std.testing.expectEqualStrings("jspace", skill_docs.builtins[3].name);
     try std.testing.expectEqualStrings("workspace", skill_docs.builtins[4].name);
-    const subjects = [_][]const u8{ skill_docs.project_dir, ".mcp.json", "graff mcp add", "action=inbox", "action=use" };
+    try std.testing.expectEqualStrings("frontend-design", skill_docs.builtins[5].name);
+    const subjects = [_][]const u8{ skill_docs.project_dir, ".mcp.json", "graff mcp add", "action=inbox", "action=use", "show_image" };
     for (skill_docs.builtins, subjects, 0..) |sk, subject, i| {
         const doc = try @import("update_archive.zig").gunzip(std.testing.allocator, sk.gzip_doc);
         defer std.testing.allocator.free(doc);

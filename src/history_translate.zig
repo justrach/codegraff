@@ -8,9 +8,13 @@ const Provider = @import("provider.zig").Provider;
 const extractText = @import("providers.zig").extractText;
 const textMessage = @import("messages.zig").textMessage;
 const hot_context = @import("hot_context.zig");
+const vision = @import("vision.zig");
+const vision_queue = @import("vision_queue.zig");
 
-/// Rebuild the history as text-only user/assistant turns in `to_kind`'s format
-/// — used to carry the conversation across a wire-format switch. Tool-call
+/// Rebuild the history as user/assistant turns in `to_kind`'s format — used to
+/// carry the conversation across a wire-format switch. User image blocks are
+/// re-encoded into `to_kind`'s native multimodal schema when `keep_images` is
+/// true, and stripped cleanly when targeting a text-only model. Tool-call
 /// structure and tool-accompanying status preambles are dropped so intermediate
 /// "I'll run X" heads-ups do not survive as standalone tool-less assistant
 /// replies (#1833); `attempt_completion` answers are preserved as assistant text.
@@ -18,6 +22,10 @@ const hot_context = @import("hot_context.zig");
 /// the new wire rather than dropped; otherwise the model would fall back to
 /// the stale instructions in the system prompt.
 pub fn translateHistory(arena: Allocator, msgs: *std.json.Array, to_kind: Provider.Kind) void {
+    translateHistoryWithVision(arena, msgs, to_kind, true);
+}
+
+pub fn translateHistoryWithVision(arena: Allocator, msgs: *std.json.Array, to_kind: Provider.Kind, keep_images: bool) void {
     var out = std.json.Array.init(arena);
     for (msgs.items, 0..) |m, i| {
         if (m != .object) continue;
@@ -45,10 +53,96 @@ pub fn translateHistory(arena: Allocator, msgs: *std.json.Array, to_kind: Provid
             if (isToolPreamble(msgs.items, i)) continue;
         }
         const text = std.mem.trim(u8, extractText(arena, m), " \t\r\n");
+        if (std.mem.eql(u8, role, "user")) {
+            var img_buf: [vision_queue.cap]vision.PendingImage = undefined;
+            const imgs = extractImages(m, &img_buf);
+            if (imgs.len > 0) {
+                if (keep_images) {
+                    const caption = if (text.len > 0) text else vision_queue.attached_note;
+                    const raw = vision.imageMessages(arena, to_kind, caption, imgs) catch continue;
+                    const msg = @import("session_wake.zig").copyOrigin(arena, m, raw) catch continue;
+                    out.append(msg) catch {};
+                    continue;
+                }
+                if (text.len == 0) {
+                    appendTurn(arena, &out, m, "user", "[attached image omitted — target model is text-only]");
+                    continue;
+                }
+            }
+        }
         if (text.len == 0) continue;
         appendTurn(arena, &out, m, role, text);
     }
     msgs.* = out;
+}
+
+/// Extract image blocks from any wire format (Anthropic, OpenAI, Responses, or
+/// Interactions) so cross-provider `/model` switches preserve pasted screenshots.
+fn extractImages(m: Value, out: *[vision_queue.cap]vision.PendingImage) []const vision.PendingImage {
+    if (m != .object) return out[0..0];
+    const c = m.object.get("content") orelse return out[0..0];
+    if (c != .array) return out[0..0];
+    var n: usize = 0;
+    for (c.array.items) |blk| {
+        if (n >= out.len or blk != .object) continue;
+        if (parseImageBlock(blk.object)) |img| {
+            out[n] = img;
+            n += 1;
+        }
+    }
+    return out[0..n];
+}
+
+fn parseImageBlock(obj: std.json.ObjectMap) ?vision.PendingImage {
+    const kind = strField(obj, "type");
+    if (std.mem.eql(u8, kind, "image")) {
+        // Anthropic: {type:"image", source:{type:"base64", media_type, data}} or {type:"url", url}
+        if (obj.get("source")) |src| if (src == .object) {
+            const st = strField(src.object, "type");
+            if (std.mem.eql(u8, st, "base64")) {
+                const b64 = strField(src.object, "data");
+                if (b64.len == 0) return null;
+                const mt = strField(src.object, "media_type");
+                return .{ .media_type = if (mt.len > 0) mt else "image/png", .b64 = b64, .label = "translated" };
+            }
+            if (std.mem.eql(u8, st, "url")) {
+                const u = strField(src.object, "url");
+                if (u.len == 0) return null;
+                return .{ .media_type = "", .b64 = "", .url = u, .label = "translated" };
+            }
+        };
+        // Interactions: {type:"image", mime_type, data}
+        const data = strField(obj, "data");
+        if (data.len > 0) {
+            const mt = strField(obj, "mime_type");
+            return .{ .media_type = if (mt.len > 0) mt else "image/png", .b64 = data, .label = "translated" };
+        }
+        return null;
+    }
+    if (std.mem.eql(u8, kind, "image_url")) {
+        const iu = obj.get("image_url") orelse return null;
+        if (iu == .object) return parseImageUrl(strField(iu.object, "url"));
+        if (iu == .string) return parseImageUrl(iu.string);
+        return null;
+    }
+    if (std.mem.eql(u8, kind, "input_image")) {
+        return parseImageUrl(strField(obj, "image_url"));
+    }
+    return null;
+}
+
+fn parseImageUrl(raw: []const u8) ?vision.PendingImage {
+    if (raw.len == 0) return null;
+    if (std.mem.startsWith(u8, raw, "data:")) {
+        const rest = raw["data:".len..];
+        const marker = ";base64,";
+        const idx = std.mem.indexOf(u8, rest, marker) orelse return null;
+        const mt = rest[0..idx];
+        const b64 = rest[idx + marker.len ..];
+        if (b64.len == 0) return null;
+        return .{ .media_type = if (mt.len > 0) mt else "image/png", .b64 = b64, .label = "translated" };
+    }
+    return .{ .media_type = "", .b64 = "", .url = raw, .label = "translated" };
 }
 
 fn strField(obj: std.json.ObjectMap, key: []const u8) []const u8 {
@@ -178,4 +272,63 @@ test "#1833 translateHistory drops tool-accompanying preambles and keeps final o
     try std.testing.expectEqualStrings("fix the bug", msgs.items[0].object.get("content").?.string);
     try std.testing.expectEqualStrings("assistant", msgs.items[1].object.get("role").?.string);
     try std.testing.expectEqualStrings("Fixed and verified.", msgs.items[1].object.get("content").?.string);
+}
+
+test "translateHistoryWithVision preserves user images across all four wire formats and strips for text-only" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    // Start with an Anthropic user turn containing text + base64 PNG + remote URL.
+    const initial = try vision.imageMessages(a, .anthropic, "tighten hero spacing", &.{
+        .{ .media_type = "image/png", .b64 = "aGVsbG8=", .label = "hero.png" },
+        .{ .media_type = "", .b64 = "", .url = "https://cdn.example.invalid/mock.png", .label = "remote" },
+    });
+    var msgs = std.json.Array.init(a);
+    try msgs.append(initial);
+
+    // Anthropic -> Responses
+    translateHistoryWithVision(a, &msgs, .responses, true);
+    try std.testing.expectEqual(@as(usize, 1), msgs.items.len);
+    const resp_c = msgs.items[0].object.get("content").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), resp_c.len);
+    try std.testing.expectEqualStrings("input_text", resp_c[0].object.get("type").?.string);
+    try std.testing.expectEqualStrings("tighten hero spacing", resp_c[0].object.get("text").?.string);
+    try std.testing.expectEqualStrings("input_image", resp_c[1].object.get("type").?.string);
+    try std.testing.expectEqualStrings("data:image/png;base64,aGVsbG8=", resp_c[1].object.get("image_url").?.string);
+    try std.testing.expectEqualStrings("https://cdn.example.invalid/mock.png", resp_c[2].object.get("image_url").?.string);
+
+    // Responses -> OpenAI
+    translateHistoryWithVision(a, &msgs, .openai, true);
+    const oai_c = msgs.items[0].object.get("content").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), oai_c.len);
+    try std.testing.expectEqualStrings("image_url", oai_c[1].object.get("type").?.string);
+    try std.testing.expectEqualStrings("data:image/png;base64,aGVsbG8=", oai_c[1].object.get("image_url").?.object.get("url").?.string);
+
+    // OpenAI -> Interactions (base64 stays inline, remote URL degrades to text per interactions wire)
+    translateHistoryWithVision(a, &msgs, .interactions, true);
+    const int_c = msgs.items[0].object.get("content").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), int_c.len);
+    try std.testing.expectEqualStrings("image", int_c[1].object.get("type").?.string);
+    try std.testing.expectEqualStrings("image/png", int_c[1].object.get("mime_type").?.string);
+    try std.testing.expectEqualStrings("aGVsbG8=", int_c[1].object.get("data").?.string);
+
+    // Interactions -> Anthropic round-trip preserves base64 image cleanly
+    translateHistoryWithVision(a, &msgs, .anthropic, true);
+    const ant_c = msgs.items[0].object.get("content").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), ant_c.len);
+    try std.testing.expectEqualStrings("image", ant_c[1].object.get("type").?.string);
+    try std.testing.expectEqualStrings("aGVsbG8=", ant_c[1].object.get("source").?.object.get("data").?.string);
+
+    // Switching to a text-only model drops image payloads safely while retaining text.
+    translateHistoryWithVision(a, &msgs, .openai, false);
+    try std.testing.expectEqual(@as(usize, 1), msgs.items.len);
+    try std.testing.expectEqualStrings("tighten hero spacing\n[image: https://cdn.example.invalid/mock.png]", msgs.items[0].object.get("content").?.string);
+
+    // An image-only user turn translated to a text-only model keeps an explicit placeholder turn.
+    var img_only = std.json.Array.init(a);
+    try img_only.append(parse(a, "{\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,aGVsbG8=\"}]}"));
+    translateHistoryWithVision(a, &img_only, .openai, false);
+    try std.testing.expectEqual(@as(usize, 1), img_only.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, img_only.items[0].object.get("content").?.string, "text-only") != null);
 }
