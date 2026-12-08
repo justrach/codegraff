@@ -81,6 +81,7 @@ test "providerTakesEffort: native xAI grok takes effort; gateway grok does not" 
     try std.testing.expect(providerTakesEffort(.openai, "vercel", "alibaba/qwen3.8-27b"));
     try std.testing.expect(providerTakesEffort(.openai, "openrouter", "anthropic/claude-sonnet-4.6"));
     try std.testing.expect(providerTakesEffort(.openai, "omlx", "any-downloaded-model"));
+    try std.testing.expect(providerTakesEffort(.openai, "sinter", "unsloth/Qwen4-35B-A3B-MLX-4bit"));
     try std.testing.expect(providerTakesEffort(.openai, "kimi", "k3"));
     try std.testing.expect(!providerTakesEffort(.openai, "openai", "gpt-5.5")); // direct openai chat
     try std.testing.expect(providerTakesEffort(.responses, "xai", "grok-4.6"));

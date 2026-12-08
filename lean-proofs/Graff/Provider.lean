@@ -71,6 +71,7 @@ def specs : List Row :=
   , { id := "mlx",        kind := .openai,    auth := .bearer }
   , { id := "lmstudio",   kind := .openai,    auth := .bearer }
   , { id := "omlx",       kind := .openai,    auth := .bearer,  catalog := .openai, takesEffort := true }
+  , { id := "sinter",     kind := .openai,    auth := .bearer,  catalog := .openai, takesEffort := true }
   , { id := "chatgpt-new", kind := .responses, auth := .bearer,  login := .chatgptBrowser, catalog := .openai, subLogin := true }
   , { id := "claude-agent", kind := .anthropic, auth := .bearer, login := .claudeCli, subLogin := true, takesEffort := true }
   , { id := "nanoattention", kind := .openai, auth := .bearer, catalog := .openai, takesEffort := true }
@@ -95,7 +96,7 @@ def xApiKeyCount : Nat := countWhere (fun r => r.auth == .xApiKey) specs
 
 def providerRows : Nat := specs.length
 
-theorem provider_cube : providerRows = 26 := by native_decide
+theorem provider_cube : providerRows = 27 := by native_decide
 theorem responses_vendors : responsesCount = 2 := by native_decide
 theorem one_x_api_key : xApiKeyCount = 1 := by native_decide
 

@@ -123,6 +123,10 @@ pub const provider_specs = [_]ProviderSpec{
     // omlx: the oMLX menu-bar app's local server (default :8000). It requires a bearer
     // key, lists the downloaded models live, and takes reasoning_effort.
     .{ .id = "omlx", .display_name = "oMLX", .kind = .openai, .auth = .bearer, .url = "http://127.0.0.1:8000/v1/chat/completions", .env_key = "OMLX_API_KEY", .default_model = "omlx", .catalog = .openai, .models_url = "http://127.0.0.1:8000/v1/models", .takes_effort = true },
+    // sinter: native Metal 4 / Apple Silicon local inference server (default :8089).
+    // Lists served models live from /v1/models and takes reasoning_effort.
+    // Sinter itself requires no API key (`SINTER_API_KEY=local` clears graff's boot gate).
+    .{ .id = "sinter", .display_name = "Sinter", .kind = .openai, .auth = .bearer, .url = "http://127.0.0.1:8089/v1/chat/completions", .env_key = "SINTER_API_KEY", .default_model = "sinter", .catalog = .openai, .models_url = "http://127.0.0.1:8089/v1/models", .takes_effort = true },
     // chatgpt-new: the person's ChatGPT plan through OpenAI's sign-in for
     // open-source apps (ADR 0221). The key is the OAuth access token saved by
     // `graff login chatgpt`, sent to the public Responses endpoint. It is

@@ -178,6 +178,28 @@ test "oMLX is a local live-catalog seat whose first listed model is the default"
     try std.testing.expect(!pricing.providerModelInTable("omlx", "omlx")); // the live list replaced the alias
 }
 
+test "Sinter is a local live-catalog seat whose first listed model is the default" {
+    const spec = provider.specFor("sinter") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(provider.Provider.Kind.openai, spec.kind);
+    try std.testing.expectEqual(provider.Provider.Auth.bearer, spec.auth);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8089/v1/chat/completions", spec.url);
+    try std.testing.expectEqualStrings("SINTER_API_KEY", spec.env_key);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8089/v1/models", modelsUrl(spec));
+    try std.testing.expect(spec.takes_effort);
+    try std.testing.expectEqualStrings("sinter", pricing.providerDefaultModel("sinter", spec.default_model));
+
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const snapshot = parseModels(state.allocator(), "sinter",
+        \\{"object":"list","data":[{"id":"unsloth/Qwen4-35B-A3B-MLX-4bit","object":"model","owned_by":"sinter"}]}
+    ) orelse return error.TestUnexpectedResult;
+    const saved = pricing.active_model_table;
+    defer pricing.active_model_table = saved;
+    try std.testing.expect(activate(state.allocator(), spec, snapshot.models));
+    try std.testing.expectEqualStrings("unsloth/Qwen4-35B-A3B-MLX-4bit", pricing.providerDefaultModel("sinter", spec.default_model));
+    try std.testing.expect(!pricing.providerModelInTable("sinter", "sinter"));
+}
+
 test "fireworks catalog is live and parses the AIP gateway shape" {
     const spec = provider.specFor("fireworks") orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(provider.ProviderSpec.CatalogKind.openai, spec.catalog);
