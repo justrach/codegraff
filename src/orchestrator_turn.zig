@@ -198,7 +198,7 @@ pub fn run(root: *Agent, keys: *Keys, arena: Allocator, out: ?*Io.Writer, single
     const user_text = std.mem.trim(u8, orchestrator.stripHarnessNotes(raw_user_text), " \t\r\n");
     // An executor already at its compaction line would compact on arrival (#1906).
     if (orchestrator.g_mode == .auto and
-        (!orchestrator.shouldPlanAuto(root, user_text) or !orchestrator.executorHasRoom(root, exec_provider)))
+        (orchestrator.autoKeepsSeat() or !orchestrator.shouldPlanAuto(root, user_text) or !orchestrator.executorHasRoom(root, exec_provider)))
     {
         return singlePhase(root, keys, arena, out);
     }

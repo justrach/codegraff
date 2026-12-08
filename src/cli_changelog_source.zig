@@ -6,6 +6,11 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.97
+    \\  • Plan mode runs shell commands it does not recognise under the read-only sandbox instead of refusing them (#2016).
+    \\  • A one-shot with --model stays on that model; no automatic plan step or handoff (#2017).
+    \\  • nanoattention/qwen4-35b-a3b is a built-in local model (#2015).
+    \\
     \\0.302.74.96
     \\  • read_file opens screenshots saved to a temp directory, so agents and subagents can look at what they rendered (#2013).
     \\  • Claude Agent: an image from a tool batch arrives even when another call in the batch failed (#2013).
