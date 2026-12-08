@@ -271,7 +271,8 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
         if (ctx.read_miss) |tracker| {
             if (tracker.shouldRefuse(path)) return .{ .text = try read_miss.refusalText(gpa, path), .is_error = true };
         }
-        const skill_read_ok = @import("skill_read_roots.zig").isAllowedRead(io, raw_path);
+        // Loaded skill directories, and screenshots an agent saved to a temp directory.
+        const skill_read_ok = @import("skill_read_roots.zig").isAllowedRead(io, raw_path) or @import("temp_image_read.zig").isAllowedRead(io, raw_path);
         if (!skill_read_ok and (!confinedPath(path) or !noSymlinkEscape(io, path, ctx.agent_cwd))) return outsideCwd(gpa, raw_path);
         const start_line: ?i64 = intField(input, "start_line") orelse if (intField(input, "offset")) |off| @max(@as(i64, 1), off) else null;
         const end_line: ?i64 = intField(input, "end_line") orelse blk_end: {
@@ -572,5 +573,6 @@ test { // main.zig is at the 600-line cap; exec.zig is these modules' importer, 
     _ = @import("read_file_schema_tests.zig"); // #761: optional read_file fields
     _ = @import("read_miss.zig"); // #1116: consecutive read_file miss storm
     _ = @import("read_miss_tests.zig");
+    _ = @import("temp_image_read.zig");
     _ = read_path_norm;
 }
