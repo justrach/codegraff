@@ -410,6 +410,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0393](0393-a-scripted-eval-run-is-held-to-its-script.md) | A tier 2 case fails when the harness makes more or fewer model calls than the case scripted, unless the case pins its own `request_count`. A failure report names refused tool calls and calls answered by the filler reply. |
 | [0394](0394-a-lean-scored-run-carries-eval.md) | With `--eval` set, the lean catalog (`-p` / `--lean`) lists `eval` with its real schema from the first request, so the completion gate's required score is reachable. Without `--eval` the lean catalog is unchanged. |
 | [0396](0396-chatgpt-prefix-and-signed-in-plan-outrank-openai-key.md) | `chatgpt/` is a provider alias for the ChatGPT plan (`chatgpt-new`). A bare model id served by both that plan and `openai` prefers a ChatGPT sign-in; `openai/` stays the API-key route. |
+| [0397](0397-read-file-opens-temp-directory-images.md) | `read_file` opens image files whose canonical path is inside a system temp directory, read-only, so an agent can view a screenshot it saved with the shell. Other reads and all writes outside the working directory stay refused. On `claude-agent`, a batch's images ride with the last result that is not an error. |
 
 ## When to write one
 

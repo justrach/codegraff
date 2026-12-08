@@ -10,6 +10,33 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.96
+
+### Tools
+
+- `read_file` opens image files in the system temp directories, read-only, so an agent can look at a screenshot it saved with the shell (#2013, fixes #2010, ADR 0397). The path and its canonical target must both be inside a temp directory; other reads and all writes outside the working directory stay refused.
+- The out-of-directory refusal names a step a confined agent can take: copy the file under the working directory and read it there (#2013).
+
+### Claude Agent
+
+- An image returned in a tool batch reaches the model when another call in the batch failed (#2013, fixes #2012). The batch's images ride with the last result that is not an error.
+
+### Sign-in and models
+
+- `chatgpt/<model>` names the ChatGPT plan, and a bare model id served by both that plan and an OpenAI API key uses a ChatGPT sign-in when there is one (#1990, ADR 0396). `openai/` stays the API-key route.
+
+### Effort
+
+- `/effort` accepts `off` and `minimal` and lists `none` (#2008).
+- A reply cut off inside reasoning retries at a lower effort for that turn, and the session's effort returns after a normal reply; repeated cutoffs keep the lower effort for the rest of the turn (#2007).
+- Compaction summaries on the chat wire use low effort, or none where the route supports it (#2007).
+- `nanoattention` takes a reasoning effort, including off (#2007).
+
+### SDK and docs
+
+- The TypeScript and Python clients export `Graff` and its related classes; the `Harness` names remain as deprecated aliases (#2004).
+- Docs point at the CodeGraff app, and the leftover desktop debug script is gone (#2004, #2006).
+
 ## v0.302.74.95
 
 ### Plan mode

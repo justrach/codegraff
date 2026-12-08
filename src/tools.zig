@@ -389,7 +389,7 @@ pub fn missingArg(gpa: Allocator, name: []const u8) !ToolOutput {
 
 pub fn outsideCwd(gpa: Allocator, path: []const u8) !ToolOutput {
     return .{
-        .text = try std.fmt.allocPrint(gpa, "path '{s}' is outside the working directory — native file tools are confined to the cwd subtree (no absolute paths, no '..'). If the user explicitly requested that external target, the root agent may continue with permission-gated bash using quoted paths after checking git status; those edits are not covered by /rewind. A relaunch is not required. Subagents remain confined.", .{path}),
+        .text = try std.fmt.allocPrint(gpa, "path '{s}' is outside the working directory — native file tools are confined to the cwd subtree (no absolute paths, no '..'). If the user explicitly requested that external target, the root agent may continue with permission-gated bash using quoted paths after checking git status; those edits are not covered by /rewind. A relaunch is not required. Subagents remain confined. read_file does open image files in the system temp directories; to read anything else made outside it, save or copy it under the working directory with the shell — `.graff/` is git-ignored — and read it from there; that works for subagents too.", .{path}),
         .is_error = true,
     };
 }
@@ -490,6 +490,9 @@ test "outsideCwd: points an explicitly authorized root agent at the safe fallbac
     try std.testing.expect(std.mem.indexOf(u8, o.text, "not covered by /rewind") != null);
     try std.testing.expect(std.mem.indexOf(u8, o.text, "relaunch is not required") != null);
     try std.testing.expect(std.mem.indexOf(u8, o.text, "Subagents remain confined") != null);
+    // A confined worker needs a next step it can take itself: bring the file into the cwd.
+    try std.testing.expect(std.mem.indexOf(u8, o.text, "copy it under the working directory") != null);
+    try std.testing.expect(std.mem.indexOf(u8, o.text, "works for subagents too") != null);
 }
 
 test "apiErrorMessage: object-message, bare-string, and absent envelopes" {

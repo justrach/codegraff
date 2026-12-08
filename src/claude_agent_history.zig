@@ -268,6 +268,20 @@ pub const Delta = struct {
     user: ?Value,
 };
 
+/// Which result carries the images that arrived with a batch. Claude Code
+/// shows an error result as its text alone, so images sent with one never
+/// reach the model: they go with the last result that is not an error, or
+/// with the last result when every call failed.
+pub fn imageCarrier(results: []const ToolRes) usize {
+    var i = results.len;
+    while (i > 0) {
+        i -= 1;
+        const e = results[i].block.get("is_error") orelse return i;
+        if (e != .bool or !e.bool) return i;
+    }
+    return results.len -| 1;
+}
+
 /// A user's prompt among the new messages: not a tool result, steer or
 /// harness notice. With results also pending, the previous turn ended on a
 /// call Claude Code still holds open (attempt_completion), and sending both
