@@ -528,7 +528,8 @@ test "refreshRoot (#381): a constraint recorded mid-session reaches the ROOT's o
 
             try prompts.setRootSystemPrompts(&root, "ROOT-BASE", arena);
             try std.testing.expectEqualStrings("ROOT-BASE", root.sys_base);
-            try std.testing.expect(std.mem.indexOf(u8, root.sys_normal, "\"recorded_user_constraints\":[]") != null); // empty ledger explicitly denies invented recordings
+            // ADR 0403: no empty authority block by default (its trimmed rules deny invented recordings; #738 below covers GRAFF_PROMPT_TRIM=0).
+            try std.testing.expect(std.mem.indexOf(u8, root.sys_normal, "recorded_user_constraints") == null);
 
             root.codex_prev_id = try std.testing.allocator.dupe(u8, "stale-server-instructions");
             root.named_work_task = "no scroll hints";
@@ -560,6 +561,12 @@ test "refreshRoot (#381): a constraint recorded mid-session reaches the ROOT's o
 test "recorded constraint authority is structural, escaped, and excludes learned and retired items (#738)" {
     try inScratch(struct {
         fn body(io: Io, arena: std.mem.Allocator) !void {
+            const trim = @import("prompt_trim.zig");
+            const saved_trim = trim.enabled;
+            defer trim.enabled = saved_trim;
+            trim.enabled = true; // ADR 0403 default: an empty ledger adds nothing
+            try std.testing.expectEqualStrings("BASE", playbook.composeRoot(io, arena, "BASE"));
+            trim.enabled = false; // GRAFF_PROMPT_TRIM=0: the empty list explicitly denies invented recordings
             const empty = playbook.composeRoot(io, arena, "BASE");
             try std.testing.expect(std.mem.indexOf(u8, empty, "\"recorded_user_constraints\":[]") != null);
             try std.testing.expect(playbook.add(io, arena, "advisory only", .learned, "run:1").ok);

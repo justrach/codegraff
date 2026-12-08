@@ -15,6 +15,7 @@ const session_index = @import("session_index.zig");
 const agent_mod = @import("agent.zig");
 
 const golden_full_prompt = @import("prompt_golden.zig").full_prompt;
+const trim = @import("prompt_trim.zig");
 
 /// Every capability configuration the gates can actually produce, plus the
 /// all-off floor. `.{}` is full capability (the Caps defaults).
@@ -29,6 +30,11 @@ const matrix = [_]struct { name: []const u8, caps: prompts.Caps }{
 };
 
 test "#421 golden: the full-capability root prompt is exactly this, byte for byte" {
+    // The full text, as GRAFF_PROMPT_TRIM=0 sends it; the trimmed default is
+    // the golden with exactly the ADR 0403 swaps (prompt_trim_tests.zig).
+    const saved_trim = trim.enabled;
+    defer trim.enabled = saved_trim;
+    trim.enabled = false;
     var a_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer a_state.deinit();
     const a = a_state.allocator();
@@ -49,14 +55,18 @@ test "#421 golden: the full-capability root prompt is exactly this, byte for byt
 }
 
 test "#421: an absent capability contributes ZERO instruction text, in every configuration" {
-    for (matrix) |row| {
+    // Both the trimmed default and the GRAFF_PROMPT_TRIM=0 full text (ADR 0403).
+    const saved_trim = trim.enabled;
+    defer trim.enabled = saved_trim;
+    for ([_]bool{ true, false }) |trimmed| for (matrix) |row| {
+        trim.enabled = trimmed;
         var a_state = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer a_state.deinit();
         const out = try prompts.composeSegments(a_state.allocator(), row.caps);
 
         var expected: usize = 0;
         for (prompts.segments) |seg| {
-            if (row.caps.has(seg.gate)) expected += seg.text.len;
+            if (row.caps.has(seg.gate)) expected += trim.segment(seg.name, seg.text).len;
         }
         std.testing.expectEqual(expected, out.len) catch |err| {
             std.debug.print("config '{s}': composed {d} bytes, expected {d}\n", .{ row.name, out.len, expected });
@@ -65,16 +75,26 @@ test "#421: an absent capability contributes ZERO instruction text, in every con
         // Exact length is necessary but not sufficient: prove each dropped
         // segment's own bytes are unfindable, and each kept one is still there.
         for (prompts.segments) |seg| {
-            const present = std.mem.indexOf(u8, out, seg.text) != null;
+            const present = std.mem.indexOf(u8, out, trim.segment(seg.name, seg.text)) != null;
             std.testing.expectEqual(row.caps.has(seg.gate), present) catch |err| {
                 std.debug.print("config '{s}': segment '{s}' present={} expected={}\n", .{ row.name, seg.name, present, row.caps.has(seg.gate) });
                 return err;
             };
         }
-    }
+    };
 }
 
 test "#421: a gated-off capability's tool names disappear from the prompt entirely" {
+    // Both the trimmed default and the GRAFF_PROMPT_TRIM=0 full text (ADR 0403).
+    const saved_trim = trim.enabled;
+    defer trim.enabled = saved_trim;
+    for ([_]bool{ true, false }) |trimmed| {
+        trim.enabled = trimmed;
+        try gatedOffNamesDisappear();
+    }
+}
+
+fn gatedOffNamesDisappear() !void {
     var a_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer a_state.deinit();
     const a = a_state.allocator();
@@ -129,7 +149,7 @@ test "#421: a gated-off capability's tool names disappear from the prompt entire
             "Never run git commands that discard work",
             "Parallelize tool calls",
             "Be direct and concise",
-            "A comment alone does not complete a recurrence report.", // #1701: MCP can report without local tools
+            "comment alone does not complete", // #1701: MCP can report without local tools (full and trimmed wording)
         }) |keep| {
             std.testing.expect(std.mem.indexOf(u8, out, keep) != null) catch |err| {
                 std.debug.print("config '{s}' lost '{s}'\n", .{ row.name, keep });
