@@ -149,6 +149,12 @@ test "fault addresses are classified" {
     try std.testing.expectEqual(@as(usize, 0), guard.deinit());
 }
 
+test "a busy allocator lock prints a fault line and does not walk the tables" {
+    var buf: [128]u8 = undefined;
+    const line = GuardAllocator.busyFaultLine(&buf, 0xabc);
+    try std.testing.expectEqualStrings("guard: fault at 0xabc; allocator lock busy\n", line);
+}
+
 test "the fault handler keeps the previous one for chaining and deinit restores it" {
     var before: posix.Sigaction = undefined;
     posix.sigaction(.SEGV, null, &before);
