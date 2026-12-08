@@ -213,6 +213,14 @@ class SuccessTest(unittest.TestCase):
         self.assertTrue(lt.answer_correct('toggle', 'Auto save is on.'))
 
 
+class CompactDiffMetricTest(unittest.TestCase):
+    def test_current_and_previous_renderer_prefixes(self):
+        self.assertTrue(live_server.is_compact_diff('Diff for Window: "Preferences".\n~'))
+        self.assertTrue(live_server.is_compact_diff('No change in Window: "Preferences".'))
+        self.assertTrue(live_server.is_compact_diff(COMPACT_DIFF))
+        self.assertFalse(live_server.is_compact_diff(COMPACT_FULL))
+
+
 class ClassifyTest(unittest.TestCase):
     ok_state = {'done': True, 'events': [{'kind': 'press', 'target': 'Auto save'}]}
     ok_metrics = {'calls': [{'tool': 'get_ui_tree'}], 'success_observed': True}

@@ -27,6 +27,18 @@ import live_tasks
 ARMS = ('default', 'compact')
 
 
+def is_compact_diff(text):
+    """True for a compact diff or an unchanged compact read.
+
+    Current replies start with `Diff for Window:` or `No change in Window:`.
+    The longer sentences are the renderer's previous wording.
+    """
+    return (text.startswith("The following is a diff")
+            or text.startswith("There has been no change")
+            or text.startswith("Diff for Window:")
+            or text.startswith("No change in Window:"))
+
+
 def apply_arm(arm, arguments):
     """The get_ui_tree arguments the driver receives under `arm`."""
     args = dict(arguments or {})
@@ -113,7 +125,7 @@ class Proxy:
             # the environment, not the agent, kept it from the app.
             if "isn't on the user's current Space" in text:
                 row['off_space'] = True
-            row['diff'] = text.startswith('The following is a diff') or text.startswith('There has been no change')
+            row['diff'] = is_compact_diff(text)
             row['diff_requested'] = arguments.get('diff', True) if self.args.arm == 'compact' else None
             done_at = self.done_at()
             # Success must be read after the app reached it, not guessed.
