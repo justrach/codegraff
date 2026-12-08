@@ -171,7 +171,8 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
             // The root may have approved this external read-only path this
             // session (#64); subagents (from_sub) never get the external hatch.
             const ext_ok = !ctx.from_sub and if (ctx.approvals) |ap| ((if (ctx.plan_read_owner) |owner| ap.consumePlanReadOnce(ctx.io, owner, call.id, cmd) else false) or ap.planReadAllowed(ctx.io, cmd)) else false;
-            if (!ext_ok) return .{
+            const sandboxed = !ctx.from_sub and @import("readonly_sandbox.zig").planAdmits(call.input); // #2009
+            if (!ext_ok and !sandboxed) return .{
                 .text = try gpa.dupe(u8, "plan mode is on — only read-only commands run; describe this command in the plan instead"),
                 .is_error = true,
             };

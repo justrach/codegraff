@@ -316,6 +316,8 @@ pub fn gateTool(self: *Agent, call: ToolCall) !?ExecResult {
                     .is_error = true,
                 };
             }
+            // #2009: anything else runs under the read-only sandbox where there is one.
+            if (@import("readonly_sandbox.zig").planAdmits(call.input)) return null;
             const planning = @import("orchestrator_mode.zig").g_phase == .planning;
             const bash_msg = if (plan_read_cmd.unsupportedGitQuery(cmd))
                 (if (planning) plan_read_cmd.unsupported_git_planning else plan_read_cmd.unsupported_git_plan)

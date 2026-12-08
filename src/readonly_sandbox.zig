@@ -142,10 +142,19 @@ pub fn admits(input: std.json.Value) bool {
 /// again (the last matching rule wins, so a project or linked gitdir under /tmp
 /// stays read-only); no network.
 pub fn profileRoots(buf: []u8, roots: []const []const u8) ?[]const u8 {
+    return profileScoped(buf, roots, null);
+}
+
+/// `profileRoots`, or with `scratch` set, writes allowed in that one
+/// directory instead of every temp directory.
+pub fn profileScoped(buf: []u8, roots: []const []const u8, scratch: ?[]const u8) ?[]const u8 {
     if (roots.len == 0) return null;
     var w: Io.Writer = .fixed(buf);
-    w.writeAll("(version 1)(allow default)(deny file-write*)" ++
-        "(allow file-write* (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (literal \"/dev/null\") (regex #\"^/dev/tty\") (regex #\"^/dev/fd/\"))") catch return null;
+    w.writeAll("(version 1)(allow default)(deny file-write*)(allow file-write* ") catch return null;
+    if (scratch) |dir| {
+        w.print("(subpath \"{s}\")", .{dir}) catch return null;
+    } else w.writeAll("(subpath \"/private/tmp\") (subpath \"/private/var/folders\")") catch return null;
+    w.writeAll(" (literal \"/dev/null\") (regex #\"^/dev/tty\") (regex #\"^/dev/fd/\"))") catch return null;
     for (roots) |root| {
         w.writeAll("(deny file-write* (subpath \"") catch return null;
         for (root) |c| {
@@ -155,6 +164,9 @@ pub fn profileRoots(buf: []u8, roots: []const []const u8) ?[]const u8 {
         w.writeAll("\"))") catch return null;
     }
     w.writeAll("(deny network*)") catch return null;
+    // The plan phase must not act outside itself either: no signals to other
+    // processes, no Apple events, no launching apps or services.
+    if (scratch != null) w.writeAll(plan_hardening) catch return null;
     return w.buffered();
 }
 
@@ -186,7 +198,24 @@ pub const Argv = struct {
     roots: if (supported) git_roots.Roots else void = if (supported) .{} else {},
     profile: [profile_cap]u8 = undefined,
     argv: [max_argv][]const u8 = undefined,
+    tmpdir_env: [scratch_cap + 8]u8 = undefined,
 };
+
+/// Whose command this is. A read-only child may write anywhere under the
+/// temp directories; the root's plan phase gets one private scratch directory
+/// and nothing else, so planning cannot change another checkout that happens
+/// to live under a temp directory (#2009).
+pub const Scope = enum { child, plan };
+
+const scratch_cap = 64;
+
+const plan_hardening = "(deny appleevent-send)(deny signal)(allow signal (target same-sandbox))" ++
+    "(deny process-exec (literal \"/usr/bin/open\") (literal \"/bin/launchctl\") (literal \"/usr/bin/osascript\"))";
+
+/// The plan phase's scratch directory, one per graff process.
+fn planScratch(buf: *[scratch_cap]u8) ?[]const u8 {
+    return std.fmt.bufPrint(buf, "/private/tmp/graff-plan-{d}", .{std.posix.system.getpid()}) catch null;
+}
 
 /// Pure Linux `bwrap` argv builder: `--ro-bind / /`, writable `--tmpfs /tmp`
 /// and `--tmpfs /var/tmp`, followed by `--ro-bind <root> <root>` for any
@@ -245,6 +274,10 @@ pub fn buildLinuxArgv(
 /// / `commondir`. Null when there is no sandbox here or the root does not
 /// resolve; the caller then refuses anything the allowlist would not pass.
 pub fn build(io: Io, cwd: ?[]const u8, cmd: []const u8, out: *Argv) ?[]const []const u8 {
+    return buildScoped(io, cwd, cmd, out, .child);
+}
+
+pub fn buildScoped(io: Io, cwd: ?[]const u8, cmd: []const u8, out: *Argv, scope: Scope) ?[]const []const u8 {
     if (!supported) return null;
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const n = Io.Dir.cwd().realPathFile(io, cwd orelse ".", &cwd_buf) catch return null;
@@ -253,6 +286,16 @@ pub fn build(io: Io, cwd: ?[]const u8, cmd: []const u8, out: *Argv) ?[]const []c
     const canonical_cwd = roots[0];
     return switch (builtin.os.tag) {
         .macos => blk: {
+            if (scope == .plan) {
+                var scratch_buf: [scratch_cap]u8 = undefined;
+                const scratch = planScratch(&scratch_buf) orelse return null;
+                Io.Dir.cwd().createDirPath(io, scratch) catch return null;
+                const tmpdir = std.fmt.bufPrint(&out.tmpdir_env, "TMPDIR={s}", .{scratch}) catch return null;
+                const p = profileScoped(&out.profile, roots, tmpdir["TMPDIR=".len..]) orelse return null;
+                const plan_argv = [_][]const u8{ exe, "-p", p, "/usr/bin/env", "GIT_OPTIONAL_LOCKS=0", tmpdir, "/bin/sh", "-c", cmd };
+                @memcpy(out.argv[0..plan_argv.len], &plan_argv);
+                break :blk out.argv[0..plan_argv.len];
+            }
             const p = profileRoots(&out.profile, roots) orelse return null;
             // git status would take index.lock, a write the sandbox refuses.
             const mac_argv = [_][]const u8{ exe, "-p", p, "/usr/bin/env", "GIT_OPTIONAL_LOCKS=0", "/bin/sh", "-c", cmd };
@@ -276,6 +319,20 @@ pub fn allowlisted(cmd: []const u8) bool {
     return policy.readOnlyAllowed(c) or policy.readOnlyExternal(c) or plan_read_cmd.inCwdAllowed(c) or plan_read_cmd.externalAllowed(c);
 }
 
+/// A root shell call in plan mode that is not on the read-only list: it
+/// runs under the sandbox instead of being refused (#2009). Recognised
+/// commands keep their own path, with its approval for reads outside the
+/// project, and unsupported Git query forms keep their explicit refusal.
+pub fn planAdmits(input: std.json.Value) bool {
+    if (!@import("main.zig").plan_mode) return false;
+    const cmd = std.mem.trim(u8, @import("tools.zig").strField(input, "command") orelse return false, " \t");
+    if (cmd.len == 0 or allowlisted(cmd)) return false;
+    if (@import("plan_read_cmd.zig").unsupportedGitQuery(cmd)) return false;
+    return admits(input);
+}
+
+pub const plan_refusal = "plan mode is read-only and its shell sandbox is unavailable here — run read-only commands from the allowlist (ls, cat, head, tail, wc, grep, rg, git status/diff/log/show), and put anything else in the plan";
+
 pub const refusal = "this subagent is read-only (an informational task) and its shell sandbox is unavailable — run read-only commands from the allowlist (ls, cat, head, tail, wc, grep, rg, git status/diff/log/show), and report the change instead of making it";
 
 test "read-only sandbox: the project is the last word on writes, and paths are quoted" {
@@ -292,6 +349,44 @@ test "read-only sandbox: the project is the last word on writes, and paths are q
     var small: [16]u8 = undefined;
     try std.testing.expect(profile(&small, "/x") == null);
     try std.testing.expect(profileRoots(&buf, &.{}) == null);
+}
+
+test "read-only sandbox: the plan phase writes only in its scratch directory" {
+    var buf: [1024]u8 = undefined;
+    const p = profileScoped(&buf, &.{"/Users/dev/repo"}, "/private/tmp/graff-plan-42").?;
+    try std.testing.expect(std.mem.indexOf(u8, p, "(allow file-write* (subpath \"/private/tmp/graff-plan-42\") (literal \"/dev/null\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, p, "(subpath \"/private/tmp\")") == null);
+    try std.testing.expect(std.mem.indexOf(u8, p, "/private/var/folders") == null);
+    try std.testing.expect(std.mem.indexOf(u8, p, "(deny file-write* (subpath \"/Users/dev/repo\"))(deny network*)(deny appleevent-send)(deny signal)(allow signal (target same-sandbox))") != null);
+    try std.testing.expect(std.mem.indexOf(u8, profileRoots(&buf, &.{"/x"}).?, "appleevent") == null);
+    // A child keeps every temp directory.
+    try std.testing.expectEqualStrings(profileRoots(&buf, &.{"/x"}).?, profileScoped(&buf, &.{"/x"}, null).?);
+}
+
+test "read-only sandbox: plan mode admits what the list does not know, and only then" {
+    const main_mod = @import("main.zig");
+    const saved = main_mod.plan_mode;
+    defer main_mod.plan_mode = saved;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parse = struct {
+        fn f(al: std.mem.Allocator, text: []const u8) std.json.Value {
+            return std.json.parseFromSliceLeaky(std.json.Value, al, text, .{}) catch unreachable;
+        }
+    }.f;
+    const unknown = parse(a, "{\"command\":\"sed -n '1,1p' sample.txt\"}");
+    const listed = parse(a, "{\"command\":\"cat sample.txt\"}");
+    const background = parse(a, "{\"command\":\"sed -n '1,1p' sample.txt\",\"run_in_background\":true}");
+    const git_form = parse(a, "{\"command\":\"git -C /tmp/x diff --ext-diff\"}");
+
+    main_mod.plan_mode = false;
+    try std.testing.expect(!planAdmits(unknown));
+    main_mod.plan_mode = true;
+    try std.testing.expectEqual(isAvailable(), planAdmits(unknown));
+    try std.testing.expect(!planAdmits(listed));
+    try std.testing.expect(!planAdmits(background));
+    try std.testing.expect(!planAdmits(git_form));
 }
 
 test "read-only sandbox: linux bwrap argv orders tmpfs before /tmp and /var/tmp ro-binds" {
