@@ -93,7 +93,7 @@ pub const Term = struct {
     }
 };
 
-pub const DrainerState = enum(u8) { idle, running, failed, stopped };
+pub const DrainerState = enum(u8) { idle, starting, running, failed, stopped };
 
 pub const Console = struct {
     io: Io,
@@ -173,13 +173,16 @@ pub const Console = struct {
 
     pub fn startDrainer(self: *Console) void {
         if (comptime builtin.single_threaded) return;
-        if (self.drainer_state.cmpxchgStrong(.idle, .running, .acq_rel, .acquire) != null) return;
+        // `.starting` until the handle is stored, so `stop` cannot observe
+        // `.running` and then miss the thread.
+        if (self.drainer_state.cmpxchgStrong(.idle, .starting, .acq_rel, .acquire) != null) return;
         const t = std.Thread.spawn(.{}, drainerMain, .{self}) catch {
             // The root's own writes still deliver what is queued.
             self.drainer_state.store(.failed, .release);
             return;
         };
         if (self.mode == .detached) t.detach() else self.drainer = t;
+        self.drainer_state.store(.running, .release);
     }
 
     fn drainerMain(self: *Console) void {
@@ -200,9 +203,12 @@ pub const Console = struct {
         self.stop_requested.store(true, .release);
         _ = self.wake.fetchAdd(1, .release);
         self.io.futexWake(u32, &self.wake.raw, 1);
+        var waited: usize = 0;
+        while (self.drainer_state.load(.acquire) == .starting and waited < 100) : (waited += 1)
+            self.io.sleep(.fromMilliseconds(5), .awake) catch break;
         if (self.drainer) |t| t.join();
         self.drainer = null;
-        var waited: usize = 0;
+        waited = 0;
         while (self.drainer_state.load(.acquire) == .running and waited < 100) : (waited += 1)
             self.io.sleep(.fromMilliseconds(5), .awake) catch break;
     }
@@ -459,7 +465,9 @@ pub fn quiesce() void {
     c.stop();
     c.hold_prompt.store(false, .release);
     c.hold_thinking.store(false, .release);
-    const g = c.term.lock(c.io);
+    // A detached drainer blocked in a write still holds this lock. Waiting
+    // here would hang shutdown after `stop` already gave up.
+    const g = c.term.tryLockNow() orelse return;
     defer g.release(c.io);
     const t = g.get();
     c.flushPendingLocked(t);

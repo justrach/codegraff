@@ -274,3 +274,50 @@ test "quiesce stops the drainer and writes what is still queued" {
     collector.join();
     try std.testing.expectEqualStrings("last row without a newline\n· queued at exit\n", collector.bytes.items);
 }
+
+test "quiesce returns while a detached drainer is blocked on a full pipe" {
+    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    var pipe = try Pipe.open();
+    defer pipe.closeWrite();
+    defer pipe.closeRead();
+    _ = try pipe.fill();
+    var c: Console = .init(io, pipe.file(), .detached);
+    const prev = console.setInstalledForTest(&c);
+    defer _ = console.setInstalledForTest(prev);
+    c.line("blocked\n");
+    var spun: usize = 0;
+    while (c.drainer_state.load(.acquire) != .running and spun < 100) : (spun += 1) sleepMs(5);
+    sleepMs(30);
+    const started = nowMs();
+    console.quiesce();
+    try std.testing.expect(nowMs() - started < 2000);
+    pipe.closeRead();
+    spun = 0;
+    while (c.drainer_state.load(.acquire) == .running and spun < 100) : (spun += 1) sleepMs(5);
+}
+
+test "stop joins a drainer published during startup" {
+    if (builtin.single_threaded or builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    var pipe = try Pipe.open();
+    defer pipe.closeRead();
+    defer pipe.closeWrite();
+    var c: Console = .init(io, pipe.file(), .joinable);
+    c.drainer_state.store(.starting, .release);
+    var joined = std.atomic.Value(bool).init(false);
+    const helper = try std.Thread.spawn(.{}, struct {
+        fn run(target: *Console, flag: *std.atomic.Value(bool)) void {
+            sleepMs(40);
+            target.drainer = std.Thread.spawn(.{}, struct {
+                fn body(f: *std.atomic.Value(bool)) void {
+                    f.store(true, .release);
+                }
+            }.body, .{flag}) catch unreachable;
+            target.drainer_state.store(.running, .release);
+        }
+    }.run, .{ &c, &joined });
+    c.stop();
+    helper.join();
+    if (c.drainer) |t| t.join();
+    try std.testing.expect(joined.load(.acquire));
+    try std.testing.expect(c.drainer == null);
+}
