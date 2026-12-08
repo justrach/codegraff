@@ -19,14 +19,16 @@ fn withExtras(arena: Allocator, base: []const schema.ToolSpec, provider: Provide
     const c = jev_tool.catalogExtras(provider);
     const d = @import("lsp_catalog.zig").extras(lsp);
     const e = @import("python_repl.zig").catalogExtras();
-    if (a.len == 0 and b.len == 0 and c.len == 0 and d.len == 0 and e.len == 0) return base;
-    const out = try arena.alloc(schema.ToolSpec, base.len + a.len + b.len + c.len + d.len + e.len);
+    const f = @import("web_qa.zig").catalogExtras();
+    if (a.len == 0 and b.len == 0 and c.len == 0 and d.len == 0 and e.len == 0 and f.len == 0) return base;
+    const out = try arena.alloc(schema.ToolSpec, base.len + a.len + b.len + c.len + d.len + e.len + f.len);
     @memcpy(out[0..base.len], base);
     @memcpy(out[base.len..][0..a.len], a);
     @memcpy(out[base.len + a.len ..][0..b.len], b);
     @memcpy(out[base.len + a.len + b.len ..][0..c.len], c);
     @memcpy(out[base.len + a.len + b.len + c.len ..][0..d.len], d);
-    @memcpy(out[base.len + a.len + b.len + c.len + d.len ..], e);
+    @memcpy(out[base.len + a.len + b.len + c.len + d.len ..][0..e.len], e);
+    @memcpy(out[base.len + a.len + b.len + c.len + d.len + e.len ..], f);
     return out;
 }
 

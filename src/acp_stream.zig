@@ -18,7 +18,7 @@ pub fn kindFor(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "edit_file") or std.mem.eql(u8, name, "write_file"))
         return "edit";
     if (@import("shell_tool.zig").isFamily(name)) return "execute";
-    if (std.mem.eql(u8, name, "webfetch")) return "fetch";
+    if (std.mem.eql(u8, name, "webfetch") or std.mem.eql(u8, name, "web_qa")) return "fetch";
     if (std.mem.eql(u8, name, "todo_write") or std.mem.eql(u8, name, "todo_read"))
         return "think";
     // MCP tools arrive as mcp__<server>__<tool>; the tool half names the
@@ -89,10 +89,14 @@ pub fn writeToolStatus(w: *Io.Writer, session_id: []const u8, id: []const u8, st
 }
 
 pub fn writeToolDone(w: *Io.Writer, session_id: []const u8, id: []const u8, is_error: bool, text: []const u8, run_task: ?@import("engine_events.zig").RunTaskMeta) !void {
+    return writeToolDoneEx(w, session_id, id, is_error, text, run_task, &.{}, null);
+}
+
+pub fn writeToolDoneEx(w: *Io.Writer, session_id: []const u8, id: []const u8, is_error: bool, text: []const u8, run_task: ?@import("engine_events.zig").RunTaskMeta, images: []const @import("engine_events.zig").ToolImageMeta, io: ?Io) !void {
     const status: []const u8 = if (is_error) "failed" else "completed";
     v2.breakMessage();
-    if (text.len == 0 and run_task == null) return writeToolStatus(w, session_id, id, status);
-    try @import("acp_view_meta.zig").writeDone(w, session_id, id, status, text, run_task);
+    if (text.len == 0 and run_task == null and images.len == 0) return writeToolStatus(w, session_id, id, status);
+    try @import("acp_view_meta.zig").writeDoneEx(w, session_id, id, status, text, run_task, images, io);
 }
 
 fn storeId(id_buf: *[64]u8, id: []const u8) []const u8 {
@@ -126,6 +130,18 @@ pub fn translateTracked(
     id_buf: *[64]u8,
     next_tool: *u32,
     resolved: ?*terminal.Resolved,
+) !Kind {
+    return translateTrackedIo(w, session_id, ev, id_buf, next_tool, resolved, null);
+}
+
+pub fn translateTrackedIo(
+    w: *Io.Writer,
+    session_id: []const u8,
+    ev: Value,
+    id_buf: *[64]u8,
+    next_tool: *u32,
+    resolved: ?*terminal.Resolved,
+    io: ?Io,
 ) !Kind {
     if (ev != .object) return .none;
     const typ = util.strFieldObj(ev.object, "type") orelse return .none;
@@ -200,7 +216,10 @@ pub fn translateTracked(
             try writeToolStatus(w, session_id, use_id, "completed");
             return .tool_end;
         }
-        try writeToolDone(w, session_id, use_id, is_error, text, @import("run_task_meta.zig").fromEvent(ev));
+        var img_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer img_arena.deinit();
+        const images = @import("acp_tool_images.zig").fromEvent(img_arena.allocator(), ev);
+        try writeToolDoneEx(w, session_id, use_id, is_error, text, @import("run_task_meta.zig").fromEvent(ev), images, io);
         try @import("acp_workspace.zig").emitMoved(w, session_id); // #1737: `workspace use` mid-turn
         return .tool_end;
     }
@@ -284,7 +303,7 @@ pub const EventSink = struct {
         // transport writer. Both acquire this per-turn lock before output.
         if (self.output_lock) |lock| lock.lockUncancelable(self.output_io.?);
         defer if (self.output_lock) |lock| lock.unlock(self.output_io.?);
-        const kind = translateTracked(self.out, self.session_id.*, value, &self.last_id, &self.next_tool, &self.resolved) catch return;
+        const kind = translateTrackedIo(self.out, self.session_id.*, value, &self.last_id, &self.next_tool, &self.resolved, self.output_io) catch return;
         // saw_text means "the last thing streamed was answer text". A tool
         // event resets it: a completion-tool turn streams its preamble, THEN
         // runs tools, and the real answer only exists in the turn's final

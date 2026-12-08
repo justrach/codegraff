@@ -380,6 +380,7 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
     }
     if (std.mem.eql(u8, call.name, "write_file")) return write_file.exec(ctx, input); // ADR 0231
     if (std.mem.eql(u8, call.name, "lsp")) return @import("lsp.zig").execute(ctx, input);
+    if (std.mem.eql(u8, call.name, "web_qa")) return @import("web_qa.zig").execute(ctx, input);
     if (@import("python_repl.zig").isTool(call.name)) {
         const unharnessed = @import("unharnessed_mode.zig").enabled();
         if (std.mem.eql(u8, call.name, "python") and !unharnessed)

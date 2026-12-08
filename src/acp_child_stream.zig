@@ -39,7 +39,7 @@ pub const Stream = struct {
                 if (std.mem.eql(u8, v.name, "attempt_completion")) return;
                 self.kind = .none;
                 const status = if (v.cancelled) "cancelled" else if (v.is_error) "failed" else "completed";
-                @import("acp_view_meta.zig").writeDone(w, sid, v.id, status, v.text, v.run_task) catch {};
+                @import("acp_view_meta.zig").writeDoneEx(w, sid, v.id, status, v.text, v.run_task, v.images, null) catch {};
             },
             .tool_rejected => |v| {
                 self.kind = .none;

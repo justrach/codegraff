@@ -90,6 +90,13 @@ pub const RunTaskMeta = struct {
     usage_unavailable_reason: []const u8 = "",
 };
 
+pub const ToolImageMeta = struct {
+    id: []const u8,
+    path: []const u8,
+    media_type: []const u8,
+    label: []const u8,
+};
+
 pub const ToolOutcome = struct {
     id: []const u8 = "",
     name: []const u8,
@@ -101,6 +108,8 @@ pub const ToolOutcome = struct {
     ask_user: bool = false,
     /// Set only for a delegated MCP task that reported context metadata.
     run_task: ?RunTaskMeta = null,
+    /// Private view snapshots of images staged by this call (acp_tool_images.zig).
+    images: []const ToolImageMeta = &.{},
 };
 
 /// A tool call the harness refused before it ran: the verifier boundary, a

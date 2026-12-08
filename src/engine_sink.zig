@@ -451,10 +451,18 @@ fn jsonLine(w: *Io.Writer, cursor: engine_events.Cursor, payload: anytype) void 
     w.flush() catch return;
 }
 
-/// The tool_result wire line. `run_task` is appended only when a delegated
-/// MCP task reported it: every other result keeps the exact bytes it had, so
-/// a client parsing this stream sees no new field it did not ask for.
+/// The tool_result wire line. `run_task` and `images` are appended only when
+/// present: every other result keeps the exact bytes it had, so a client
+/// parsing this stream sees no new field it did not ask for.
 fn writeToolResultJson(w: *Io.Writer, cursor: engine_events.Cursor, r: engine_events.ToolOutcome) void {
+    if (r.images.len > 0) {
+        if (r.run_task) |m| {
+            if (r.id.len > 0) return jsonLine(w, cursor, .{ .id = r.id, .type = "tool_result", .name = r.name, .is_error = r.is_error, .text = r.text, .run_task = m, .images = r.images });
+            return jsonLine(w, cursor, .{ .type = "tool_result", .name = r.name, .is_error = r.is_error, .text = r.text, .run_task = m, .images = r.images });
+        }
+        if (r.id.len > 0) return jsonLine(w, cursor, .{ .id = r.id, .type = "tool_result", .name = r.name, .is_error = r.is_error, .text = r.text, .images = r.images });
+        return jsonLine(w, cursor, .{ .type = "tool_result", .name = r.name, .is_error = r.is_error, .text = r.text, .images = r.images });
+    }
     const m = r.run_task orelse {
         if (r.id.len > 0) return jsonLine(w, cursor, .{ .id = r.id, .type = "tool_result", .name = r.name, .is_error = r.is_error, .text = r.text });
         return jsonLine(w, cursor, .{ .type = "tool_result", .name = r.name, .is_error = r.is_error, .text = r.text });

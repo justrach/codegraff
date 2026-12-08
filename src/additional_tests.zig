@@ -105,5 +105,7 @@ test {
         @import("commands_unharnessed.zig"),
         @import("acp_unharnessed.zig"),
         @import("python_repl_tests.zig"),
+        @import("acp_tool_images.zig"),
+        @import("web_qa.zig"),
     };
 }

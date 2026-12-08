@@ -27,7 +27,7 @@ pub var test_settings_dir: ?Io.Dir = null;
 pub const specs = [_]schema.ToolSpec{
     .{
         .name = python_repl.unharnessed_tool_name,
-        .desc = "Execute Python 3 code in a persistent stateful REPL rooted at the workspace directory. All globals, imports, helper functions, classes, in-memory data structures, and working-directory changes persist across calls for the entire session. stdout/stderr are returned, and if the final statement is an expression, its repr() is returned and bound to `_`.",
+        .desc = "Execute Python 3 code in a persistent stateful REPL rooted at the workspace directory. All globals, imports, helper functions, classes, in-memory data structures, and working-directory changes persist across calls for the entire session. stdout/stderr are returned, a trailing expression's repr() is returned and bound to `_`, and `view_image(path, label=None)` attaches a local PNG/JPEG/GIF/WebP file for vision inspection on the next turn.",
         .schema = python_repl.input_schema,
     },
 };
@@ -39,6 +39,7 @@ pub const system_prompt =
     \\Key properties of your persistent Python REPL:
     \\- Variables, imports, functions, classes, parsed datasets/ASTs, and `os.chdir` persist across every `python` call in this session.
     \\- If the last statement in a call is an expression, its `repr()` is displayed automatically and bound to `_`.
+    \\- Call `view_image(path, label=None)` to attach a local PNG/JPEG/GIF/WebP screenshot, chart, or rendered UI file so you can visually inspect it on the next turn.
     \\- Use standard Python (`pathlib`, `json`, `csv`, `sqlite3`, `ast`, `re`, `numpy`, `scipy`, `pandas`, `subprocess`, etc.) directly to inspect files, search, edit or generate files, run computations, and execute tests or build tools (`subprocess.run(..., capture_output=True, text=True)`).
     \\- Inspect slices, schemas, summaries, and targeted sections rather than printing entire huge files or arrays to stdout; keep full objects in Python variables across turns.
     \\- When solving coding tasks, do not edit existing locked test files unless explicitly asked.

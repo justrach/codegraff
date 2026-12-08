@@ -49,6 +49,24 @@ pub fn detect(text: []const u8) ?View {
 /// the text opens with one, and the delegated task's context/usage facts when
 /// it carried them. The two coexist under one `_meta` object.
 pub fn writeDone(w: *Io.Writer, session_id: []const u8, id: []const u8, status: []const u8, text: []const u8, run_task: ?@import("engine_events.zig").RunTaskMeta) !void {
+    return writeDoneEx(w, session_id, id, status, text, run_task, &.{}, null);
+}
+
+pub fn writeDoneEx(
+    w: *Io.Writer,
+    session_id: []const u8,
+    id: []const u8,
+    status: []const u8,
+    text: []const u8,
+    run_task: ?@import("engine_events.zig").RunTaskMeta,
+    images: []const @import("engine_events.zig").ToolImageMeta,
+    io: ?Io,
+) !void {
+    const view = detect(text);
+    const m = run_task;
+    if (images.len > 0) {
+        return @import("acp_tool_images.zig").writeDoneWithImages(w, session_id, id, status, text, view, m, images, io);
+    }
     const content = .{.{ .type = "content", .content = .{ .type = "text", .text = text } }};
     const base = .{
         .sessionUpdate = "tool_call_update",
@@ -56,8 +74,6 @@ pub fn writeDone(w: *Io.Writer, session_id: []const u8, id: []const u8, status: 
         .status = status,
         .content = content,
     };
-    const view = detect(text);
-    const m = run_task;
     if (view == null and m == null) {
         return proto.writeNotification(w, "session/update", .{ .sessionId = session_id, .update = base });
     }
