@@ -54,9 +54,11 @@ pub fn formatElapsed(buf: []u8, ms: u64) []const u8 {
 
 /// One dim chrome line per threshold. Frontend sink first (fullscreen TUI);
 /// the line REPL/headless keep the process-default sink on the turn thread,
-/// which a pool-thread tool cannot reach — so chrome lands straight on stdout,
-/// the same privilege exec_bash_stream's live chunks (and tick_gate's cards)
-/// already hold. Presentation pulse: --json drops it.
+/// which a pool-thread tool cannot reach — so the line is handed to the
+/// console (ADR 0388), which puts it on the terminal at the next line
+/// boundary. The caller never writes or waits on stdout, so a pulse inside an
+/// Esc-checked loop or under a lock cannot stall on a blocked terminal.
+/// Presentation pulse: --json drops it.
 pub fn emitNotice(io: Io, comptime fmt: []const u8, args: anytype) void {
     var buf: [160]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, fmt, args) catch return;
@@ -65,9 +67,8 @@ pub fn emitNotice(io: Io, comptime fmt: []const u8, args: anytype) void {
         return;
     }
     if (!chromeGoesToStdout()) return;
-    const w = main_mod.g_out orelse return;
-    w.print("{s}{s}{s}\n", .{ style.dim, text, style.reset }) catch return;
-    w.flush() catch {};
+    var line: [@import("console.zig").line_bytes]u8 = undefined;
+    @import("console.zig").notice(std.fmt.bufPrint(&line, "{s}{s}{s}\n", .{ style.dim, text, style.reset }) catch return);
 }
 
 /// Line-REPL only. Hosted frontends get the pulse via a bound `hostedSink`.

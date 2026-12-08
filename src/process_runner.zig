@@ -346,12 +346,8 @@ pub fn runCappedWithOptions(gpa: Allocator, io: Io, argv: []const []const u8, st
             }
             if (item.* != null) reader.toss(buffered.len);
         }
-        if (!eof) {
-            const silence: u64 = @intCast(@max(0, quiet_since.untilNow(io, .awake).toMilliseconds()));
-            if (pulse.due(silence))
-                if (options.pulse) |pulse_fn| pulse_fn(options.stream_ctx, @intCast(@max(0, started.untilNow(io, .awake).toMilliseconds())));
-        }
         if (eof) break :loop;
+        // Esc and the deadline before the pulse: the kill never waits on chrome.
         if (interrupted(options, io)) {
             esc_killed = true;
             terminateTree(&child, io, &windows_job, group_id, options.kill_process_tree);
@@ -364,6 +360,9 @@ pub fn runCappedWithOptions(gpa: Allocator, io: Io, argv: []const []const u8, st
             cleanup_needed = false;
             break :loop;
         }
+        const silence: u64 = @intCast(@max(0, quiet_since.untilNow(io, .awake).toMilliseconds()));
+        if (pulse.due(silence))
+            if (options.pulse) |pulse_fn| pulse_fn(options.stream_ctx, @intCast(@max(0, started.untilNow(io, .awake).toMilliseconds())));
     }
     if (!esc_killed and !timed_out) try multi_reader.checkAnyError();
 

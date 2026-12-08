@@ -74,6 +74,8 @@ pub fn run(ctx: *Ctx) !void {
     defer recap_jobs.deinit(ctx);
     defer session.flushSavesAtExit(); // #273: the turn-path autosaves write in the background — no queued one may outlive this loop, on ANY exit (#364 stamps this teardown phase)
     defer ctx.root.closeCodexWs(); // #424: the held WS + response-id anchor deliberately span turns, so only loop exit may free them — without this they are the gpa's only exit leaks
+    @import("console.zig").activateLineRepl(ctx.io); // ADR 0388: interactive line REPL only; --json keeps the plain writer
+    defer @import("console.zig").quiesce(); // queued notices land and the drainer stops before teardown
     defer @import("line_repl_terminal.zig").release(ctx.out); // #396: registered LAST so LIFO runs it FIRST — the tty goes back before the save/telemetry/learning phases that can take seconds
     var prev_turn_id: u64 = 0;
     var prev_prompt_fp: [16]u8 = scoring.promptFingerprint(ctx.root.systemPrompt());
@@ -91,12 +93,7 @@ pub fn run(ctx: *Ctx) !void {
         var is_loop_continuation = false; // #226: this iteration is an autonomous run's continuation turn
         const raw_line: []const u8 = if (steer_entry) |e| blk: {
             loop_run.cancel(ctx.root); // #226: a user steer/force cancels the autonomous run
-            if (e.force) {
-                try ctx.out.print("{s}↳ force ›{s} {s}\n", .{ style.yellow, style.reset, e.text });
-            } else {
-                try ctx.out.print("{s}↳ steer ›{s} {s}\n", .{ style.accent, style.reset, e.text });
-            }
-            try ctx.out.flush();
+            try @import("steer_input.zig").printEntry(ctx.out, e);
             break :blk e.text;
         } else if (loop_run.armed) blk: {
             // #226: autonomous run continuation — synthesize the next turn from the
