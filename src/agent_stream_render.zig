@@ -138,7 +138,7 @@ pub fn streamThinking(self: *Agent, chunk: []const u8) void {
         self.thinking_overflow = false;
         writeThinkingHeader(self) catch return;
         self.thinking_open = true;
-        main_mod.g_thinking_open = true;
+        main_mod.g_thinking_open.store(true, .monotonic);
         // The block owns every row below this one and collapses them by cursor
         // math — a child's tick printed inside it would be erased with the
         // block (or shift the erase onto real output). Hold until it closes.
@@ -167,7 +167,7 @@ pub fn closeThinkingBlock(self: *Agent) void {
         };
     }
     self.thinking_open = false;
-    main_mod.g_thinking_open = false;
+    main_mod.g_thinking_open.store(false, .monotonic);
     self.thinking_folded = false;
     const w = self.out orelse return;
     if (!self.thinking_overflow and self.thinking_rows >= 1 and main_mod.use_color) {

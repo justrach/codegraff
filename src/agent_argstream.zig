@@ -286,7 +286,7 @@ pub fn outputIndex(obj: std.json.ObjectMap) ?i64 {
 pub fn argLiveDelta(self: *Agent, obj: std.json.ObjectMap) void {
     if (self.sub) return;
     const ui = !main_mod.json_mode and !self.stream_quiet;
-    if (!ui and !rlm_spec.available) return;
+    if (!ui and !rlm_spec.available.load(.monotonic)) return;
     switch (self.provider.kind) {
         // Interactions streams arguments as `arguments_delta` chunks keyed by
         // step index rather than the per-wire shapes this extractor models.
@@ -378,7 +378,7 @@ fn openLive(self: *Agent, name: []const u8, ix: i64) void {
 pub fn emitArgText(self: *Agent, tool: ArgTool, text: []const u8) void {
     if (text.len > 0) self.traceFirstToken();
     if (tool == .rlm) {
-        if (rlm_spec.available and text.len > 0) rlm_spec.feedLive(toolCtx(self), text);
+        if (rlm_spec.available.load(.monotonic) and text.len > 0) rlm_spec.feedLive(toolCtx(self), text);
         return;
     }
     if (self.out == null) return; // frontendless agents skip capture too, as ever
@@ -505,20 +505,20 @@ test "emitArgText feeds live only for rlm, even when available is the default" {
     const io = std.testing.io;
     var dummy_client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer dummy_client.deinit();
-    const saved_avail = rlm_spec.available;
-    const saved_host = rlm_spec.run_host;
+    const saved_avail = rlm_spec.available.load(.monotonic);
+    const saved_host = rlm_spec.run_host.load(.acquire);
     defer {
-        rlm_spec.available = saved_avail;
-        rlm_spec.run_host = saved_host;
+        rlm_spec.available.store(saved_avail, .monotonic);
+        rlm_spec.run_host.store(saved_host, .release);
         rlm_spec.resetLive(gpa, io);
     }
-    rlm_spec.available = true;
-    rlm_spec.run_host = struct {
+    rlm_spec.available.store(true, .monotonic);
+    rlm_spec.run_host.store(struct {
         fn host(ctx: tools_mod.ToolCtx, call: spec_ptc.Call) tools_mod.ToolOutput {
             _ = call;
             return .{ .text = ctx.gpa.dupe(u8, "launched") catch &.{}, .is_error = false };
         }
-    }.host;
+    }.host, .release);
 
     var aw: Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();

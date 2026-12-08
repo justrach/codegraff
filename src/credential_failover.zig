@@ -21,6 +21,7 @@
 
 const std = @import("std");
 
+const checked = @import("checked.zig");
 const provider_mod = @import("provider.zig");
 const Keys = provider_mod.Keys;
 const n_providers = provider_mod.provider_specs.len;
@@ -31,40 +32,66 @@ fn indexOf(provider_id: []const u8) ?usize {
     return null;
 }
 
-var g_value: [n_providers]?[]const u8 = @splat(null);
-var g_source: [n_providers]Keys.CredentialSource = @splat(.none);
-var g_promoted: [n_providers]bool = @splat(false);
+/// Parked credentials per provider. Agents on several threads can hit a quota
+/// cap at once, so every read and the promote check-and-set happen under the
+/// lock (ADR 0385).
+const Table = struct {
+    value: [n_providers]?[]const u8 = @splat(null),
+    source: [n_providers]Keys.CredentialSource = @splat(.none),
+    promoted: [n_providers]bool = @splat(false),
+
+    fn park(t: *Table, i: usize, value: []const u8, source: Keys.CredentialSource) void {
+        t.value[i] = value;
+        t.source[i] = source;
+        t.promoted[i] = false;
+    }
+
+    fn standingBy(t: *const Table, i: usize) bool {
+        return t.value[i] != null and !t.promoted[i];
+    }
+};
+var g_table: checked.Mutex(Table) = .init(.{});
 
 /// Park the metered credential a plan is being preferred over.
 pub fn park(provider_id: []const u8, value: []const u8, source: Keys.CredentialSource) void {
     const i = indexOf(provider_id) orelse return;
-    g_value[i] = value;
-    g_source[i] = source;
-    g_promoted[i] = false;
+    const t = g_table.lock();
+    defer t.release();
+    t.get().park(i, value, source);
 }
 
 /// A metered credential read only after a plan took the slot (Anthropic's
 /// Console profile loads after preferPlan): park it so the plan can still hand
 /// over. Never displaces a credential already parked or a non-plan seat.
 pub fn parkBehindPlan(provider_id: []const u8, seated: Keys.CredentialSource, value: []const u8, source: Keys.CredentialSource) void {
-    if (seated != .login or standingBy(provider_id) or promoted(provider_id)) return;
-    park(provider_id, value, source);
+    if (seated != .login) return;
+    const i = indexOf(provider_id) orelse return;
+    const t = g_table.lock();
+    defer t.release();
+    if (t.get().standingBy(i) or t.get().promoted[i]) return;
+    t.get().park(i, value, source);
 }
 
 /// Is a metered credential standing by for this provider, unused so far?
 pub fn standingBy(provider_id: []const u8) bool {
     const i = indexOf(provider_id) orelse return false;
-    return g_value[i] != null and !g_promoted[i];
+    const t = g_table.lock();
+    defer t.release();
+    return t.get().standingBy(i);
 }
 
 pub fn promoted(provider_id: []const u8) bool {
     const i = indexOf(provider_id) orelse return false;
-    return g_promoted[i];
+    const t = g_table.lock();
+    defer t.release();
+    return t.get().promoted[i];
 }
 
 pub fn parkedSource(provider_id: []const u8) Keys.CredentialSource {
     const i = indexOf(provider_id) orelse return .none;
-    return g_source[i];
+    const t = g_table.lock();
+    defer t.release();
+    return t.get().source[i];
 }
 
 pub const Promotion = struct { key: []const u8, source: Keys.CredentialSource };
@@ -74,10 +101,13 @@ pub const Promotion = struct { key: []const u8, source: Keys.CredentialSource };
 /// caller falls through to its normal error path rather than looping.
 pub fn promote(provider_id: []const u8) ?Promotion {
     const i = indexOf(provider_id) orelse return null;
-    if (g_promoted[i]) return null;
-    const key = g_value[i] orelse return null;
-    g_promoted[i] = true;
-    return .{ .key = key, .source = g_source[i] };
+    const g = g_table.lock();
+    defer g.release();
+    const t = g.get();
+    if (t.promoted[i]) return null;
+    const key = t.value[i] orelse return null;
+    t.promoted[i] = true;
+    return .{ .key = key, .source = t.source[i] };
 }
 
 /// Seat `spec` on its PLAN when one exists, parking whatever metered
@@ -143,9 +173,9 @@ test {
 
 /// Test-only: the table is process-global, like the key store it mirrors.
 pub fn resetForTest() void {
-    g_value = @splat(null);
-    g_source = @splat(.none);
-    g_promoted = @splat(false);
+    const t = g_table.lock();
+    defer t.release();
+    t.get().* = .{};
 }
 
 test "#471 a parked metered key is handed over once, and only once" {
@@ -192,4 +222,26 @@ test "a Console profile read after the Claude plan seated is parked behind it" {
     const p = promote("anthropic").?;
     try std.testing.expectEqualStrings("sk-ant-oat01-console", p.key);
     try std.testing.expectEqual(Keys.CredentialSource.profile, p.source);
+}
+
+test "quota caps on several threads at once promote exactly once" {
+    if (@import("builtin").single_threaded) return error.SkipZigTest;
+    resetForTest();
+    defer resetForTest();
+    park("kimi", "sk-metered", .environment);
+    var wins: std.atomic.Value(u32) = .init(0);
+    var ts: [8]std.Thread = undefined;
+    for (&ts) |*t| t.* = try std.Thread.spawn(.{}, struct {
+        fn run(w: *std.atomic.Value(u32)) void {
+            for (0..200) |_| {
+                if (promote("kimi")) |p| {
+                    if (std.mem.eql(u8, p.key, "sk-metered")) _ = w.fetchAdd(1, .monotonic);
+                }
+                _ = standingBy("kimi");
+            }
+        }
+    }.run, .{&wins});
+    for (ts) |t| t.join();
+    try std.testing.expectEqual(@as(u32, 1), wins.load(.monotonic));
+    try std.testing.expect(promoted("kimi"));
 }
