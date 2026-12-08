@@ -135,10 +135,6 @@ test "auth failure text names the rejected credential: sign-in, key, promoted ke
         "ChatGPT plan (new sign-in) sign-in was rejected: sign in again (graff login chatgpt-new)",
         failureText(a, seat("chatgpt-new", .login), false),
     );
-    try std.testing.expectEqualStrings(
-        "Codex (ChatGPT) sign-in was rejected: sign in again (codex login)",
-        failureText(a, seat("codex", .login), false),
-    );
     const key = failureText(a, seat("anthropic", .profile), false);
     try std.testing.expectEqualStrings("Anthropic API key was rejected (Console profile): replace or remove the key. Your sign-in is not affected.", key);
     try expectNoSignedOutPhrase(key);

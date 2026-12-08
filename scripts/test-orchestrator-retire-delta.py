@@ -7,7 +7,8 @@ ended. That edit counted as a compaction (a #1686 hold, a claude-agent
 restart) and changed bytes every wire had already sent, so the next turn
 could not ride the Responses chain or any prompt cache.
 
-Two orchestrated turns run against the mock codex backend, each answered
+Two orchestrated turns run, signed in to ChatGPT and named by the `codex`
+alias (ADR 0400), against the mock Responses backend, each answered
 directly in Phase 1:
 
 - over HTTP, turn 2's input must start with turn 1's input byte for byte,
@@ -26,6 +27,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).parent))
+from chatgpt_signin_fixture import assert_signin, signin_env  # noqa: E402
 from codex_ws_mock import CodexMock  # noqa: E402
 
 REPLY = "answered-in-phase-one"
@@ -49,28 +51,21 @@ def events(ordinal: int) -> list[dict]:
     ]
 
 
-def seed(root: Path) -> Path:
-    auth = root / "codex-home"
-    auth.mkdir()
-    (auth / "auth.json").write_text(json.dumps({"tokens": {
-        "access_token": "local-regression-token", "account_id": "local-fixture",
-    }}))
+def seed(root: Path) -> None:
     (root / ".harness").mkdir()
     (root / ".harness" / "settings.json").write_text(json.dumps({"ai_title": False, "session_recap": False}))
     (root / "mcp.json").write_text('{"mcpServers":{}}')
-    return auth
 
 
 def run(binary: str, ws_mode: str) -> tuple[subprocess.CompletedProcess, list]:
     with tempfile.TemporaryDirectory(prefix="graff-orch-retire-") as tmp:
         root = Path(tmp)
-        auth = seed(root)
+        seed(root)
         mock = CodexMock(events_for_request=lambda r: events(r.ordinal))
         port = mock.start()
         env = {k: v for k, v in os.environ.items()
                if not k.endswith("_API_KEY") and not k.startswith(("GRAFF_", "CODEX_"))}
-        env.update(HOME=tmp, CODEX_HOME=str(auth), CODEGRAFF_API_KEY="local-fixture",
-                   GRAFF_CODEX_URL=f"http://127.0.0.1:{port}/backend-api/codex/responses",
+        env.update(HOME=tmp, CODEGRAFF_API_KEY="local-fixture", **signin_env(tmp, port),
                    GRAFF_CODEX_WS=ws_mode, GRAFF_NO_TELEMETRY="1", GRAFF_FLEET="off",
                    GRAFF_MCP_CONFIG=str(root / "mcp.json"), GRAFF_NO_CODEDB_GUARD="1")
         controls = "".join(json.dumps(m) + "\n" for m in (
@@ -95,6 +90,8 @@ if __name__ == "__main__":
     for ws_mode in ("off", "on"):
         result, reqs = run(binary, ws_mode)
         assert result.returncode == 0, result.stderr[-2000:] + result.stdout[-2000:]
+        for r in reqs:
+            assert_signin(r)
         # Turn 2's first request, and the last request of turn 1 before it.
         k = next((i for i, r in enumerate(reqs) if SECOND in text_of(r.body.get("input", []))), None)
         assert k, f"ws={ws_mode}: turn 2 never reached the server ({len(reqs)} requests): {result.stderr[-2000:]}"

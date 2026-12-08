@@ -63,17 +63,17 @@ test "resolveModelName (#377): family-prefixed spelling resolves to the provider
     try std.testing.expectEqualStrings("kimi-k3.1-pro", pricing.resolveModelName(moonshot_only, "kimi-k3.1-pro").?);
 }
 
-test "resolveModelName: 5.6 sol prefers Codex gpt-5.6-sol over a gateway slug" {
+test "resolveModelName: 5.6 sol prefers the ChatGPT plan's gpt-5.6-sol over a gateway slug" {
     const saved = pricing.active_model_table;
     defer pricing.active_model_table = saved;
     const rows = [_]pricing.ModelInfo{
         .{ .provider = "codegraff", .name = "openai/gpt-5.6-sol", .context = 272_000 },
         .{ .provider = "openai", .name = "gpt-5.6", .context = 1_050_000 },
-        .{ .provider = "codex", .name = "gpt-5.6-sol", .context = 272_000 },
+        .{ .provider = "chatgpt-new", .name = "gpt-5.6-sol", .context = 272_000 },
     };
     pricing.active_model_table = &rows;
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
-    _ = keys.set("codex", "tok", .login);
+    _ = keys.set("chatgpt-new", "tok", .login);
     _ = keys.set("openai", "sk", .environment);
     _ = keys.set("codegraff", "cg", .login);
     try std.testing.expectEqualStrings("gpt-5.6-sol", pricing.resolveModelName(keys, "5.6 sol").?);
@@ -103,16 +103,12 @@ test "usdFor: per-million math, cache writes, and negative clamping" {
     try std.testing.expectApproxEqAbs(@as(f64, 0.2 + 0.01 + 10.0), pricing.usdForUsage(sol61, "gpt-6.1-sol", 100_000, 100_000, 0, 1_000_000), 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 0.8 + 0.04 + 1.5), pricing.usdForUsage(sol61, "gpt-6.1-sol", 200_000, 200_000, 0, 100_000), 1e-9); // long-context tier
     try std.testing.expectEqual(@as(u64, 1_050_000), pricing.contextFor("openai", "gpt-6.1-sol"));
-    try std.testing.expectEqual(@as(u64, 500_000), pricing.contextFor("codex", "gpt-6.1-sol"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-6.1-sol"));
+    try std.testing.expectEqual(@as(u64, 500_000), pricing.contextFor("chatgpt-new", "gpt-6.1-sol"));
+    try std.testing.expect(pricing.providerModelInTable("chatgpt-new", "gpt-6.1-sol"));
     try std.testing.expectEqual(@as(u64, 1_050_000), pricing.contextFor("openai", "gpt-6.2-sol"));
-    try std.testing.expectEqual(@as(u64, 500_000), pricing.contextFor("codex", "gpt-6.2-sol"));
     try std.testing.expectEqual(@as(u64, 500_000), pricing.contextFor("chatgpt-new", "gpt-6.2-sol"));
     try std.testing.expectEqual(@as(u64, 1_050_000), pricing.contextFor("openai", "gpt-6.2-astra"));
-    try std.testing.expectEqual(@as(u64, 500_000), pricing.contextFor("codex", "gpt-6.2-astra"));
     try std.testing.expectEqual(@as(u64, 500_000), pricing.contextFor("chatgpt-new", "gpt-6.2-astra"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-6.2-sol"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-6.2-astra"));
     try std.testing.expect(pricing.providerModelInTable("chatgpt-new", "gpt-6.2-sol"));
     try std.testing.expect(pricing.providerModelInTable("chatgpt-new", "gpt-6.2-astra"));
     try std.testing.expect(pricing.providerModelInTable("codegraff", "gpt-6.2-sol"));
@@ -128,13 +124,12 @@ test "Sol subscription context honors route caps and smaller catalogs" {
     defer provider_mod.g_compact_pct_override = saved_pct;
     provider_mod.g_compact_pct_override = null;
     const keys: provider_mod.Keys = .{ .values = @splat(null) };
-    for ([_][]const u8{ "codex", "chatgpt-new" }) |route| {
+    for ([_][]const u8{"chatgpt-new"}) |route| {
         pricing.active_model_table = pricing.model_table[0..];
         const p = keys.build(provider_mod.specFor(route).?, "", "gpt-6.1-sol");
         try std.testing.expectEqual(@as(u64, 500_000), p.context);
         try std.testing.expectEqual(@as(u64, 400_000), p.compactAt());
         try std.testing.expectEqual(pricing.codex_context_window, pricing.contextFor(route, "gpt-6-sol"));
-        try std.testing.expectEqual(@as(u64, 128_000), pricing.contextFor("codex", "gpt-5.3-codex-spark"));
         for ([_]u64{ 272_000, 500_000, 1_050_000 }) |advertised| {
             const rows = [_]pricing.ModelInfo{.{ .provider = route, .name = "gpt-6.1-sol", .context = advertised }};
             pricing.active_model_table = &rows;
@@ -219,7 +214,7 @@ test "contextFor gives Claude Agent the 1M window Claude Code runs" {
     try std.testing.expectEqual(@as(u64, pricing.default_context), pricing.contextFor("nope", "unknown-xyz"));
 }
 
-test "Kimi discovery preserves Codex and chooses the newest pure generation" {
+test "Kimi discovery preserves other providers' rows and chooses the newest pure generation" {
     const saved = pricing.active_model_table;
     defer pricing.active_model_table = saved;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -234,7 +229,7 @@ test "Kimi discovery preserves Codex and chooses the newest pure generation" {
     try std.testing.expectEqual(pricing.ModelProtocol.anthropic, pricing.kimiProtocol("k3"));
     try std.testing.expect(pricing.kimiSupportsThinking("k3"));
     try std.testing.expectEqualStrings("max", pricing.kimiThinkingEffort("k3", "medium").?);
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-5.6-sol"));
+    try std.testing.expect(pricing.providerModelInTable("chatgpt-new", "gpt-5.6-sol"));
     try std.testing.expect(!pricing.providerModelInTable("kimi", "kimi-for-coding-highspeed"));
     const with_31 = [_]pricing.ModelInfo{
         .{ .provider = "kimi", .name = "kimi-for-coding", .context = 262_144 },
@@ -266,22 +261,6 @@ test "Codex discovery replaces only the baked Codex fallback" {
     try std.testing.expect(!pricing.providerModelInTable("codex", "gpt-5.5"));
     try std.testing.expectEqual(pricing.codex_context_window, pricing.contextFor("codex", "future-sol"));
     try std.testing.expectEqualStrings("future-sol", pricing.providerDefaultModel("codex", "fallback"));
-    try std.testing.expect(pricing.providerModelInTable("openai", "gpt-5.6"));
-}
-
-test "baked Codex catalog is an offline fallback, not rollout data" {
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-6-astra"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-5.6-sol"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-5.6-terra"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-5.6-luna"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-5.5"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-5.4"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-5.3-codex-spark"));
-    try std.testing.expectEqual(pricing.codex_context_window, pricing.contextFor("codex", "gpt-5.6-sol"));
-    try std.testing.expectEqualStrings("gpt-6-astra", pricing.providerDefaultModel("codex", "fallback"));
-    try std.testing.expect(!pricing.providerModelInTable("codex", "gpt-5.5-codex"));
-    try std.testing.expect(!pricing.providerModelInTable("codex", "gpt-5-codex"));
-    try std.testing.expect(pricing.providerModelInTable("openai", "gpt-5-codex"));
     try std.testing.expect(pricing.providerModelInTable("openai", "gpt-5.6"));
 }
 

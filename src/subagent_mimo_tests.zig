@@ -25,7 +25,7 @@ test "MiMo small workers stay on Flash despite a Luna subscription" {
     pricing.active_model_table = &pricing.model_table;
     var keys: provider.Keys = .{ .values = @splat(null) };
     for (provider.provider_specs, 0..) |spec, i| {
-        if (std.mem.eql(u8, spec.id, "xiaomi") or std.mem.eql(u8, spec.id, "codex")) keys.values[i] = "test-key";
+        if (std.mem.eql(u8, spec.id, "xiaomi") or std.mem.eql(u8, spec.id, "chatgpt-new")) keys.values[i] = "test-key";
     }
     bench.g_keys = &keys;
     const base = try keys.providerById("xiaomi", "mimo-v2.6-pro");
@@ -120,7 +120,7 @@ test "MiMo routing does not cross to a metered provider without an explicit requ
     defer bench.g_keys = saved_keys;
     var keys: provider.Keys = .{ .values = @splat("test-key") };
     bench.g_keys = &keys;
-    const base = try keys.providerById("codex", "gpt-6-sol");
+    const base = try keys.providerById("chatgpt-new", "gpt-6-sol");
     try std.testing.expectError(error.CrossProviderConsentRequired, selection.subagentProvider(keys, base, "xiaomi", "mimo-v2.6-flash", false));
     const selected = try selection.subagentProvider(keys, base, "xiaomi", "mimo-v2.6-flash", true);
     try std.testing.expectEqualStrings("xiaomi", selected.id);

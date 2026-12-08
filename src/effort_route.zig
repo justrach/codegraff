@@ -293,31 +293,6 @@ test "ADR 0235: MiMo exposes Off and On, and thinks only at high and above" {
     try std.testing.expectEqualStrings("low", wireEffort("zai", "glm-5.3-flash", "medium"));
 }
 
-test "codex: the default medium follows the model's catalog; explicit levels and other routes do not" {
-    try std.testing.expectEqualStrings("low", wireEffort("codex", "gpt-6.1-sol", "medium"));
-    try std.testing.expectEqualStrings("high", wireEffort("codex", "gpt-6.1-sol", "high"));
-    try std.testing.expectEqualStrings("low", wireEffort("codex", "gpt-6.1-sol", "low"));
-    try std.testing.expectEqualStrings("medium", wireEffort("codex", "gpt-6-sol", "medium"));
-    try std.testing.expectEqualStrings("medium", wireEffort("openai", "gpt-6.1-sol", "medium"));
-    try std.testing.expectEqualStrings("low", catalogVerbosity("codex", "gpt-6.1-sol").?);
-    try std.testing.expect(catalogVerbosity("openai", "gpt-6.1-sol") == null);
-}
-
-test "codex bodies carry the catalog text verbosity; a compaction summary does not" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "codex", .responses, "gpt-6.1-sol");
-    const body = try agent.buildBody(null, false, true, true);
-    defer std.testing.allocator.free(body);
-    try std.testing.expect(std.mem.indexOf(u8, body, "\"verbosity\":\"low\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "\"effort\":\"low\"") != null);
-    agent.compaction_request = true;
-    const summary = try agent.buildBody(null, false, true, true);
-    defer std.testing.allocator.free(summary);
-    try std.testing.expect(std.mem.indexOf(u8, summary, "\"verbosity\"") == null);
-}
-
 test "nanoattention effort mapping, chat compaction reduction, and length step-down" {
     try std.testing.expect(nanoattentionRoute("nanoattention"));
     try std.testing.expect(!nanoattentionRoute("omlx"));

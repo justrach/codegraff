@@ -45,7 +45,6 @@ const cache_hud = @import("prompt_cache_hud.zig");
 const default_context = pricing.default_context;
 const g_cost = &pricing.g_cost;
 const pricing_db = @import("pricing_db.zig"); // #557: price-DB age for the /models footer
-const models_cache = @import("models_cache.zig");
 const kimi_catalog = @import("kimi_catalog.zig");
 const providers = @import("providers.zig");
 const command_catalog = @import("command_catalog.zig");
@@ -99,11 +98,9 @@ fn showModelsHealth(root: *Agent, keys: *Keys, arena: Allocator, out: *Io.Writer
     else
         try out.writeAll("saved default: none\n");
 
-    var codex_models: usize = 0;
-    for (pricing.models()) |model| if (std.mem.eql(u8, model.provider, "codex")) {
-        codex_models += 1;
-    };
-    try out.print("Codex catalog: {s} · {d} model(s)\n", .{ models_cache.codex_catalog_source, codex_models });
+    // The ChatGPT sign-in's model count is on its provider row below; the old
+    // codex route's own catalog is no longer loaded (ADR 0400). The transport
+    // switch keeps its name and applies to the sign-in.
     const transport = if (!main_mod.g_codex_ws)
         "SSE forced (GRAFF_CODEX_WS is off)"
     else if (root.ws_off)
@@ -133,7 +130,9 @@ fn showModelsHealth(root: *Agent, keys: *Keys, arena: Allocator, out: *Io.Writer
             if (std.mem.eql(u8, spec.id, root.provider.id)) "  ← active" else "",
         });
         if (!available) {
-            if (std.mem.eql(u8, spec.id, "codex") or std.mem.eql(u8, spec.id, "codegraff") or std.mem.eql(u8, spec.id, "kimi"))
+            if (std.mem.eql(u8, spec.id, "chatgpt-new"))
+                try out.writeAll("      fix: /login chatgpt\n")
+            else if (std.mem.eql(u8, spec.id, "codegraff") or std.mem.eql(u8, spec.id, "kimi"))
                 try out.print("      fix: /login {s}\n", .{spec.id})
             else
                 try out.print("      fix: /key {s} <key> or set {s}\n", .{ spec.id, spec.env_key });
@@ -371,7 +370,6 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
         // bills. Same wording as the TUI picker; the surfaces must agree.
         try out.writeAll(models_table.header);
         try models_table.writeRows(out, arena, pricing.models(), keys.*, root.provider.model, root.provider.id, visionModel);
-        try out.print("(codex catalog: {s})\n", .{models_cache.codex_catalog_source});
         try out.print("(kimi catalog: {s})\n", .{kimi_catalog.catalog_source});
         if (pricing_db.source.len != 0) try out.print("(price db: {s})\n", .{pricing_db.source});
         try out.print("(unknown models: {d}k ctx; claude* → anthropic, else → codegraff)\n", .{default_context / 1000});

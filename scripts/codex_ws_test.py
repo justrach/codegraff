@@ -13,6 +13,7 @@ import re
 import sys
 import tempfile
 
+from chatgpt_signin_fixture import signin_url
 from codex_ws_mock import REPLY_TEXT, CodexMock, RecordedRequest
 from pty_harness import PtySession, terminal_text
 
@@ -297,7 +298,6 @@ def assert_compaction_meter(label: str, rendered: str) -> None:
 def run_scenario(
     label: str,
     tmp: str,
-    codex_home: str,
     port: int,
     mock: CodexMock,
     extra_env: dict,
@@ -314,11 +314,10 @@ def run_scenario(
         json.dump({"ai_title": False, "session_recap": False}, fh)
     env = {
         "HOME": tmp,
-        "CODEX_HOME": codex_home,
         "CODEGRAFF_API_KEY": "local-pty-test",
         "GRAFF_FLEET": "off",
         "GRAFF_NO_TELEMETRY": "1",
-        "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses",
+        "GRAFF_CHATGPT_URL": signin_url(port),
         "GRAFF_SERVER_COMPACT": "0",  # Pin client-compaction regression flows.
     }
     env.update(extra_env)
@@ -386,15 +385,14 @@ def run_scenario(
 
 
 def run_midturn_compaction_scenario(
-    tmp: str, codex_home: str, port: int, mock: CodexMock
+    tmp: str, port: int, mock: CodexMock
 ) -> None:
     env = {
         "HOME": tmp,
-        "CODEX_HOME": codex_home,
         "CODEGRAFF_API_KEY": "local-pty-test",
         "GRAFF_FLEET": "off",
         "GRAFF_NO_TELEMETRY": "1",
-        "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses",
+        "GRAFF_CHATGPT_URL": signin_url(port),
         "GRAFF_SERVER_COMPACT": "0",
     }
     ambient = tuple(
@@ -437,15 +435,14 @@ def run_midturn_compaction_scenario(
 
 
 def run_transactional_compaction_scenario(
-    tmp: str, codex_home: str, port: int, mock: CodexMock
+    tmp: str, port: int, mock: CodexMock
 ) -> None:
     env = {
         "HOME": tmp,
-        "CODEX_HOME": codex_home,
         "CODEGRAFF_API_KEY": "local-pty-test",
         "GRAFF_FLEET": "off",
         "GRAFF_NO_TELEMETRY": "1",
-        "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses",
+        "GRAFF_CHATGPT_URL": signin_url(port),
         "GRAFF_SERVER_COMPACT": "0",
     }
     ambient = tuple(

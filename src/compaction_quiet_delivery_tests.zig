@@ -110,7 +110,7 @@ test "compaction maintenance neither paints stdout nor leaves a recoverable part
     try std.testing.expectEqualStrings("Ordinary answer.", aw.written());
 }
 
-test "in-stream server compaction preserves session tools, effort, and verbosity for encrypted state parity" {
+test "in-stream server compaction preserves session tools and effort for encrypted state parity" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -119,7 +119,7 @@ test "in-stream server compaction preserves session tools, effort, and verbosity
         .arena = a,
         .io = std.testing.io,
         .client = undefined,
-        .provider = .{ .id = "codex", .kind = .responses, .auth = .bearer, .url = "", .api_key = "k", .model = "gpt-6.1-sol", .context = 500_000 },
+        .provider = .{ .id = "chatgpt-new", .kind = .responses, .auth = .bearer, .url = "", .api_key = "k", .model = "gpt-6.1-sol", .context = 500_000 },
         .messages = std.json.Array.init(a),
         .sub = false,
         .label = "t",
@@ -133,7 +133,6 @@ test "in-stream server compaction preserves session tools, effort, and verbosity
     defer a.free(body);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"name\":\"shell\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"effort\":\"high\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "\"verbosity\":\"low\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"tool_choice\":\"none\"") != null);
     agent.compaction_request = false;
     agent.server_compaction_request = false;

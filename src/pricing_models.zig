@@ -79,26 +79,10 @@ pub const rows = [_]ModelInfo{
     .{ .provider = "xiaomi", .name = "mimo-v2.5", .context = 1_048_576 },
     .{ .provider = "xiaomi", .name = "mimo-v2.5-pro-ultraspeed", .context = 1_048_576 },
     .{ .provider = "xiaomi", .name = "mimo-v2-flash", .context = 262_144 },
-    // Offline snapshot only: at startup models_cache.zig replaces the whole
-    // Codex slice from the account-scoped /models response (5-minute cache).
-    // These rows keep Codex usable when auth or discovery is unavailable.
-    .{ .provider = "codex", .name = "gpt-6-astra", .context = 272_000, .default_effort = "medium", .default_verbosity = "low" },
-    .{ .provider = "codex", .name = "gpt-6.2-sol", .context = 500_000, .default_effort = "low", .default_verbosity = "low", .supports_ultrafast = true },
-    .{ .provider = "codex", .name = "gpt-6.2-astra", .context = 500_000, .default_effort = "low", .default_verbosity = "low" },
-    .{ .provider = "codex", .name = "gpt-6-sol", .context = 272_000, .default_effort = "medium", .default_verbosity = "low" },
-    .{ .provider = "codex", .name = "gpt-6.1-sol", .context = 500_000, .default_effort = "low", .default_verbosity = "low" },
-    .{ .provider = "codex", .name = "gpt-6-luna", .context = 272_000 },
-    .{ .provider = "codex", .name = "gpt-5.6-sol", .context = 272_000 },
-    .{ .provider = "codex", .name = "gpt-5.6-terra", .context = 272_000 },
     .{ .provider = "codegraff", .name = "muse-spark-1.2", .context = 262_144 },
     .{ .provider = "codegraff", .name = "muse-spark-1.2-contributor", .context = 262_144 },
     .{ .provider = "meta", .name = "muse-spark-1.2", .context = 1_048_576 },
     .{ .provider = "meta", .name = "muse-spark-1.2-contributor", .context = 1_048_576 },
-    .{ .provider = "codex", .name = "gpt-5.6-luna", .context = 272_000 },
-    .{ .provider = "codex", .name = "gpt-5.5", .context = 272_000 },
-    .{ .provider = "codex", .name = "gpt-5.4", .context = 272_000 },
-    .{ .provider = "codex", .name = "gpt-5.4-mini", .context = 272_000 },
-    .{ .provider = "codex", .name = "gpt-5.3-codex-spark", .context = 128_000 },
     // The ChatGPT plan through the new sign-in (ADR 0221): subscription
     // defaults, with GPT-6.1 Sol at 500k (ADR 0292). Offline fallback rows.
     .{ .provider = "chatgpt-new", .name = "gpt-6.2-sol", .context = 500_000, .supports_ultrafast = true },

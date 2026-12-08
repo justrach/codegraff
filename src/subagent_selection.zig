@@ -310,12 +310,12 @@ pub fn resolveSubagentProvider(
 test "worker selection stays provider-local unless explicitly allowed" {
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "codex") or
+        if (std.mem.eql(u8, spec.id, "chatgpt-new") or
             std.mem.eql(u8, spec.id, "kimi")) value.* = "test-token";
     }
-    const root = try keys.providerById("codex", "gpt-6-astra");
+    const root = try keys.providerById("chatgpt-new", "gpt-6-astra");
     const luna = try subagentProvider(keys, root, null, "gpt-6-luna", false);
-    try std.testing.expectEqualStrings("codex", luna.id);
+    try std.testing.expectEqualStrings("chatgpt-new", luna.id);
     try std.testing.expectEqualStrings("gpt-6-luna", luna.model);
     try std.testing.expectError(
         error.CrossProviderConsentRequired,
@@ -341,10 +341,10 @@ test "worker selection stays provider-local unless explicitly allowed" {
 test "an explicit worker provider takes a gateway model the baked table lacks" {
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "codex") or
+        if (std.mem.eql(u8, spec.id, "chatgpt-new") or
             std.mem.eql(u8, spec.id, "codegraff")) value.* = "test-token";
     }
-    const root = try keys.providerById("codex", "gpt-6.1-sol");
+    const root = try keys.providerById("chatgpt-new", "gpt-6.1-sol");
     const gateway_only = "gateway-only-model-not-in-the-baked-table";
     try std.testing.expect(modelForProvider("codegraff", gateway_only) == null);
     const worker = try subagentProvider(keys, root, "codegraff", gateway_only, true);
@@ -362,9 +362,9 @@ test "defaultLadderModel: descends one rung per provider, bottom rung inherits" 
             return .{ .id = id, .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = model, .context = 0 };
         }
     }.p;
-    // codex / openai: GPT-6 roots keep their model (Astra-low beats Sol-high);
+    // chatgpt-new / openai: GPT-6 roots keep their model (Astra-low beats Sol-high);
     // tier pins still reach Sol and Luna.
-    for ([_][]const u8{ "codex", "openai" }) |id| {
+    for ([_][]const u8{ "chatgpt-new", "openai" }) |id| {
         for ([_][]const u8{ "gpt-6-astra", "gpt-6-sol", "gpt-6-luna" }) |model|
             try std.testing.expect(defaultLadderModel(mk(id, model)) == null);
     }
@@ -396,10 +396,10 @@ test "defaultLadderModel: descends one rung per provider, bottom rung inherits" 
 test "default ladder: resolves the mid sibling when no flags are given" {
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "codex") or std.mem.eql(u8, spec.id, "anthropic"))
+        if (std.mem.eql(u8, spec.id, "chatgpt-new") or std.mem.eql(u8, spec.id, "anthropic"))
             value.* = "test-token";
     }
-    const astra_root = try keys.providerById("codex", "gpt-6-astra");
+    const astra_root = try keys.providerById("chatgpt-new", "gpt-6-astra");
     try std.testing.expect(resolveSubagentProvider(keys, astra_root, null, null, false, false) == null);
 
     const anthropic_root = try keys.providerById("anthropic", "claude-opus-5-5");
@@ -411,10 +411,10 @@ test "default ladder: resolves the mid sibling when no flags are given" {
 test "default ladder: bottom-rung and off-ladder roots inherit (resolve to null)" {
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "codex") or std.mem.eql(u8, spec.id, "xai"))
+        if (std.mem.eql(u8, spec.id, "chatgpt-new") or std.mem.eql(u8, spec.id, "xai"))
             value.* = "test-token";
     }
-    const luna_root = try keys.providerById("codex", "gpt-6-luna");
+    const luna_root = try keys.providerById("chatgpt-new", "gpt-6-luna");
     try std.testing.expect(resolveSubagentProvider(keys, luna_root, null, null, false, false) == null);
 
     const xai_root = try keys.providerById("xai", "grok-4.3"); // unlisted family, never guess
@@ -434,9 +434,9 @@ test "--no-subagent-tier opts out of the default ladder back to plain inherit" {
 test "explicit --subagent-model still wins over the default ladder" {
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "codex")) value.* = "test-token";
+        if (std.mem.eql(u8, spec.id, "chatgpt-new")) value.* = "test-token";
     }
-    const root = try keys.providerById("codex", "gpt-6-astra");
+    const root = try keys.providerById("chatgpt-new", "gpt-6-astra");
     // The ladder default would inherit Astra; an explicit pin to luna wins.
     const pinned = resolveSubagentProvider(keys, root, null, "gpt-6-luna", false, false).?;
     try std.testing.expectEqualStrings("gpt-6-luna", pinned.model);
@@ -445,13 +445,13 @@ test "explicit --subagent-model still wins over the default ladder" {
 test "default ladder never crosses a provider boundary implicitly" {
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "codex") or std.mem.eql(u8, spec.id, "openai") or
+        if (std.mem.eql(u8, spec.id, "chatgpt-new") or std.mem.eql(u8, spec.id, "openai") or
             std.mem.eql(u8, spec.id, "anthropic") or std.mem.eql(u8, spec.id, "deepseek"))
             value.* = "test-token";
     }
     const Case = struct { id: []const u8, model: []const u8 };
     for ([_]Case{
-        .{ .id = "codex", .model = "gpt-6-sol" },
+        .{ .id = "chatgpt-new", .model = "gpt-6-sol" },
         .{ .id = "openai", .model = "gpt-6-astra" },
         .{ .id = "anthropic", .model = "claude-opus-4-8" },
         .{ .id = "deepseek", .model = "deepseek-v4-pro" },
@@ -485,27 +485,31 @@ test "ladder rungs vs providerClass: documented, intentional disagreement (#291)
 test "--subagent-model accepts <provider>/<model> while preserving openrouter slash models" {
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "codex") or
+        if (std.mem.eql(u8, spec.id, "chatgpt-new") or
             std.mem.eql(u8, spec.id, "kimi") or
             std.mem.eql(u8, spec.id, "codegraff") or
             std.mem.eql(u8, spec.id, "openrouter")) value.* = "test-token";
     }
-    const codex_root = try keys.providerById("codex", "gpt-6.1-sol");
+    const plan_root = try keys.providerById("chatgpt-new", "gpt-6.1-sol");
 
-    const same = try subagentProvider(keys, codex_root, null, "codex/gpt-6-luna", false);
-    try std.testing.expectEqualStrings("codex", same.id);
+    const same = try subagentProvider(keys, plan_root, null, "chatgpt-new/gpt-6-luna", false);
+    try std.testing.expectEqualStrings("chatgpt-new", same.id);
     try std.testing.expectEqualStrings("gpt-6-luna", same.model);
+    // The old prefix is the same provider, so it needs no cross-provider consent (ADR 0400).
+    const old_prefix = try subagentProvider(keys, plan_root, null, "codex/gpt-6-luna", false);
+    try std.testing.expectEqualStrings("chatgpt-new", old_prefix.id);
+    try std.testing.expectEqualStrings("gpt-6-luna", old_prefix.model);
 
-    try std.testing.expectError(error.CrossProviderConsentRequired, subagentProvider(keys, codex_root, null, "kimi/k3", false));
-    const cross = try subagentProvider(keys, codex_root, null, "kimi/k3", true);
+    try std.testing.expectError(error.CrossProviderConsentRequired, subagentProvider(keys, plan_root, null, "kimi/k3", false));
+    const cross = try subagentProvider(keys, plan_root, null, "kimi/k3", true);
     try std.testing.expectEqualStrings("kimi", cross.id);
     try std.testing.expectEqualStrings("k3", cross.model);
 
-    const gw = try subagentProvider(keys, codex_root, null, "codegraff/live-gateway-only-model", true);
+    const gw = try subagentProvider(keys, plan_root, null, "codegraff/live-gateway-only-model", true);
     try std.testing.expectEqualStrings("codegraff", gw.id);
     try std.testing.expectEqualStrings("live-gateway-only-model", gw.model);
 
-    try std.testing.expectError(error.UnknownModel, subagentProvider(keys, codex_root, null, "codex/", false));
+    try std.testing.expectError(error.UnknownModel, subagentProvider(keys, plan_root, null, "chatgpt-new/", false));
 
     const or_root = try keys.providerById("openrouter", "anthropic/claude-sonnet-4.6");
     const or_worker = try subagentProvider(keys, or_root, null, "anthropic/claude-sonnet-4.6", false);

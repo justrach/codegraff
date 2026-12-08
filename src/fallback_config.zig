@@ -14,7 +14,8 @@ const settings_path = ".harness/settings.json";
 const field = "fallback_providers";
 
 pub fn contains(providers: []const []const u8, id: []const u8) bool {
-    for (providers) |provider| if (std.mem.eql(u8, provider, id)) return true;
+    const canon = @import("provider.zig").canonicalId;
+    for (providers) |provider| if (std.mem.eql(u8, canon(provider), canon(id))) return true;
     return false;
 }
 

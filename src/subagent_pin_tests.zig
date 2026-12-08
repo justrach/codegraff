@@ -21,7 +21,7 @@ fn obj(a: Allocator, s: []const u8) std.json.ObjectMap {
 /// credentials; withModel only ever reads `id`/`api_key`/`account`/`source`
 /// off it.
 fn codexBase() Provider {
-    return .{ .id = "codex", .kind = .responses, .auth = .bearer, .url = "https://example.invalid", .api_key = "k", .model = "gpt-6-astra", .context = 272_000 };
+    return .{ .id = "chatgpt-new", .kind = .responses, .auth = .bearer, .url = "https://example.invalid", .api_key = "k", .model = "gpt-6-astra", .context = 272_000 };
 }
 
 test "persona frontmatter parse: model/tier land on AgentType, a bad tier is dropped" {
@@ -54,7 +54,7 @@ test "persona frontmatter parse: model/tier land on AgentType, a bad tier is dro
     try std.testing.expect(pin_mod.personaPin("").isNone());
 
     // …and the pin reaches a spawn that only names the persona.
-    try std.testing.expectEqualStrings("gpt-6-sol", pin_mod.forSpawn(codexBase(), obj(a, "{\"agent\":\"implementer\"}"), true).provider.?.model);
+    try std.testing.expectEqualStrings("gpt-6.1-sol", pin_mod.forSpawn(codexBase(), obj(a, "{\"agent\":\"implementer\"}"), true).provider.?.model); // the plan's mid rung
     try std.testing.expectEqualStrings("gpt-6-sol", pin_mod.forSpawn(codexBase(), obj(a, "{\"agent\":\"reviewer\"}"), true).provider.?.model);
     try std.testing.expect(pin_mod.forSpawn(codexBase(), obj(a, "{\"agent\":\"typo\"}"), true).provider == null);
     try std.testing.expect(pin_mod.forSpawn(codexBase(), obj(a, "{\"agent\":\"plain\"}"), true).provider == null);
@@ -90,7 +90,7 @@ test "spawn override resolution: exact name, alias, ladder rung, and no-op" {
     const exact = pin_mod.forSpawn(base, obj(a, "{\"model\":\"gpt-6-luna\"}"), true);
     try std.testing.expectEqual(pin_mod.Outcome.pinned, exact.outcome);
     try std.testing.expectEqualStrings("gpt-6-luna", exact.provider.?.model);
-    try std.testing.expectEqualStrings("codex", exact.provider.?.id); // provider-local, always
+    try std.testing.expectEqualStrings("chatgpt-new", exact.provider.?.id); // provider-local, always
     try std.testing.expectEqualStrings("k", exact.provider.?.api_key); // same credential
     // The context window is re-derived for the new model, not inherited.
     try std.testing.expect(exact.provider.?.context != 0);
@@ -103,7 +103,7 @@ test "spawn override resolution: exact name, alias, ladder rung, and no-op" {
     const rung = pin_mod.forSpawn(base, obj(a, "{\"tier\":\"small\"}"), true);
     try std.testing.expectEqual(pin_mod.Outcome.pinned, rung.outcome);
     try std.testing.expectEqualStrings("gpt-6-luna", rung.provider.?.model);
-    try std.testing.expectEqualStrings("gpt-6-sol", pin_mod.forSpawn(base, obj(a, "{\"tier\":\"mid\"}"), true).provider.?.model);
+    try std.testing.expectEqualStrings("gpt-6.1-sol", pin_mod.forSpawn(base, obj(a, "{\"tier\":\"mid\"}"), true).provider.?.model);
 
     // Codex frontier is Astra: an Astra root asking for frontier, or naming
     // its own model, is a no-op.
@@ -133,7 +133,7 @@ test "precedence: spawn param > persona pin > session default" {
     };
     // The session default is whatever the caller already resolved — here the
     // #291 ladder's answer for a sol root, i.e. terra.
-    const session_default: Provider = .{ .id = "codex", .kind = .responses, .auth = .bearer, .url = "", .api_key = "k", .model = "gpt-6-sol", .context = 272_000 };
+    const session_default: Provider = .{ .id = "chatgpt-new", .kind = .responses, .auth = .bearer, .url = "", .api_key = "k", .model = "gpt-6-sol", .context = 272_000 };
 
     // 1. An explicit spawn param beats the persona, in BOTH directions —
     //    including lowering a persona that pinned itself to the flagship,
@@ -235,7 +235,7 @@ test "sub-first routing: a logged-in flat-rate sub outranks metered for explicit
     defer bench.g_keys = saved;
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, 0..) |spec, i| {
-        if (std.mem.eql(u8, spec.id, "codex")) keys.values[i] = "tok";
+        if (std.mem.eql(u8, spec.id, "chatgpt-new")) keys.values[i] = "tok";
     }
     bench.g_keys = &keys;
     // A DeepSeek session asking tier:"small" stays on DeepSeek flash even
@@ -256,7 +256,7 @@ test "sub-first routing: a logged-in flat-rate sub outranks metered for explicit
     // to silently no-op.
     const mrouted = pin_mod.forSpawn(dsv, obj(a, "{\"model\":\"gpt-6-luna\"}"), true);
     try std.testing.expectEqual(pin_mod.Outcome.model_sub_routed, mrouted.outcome);
-    try std.testing.expectEqualStrings("codex", mrouted.provider.?.id);
+    try std.testing.expectEqualStrings("chatgpt-new", mrouted.provider.?.id);
     try std.testing.expectEqualStrings("gpt-6-luna", mrouted.provider.?.model);
     try std.testing.expect(mrouted.outcome.describe().len > 0);
     // …under the identical gates: an explicit --subagent-provider
@@ -291,7 +291,7 @@ test "exact pin: the child's own provider wins over a logged-in sub serving the 
     defer bench.g_keys = saved;
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, 0..) |spec, i| {
-        if (std.mem.eql(u8, spec.id, "codex")) keys.values[i] = "tok";
+        if (std.mem.eql(u8, spec.id, "chatgpt-new")) keys.values[i] = "tok";
     }
     bench.g_keys = &keys;
     // openai's own catalog serves gpt-6-luna — the pin resolves locally
@@ -313,7 +313,7 @@ test "two logins split the tiers: k3 is mid, luna is the mechanical rung (#471)"
     defer bench.g_keys = saved;
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, 0..) |spec, i| {
-        if (std.mem.eql(u8, spec.id, "kimi") or std.mem.eql(u8, spec.id, "codex")) keys.values[i] = "tok";
+        if (std.mem.eql(u8, spec.id, "kimi") or std.mem.eql(u8, spec.id, "chatgpt-new")) keys.values[i] = "tok";
     }
     bench.g_keys = &keys;
 
@@ -326,9 +326,9 @@ test "two logins split the tiers: k3 is mid, luna is the mechanical rung (#471)"
     //                            code search and greps stay on the cheap seat)
     const claude: Provider = .{ .id = "anthropic", .kind = .anthropic, .auth = .x_api_key, .url = "", .api_key = "k", .model = "claude-opus-5", .context = 1_000_000 };
     const want = [_]struct { tier: []const u8, pid: []const u8, model: []const u8 }{
-        .{ .tier = "frontier", .pid = "codex", .model = "gpt-6-astra" },
+        .{ .tier = "frontier", .pid = "chatgpt-new", .model = "gpt-6-astra" },
         .{ .tier = "mid", .pid = "kimi", .model = "k3" },
-        .{ .tier = "small", .pid = "codex", .model = "gpt-6-luna" },
+        .{ .tier = "small", .pid = "chatgpt-new", .model = "gpt-6-luna" },
     };
     for (want) |w| {
         const body = std.fmt.allocPrint(a, "{{\"tier\":\"{s}\"}}", .{w.tier}) catch unreachable;
@@ -374,7 +374,7 @@ test "a kimi root borrows codex's cheap rung: small -> luna when it is logged in
     const kimi_root: Provider = .{ .id = "kimi", .kind = .openai, .auth = .bearer, .url = "", .api_key = "k", .model = "k3", .context = 1_048_576 };
     var both: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, 0..) |spec, i| {
-        if (std.mem.eql(u8, spec.id, "kimi") or std.mem.eql(u8, spec.id, "codex")) both.values[i] = "tok";
+        if (std.mem.eql(u8, spec.id, "kimi") or std.mem.eql(u8, spec.id, "chatgpt-new")) both.values[i] = "tok";
     }
     bench.g_keys = &both;
 
@@ -384,7 +384,7 @@ test "a kimi root borrows codex's cheap rung: small -> luna when it is logged in
     // hop costs a cent, so crossing is free — and the login IS the consent.
     const small = pin_mod.forSpawn(kimi_root, obj(a, "{\"tier\":\"small\"}"), true);
     try std.testing.expectEqual(pin_mod.Outcome.sub_routed, small.outcome);
-    try std.testing.expectEqualStrings("codex", small.provider.?.id);
+    try std.testing.expectEqualStrings("chatgpt-new", small.provider.?.id);
     try std.testing.expectEqualStrings("gpt-5.6-luna", small.provider.?.model);
 
     // Escalating works the same way: sol outscores k3 on the bench sheet.
@@ -491,7 +491,7 @@ test "withModel: rebuilds the model-derived fields, keeps the credential (#292)"
     const base = codexBase();
     const luna = base.withModel("gpt-6-luna");
     try std.testing.expectEqualStrings("gpt-6-luna", luna.model);
-    try std.testing.expectEqualStrings("codex", luna.id);
+    try std.testing.expectEqualStrings("chatgpt-new", luna.id);
     try std.testing.expectEqualStrings("k", luna.api_key);
     try std.testing.expectEqual(base.kind, luna.kind);
 

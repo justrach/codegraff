@@ -9,9 +9,7 @@ const Provider = provider_mod.Provider;
 
 const applyProviderInner = providers.applyProviderInner;
 const resolveProviderControlRequest = providers.resolveProviderControlRequest;
-const modelQueryMayUseCodex = providers.modelQueryMayUseCodex;
 const modelQueryMayUseKimi = providers.modelQueryMayUseKimi;
-const controlRequestMayUseCodex = providers.controlRequestMayUseCodex;
 const extractText = providers.extractText;
 
 test "applyProviderInner preserves the server meter on an exact model re-selection" {
@@ -82,9 +80,13 @@ test "set_model control resolves explicit provider/model fields" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const codex = try resolveProviderControlRequest(&all, arena, "codex", "gpt-5.5", "");
-    try std.testing.expectEqualStrings("codex", codex.id);
-    try std.testing.expectEqualStrings("gpt-5.5", codex.model);
+    const plan = try resolveProviderControlRequest(&all, arena, "chatgpt-new", "gpt-5.5", "");
+    try std.testing.expectEqualStrings("chatgpt-new", plan.id);
+    try std.testing.expectEqualStrings("gpt-5.5", plan.model);
+    // The old provider id is an alias for the sign-in (ADR 0400).
+    const old_id = try resolveProviderControlRequest(&all, arena, "codex", "gpt-5.5", "");
+    try std.testing.expectEqualStrings("chatgpt-new", old_id.id);
+    try std.testing.expectEqualStrings("gpt-5.5", old_id.model);
 
     const legacy = try resolveProviderControlRequest(&all, arena, "", "", "codegraff gpt-5.5");
     try std.testing.expectEqualStrings("codegraff", legacy.id);
@@ -96,21 +98,11 @@ test "set_model control resolves explicit provider/model fields" {
     try std.testing.expectEqualStrings("user-loaded/model", local.model);
 }
 
-test "Codex catalog demand follows model request routing" {
-    try std.testing.expect(modelQueryMayUseCodex(""));
-    try std.testing.expect(!modelQueryMayUseCodex("deepseek"));
-    try std.testing.expect(!modelQueryMayUseCodex("deepseek/deepseek-chat"));
-    try std.testing.expect(modelQueryMayUseCodex("codex"));
-    try std.testing.expect(modelQueryMayUseCodex("codex future-sol"));
-    try std.testing.expect(modelQueryMayUseCodex("future-account-rollout"));
+test "Kimi catalog demand follows model request routing" {
     try std.testing.expect(modelQueryMayUseKimi(""));
     try std.testing.expect(!modelQueryMayUseKimi("codegraff"));
     try std.testing.expect(modelQueryMayUseKimi("kimi"));
     try std.testing.expect(modelQueryMayUseKimi("k3"));
-    try std.testing.expect(!controlRequestMayUseCodex("codegraff", "deepseek-v4-pro", ""));
-    try std.testing.expect(controlRequestMayUseCodex("codex", "", ""));
-    try std.testing.expect(controlRequestMayUseCodex("", "future-account-rollout", ""));
-    try std.testing.expect(!controlRequestMayUseCodex("", "", "openai"));
 }
 
 test "extractText: string content, joined text blocks, and empties" {

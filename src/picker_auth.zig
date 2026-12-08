@@ -12,7 +12,6 @@ const term = @import("term.zig");
 const tty = term.tty;
 const oauth = @import("oauth.zig");
 const jev_tool = @import("jev_tool.zig");
-const oauth_helpers = @import("oauth_helpers.zig"); // the test pins g_codex_home, the resolver startup sets
 const policy = @import("agent_request_policy.zig");
 const providers = @import("providers.zig");
 const switchProvider = providers.switchProvider;
@@ -148,17 +147,13 @@ test "#402: reloadLoginKey hot-reloads the ACTIVE agent's credential, not just K
     defer tmp.cleanup();
     var real_buf: [std.fs.max_path_bytes]u8 = undefined;
     const home = real_buf[0..try tmp.dir.realPath(io, &real_buf)];
-    try Io.Dir.cwd().createDirPath(io, try std.fmt.allocPrint(arena, "{s}/.codex", .{home}));
-    try Io.Dir.cwd().writeFile(io, .{
-        .sub_path = try std.fmt.allocPrint(arena, "{s}/.codex/auth.json", .{home}),
-        .data =
-        \\{"tokens":{"access_token":"fresh-tok","refresh_token":"r1","account_id":"acct-2"}}
-        ,
-    });
-
-    const saved_codex_home = oauth_helpers.g_codex_home;
-    defer oauth_helpers.g_codex_home = saved_codex_home;
-    oauth_helpers.g_codex_home = ""; // CODEX_HOME unset: ~/.codex
+    // A fresh ChatGPT sign-in on disk, far from expiry: loading it is offline.
+    const chatgpt = @import("oauth_chatgpt.zig");
+    const credential_store = @import("credential_store.zig");
+    try tmp.dir.createDir(io, ".graff", credential_store.private_dir);
+    try tmp.dir.createDir(io, ".graff/credentials", credential_store.private_dir);
+    const record: chatgpt.Record = .{ .access = "fresh-tok", .refresh = "r1", .expires_at = @divTrunc(@import("util.zig").unixMs(io), 1000) + 3600, .scopes = &.{chatgpt.plan_scope} };
+    try credential_store.replaceFile(io, tmp.dir, ".graff/credentials/chatgpt-new.json", try chatgpt.serializeRecord(arena, record, "now"), credential_store.private_file);
 
     var root: Agent = undefined;
     root.io = io;
@@ -174,56 +169,31 @@ test "#402: reloadLoginKey hot-reloads the ACTIVE agent's credential, not just K
     root.codex_ws = null;
     root.codex_prev_id = try std.testing.allocator.dupe(u8, "resp_stale");
     root.codex_sent_upto = 7;
-    root.provider = .{ .id = "codex", .kind = .responses, .auth = .bearer, .url = "", .api_key = "expired-tok", .model = "gpt-5.6", .context = 272000, .account = "acct-1", .source = .login };
+    root.provider = .{ .id = "chatgpt-new", .kind = .responses, .auth = .bearer, .url = "", .api_key = "expired-tok", .model = "gpt-6-sol", .context = 272000, .source = .login };
 
     var keys: Keys = .{ .values = @splat(null) };
-    reloadLoginKey(&root, &keys, arena, "codex");
+    reloadLoginKey(&root, &keys, arena, "chatgpt-new");
 
-    try std.testing.expectEqualStrings("fresh-tok", keys.get("codex").?);
+    try std.testing.expectEqualStrings("fresh-tok", keys.get("chatgpt-new").?);
+    try std.testing.expectEqual(Keys.CredentialSource.login, keys.source("chatgpt-new"));
     // The #402 fix: the LIVE provider, not only Keys. Without this, /login reported
     // success while every subsequent turn and auto-compaction kept 401ing.
     try std.testing.expectEqualStrings("fresh-tok", root.provider.api_key);
-    try std.testing.expectEqualStrings("acct-2", root.provider.account);
     // The held WS was dialed with the stale bearer, and PR #195 forbids resending
     // against a chain the new credential never anchored.
     try std.testing.expect(root.codex_prev_id == null);
     try std.testing.expectEqual(@as(usize, 0), root.codex_sent_upto);
 
-    // `/login kimi` mid-codex-session must not repoint the active provider — that
+    // `/login kimi` mid-plan-session must not repoint the active provider — that
     // would silently switch the user's model AND wire format.
     root.provider.api_key = "expired-tok";
     root.codex_prev_id = try std.testing.allocator.dupe(u8, "resp_two");
     reloadLoginKey(&root, &keys, arena, "kimi"); // no kimi credential on disk here
     try std.testing.expectEqualStrings("expired-tok", root.provider.api_key);
-    try std.testing.expectEqualStrings("codex", root.provider.id);
+    try std.testing.expectEqualStrings("chatgpt-new", root.provider.id);
     try std.testing.expect(root.codex_prev_id != null);
     std.testing.allocator.free(root.codex_prev_id.?);
     root.codex_prev_id = null;
-
-    // The #402 split-brain: with CODEX_HOME set, `/login` must read back the very
-    // file the request loop's refresh reads and writes. Before the fix this half
-    // stayed on ~/.codex while the refresh resolved $CODEX_HOME, so `/login`
-    // reported success and the next request's proactive read silently reverted the
-    // session to the expired token.
-    const custom = try std.fmt.allocPrint(arena, "{s}/custom-codex-home", .{home});
-    try Io.Dir.cwd().createDirPath(io, custom);
-    try Io.Dir.cwd().writeFile(io, .{
-        .sub_path = try std.fmt.allocPrint(arena, "{s}/auth.json", .{custom}),
-        .data =
-        \\{"tokens":{"access_token":"env-tok","refresh_token":"","account_id":"acct-3"}}
-        ,
-    });
-    oauth_helpers.g_codex_home = custom;
-    root.provider.api_key = "expired-tok";
-    reloadLoginKey(&root, &keys, arena, "codex");
-    try std.testing.expectEqualStrings("env-tok", root.provider.api_key);
-    try std.testing.expectEqualStrings("acct-3", root.provider.account);
-
-    // …and the mid-turn recovery resolves the SAME file, so it cannot undo the
-    // login it just observed.
-    var refreshed = false;
-    try std.testing.expect(!policy.retryAfterAuthRefresh(&root, "Unauthorized", &refreshed));
-    try std.testing.expectEqualStrings("env-tok", root.provider.api_key);
 }
 
 /// Read an API key without terminal echo or history persistence. The ordinary

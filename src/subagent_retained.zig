@@ -263,7 +263,7 @@ test "retained worker history round trips without credentials and rejects parall
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var ctx = testContext();
-    ctx.provider.id = "codex";
+    ctx.provider.id = "chatgpt-new";
     ctx.provider.model = "gpt-6.2-sol";
     ctx.provider.kind = .responses;
     const root = try tmp.dir.realPathFileAlloc(ctx.io, ".", ctx.gpa);

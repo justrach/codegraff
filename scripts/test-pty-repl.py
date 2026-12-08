@@ -88,13 +88,15 @@ def main() -> None:
             cursor = len(session.raw)
             session.send_line("/models health")
             session.wait_for_literal("active: deepseek-v4-pro via codegraff", start=cursor)
-            session.wait_for_literal("Codex catalog:", start=cursor)
             session.wait_for_literal(
                 "Codex transport: WebSocket primary with automatic SSE fallback",
                 start=cursor,
             )
             session.wait_for(r"✓\s+codegraff\s+environment", start=cursor)
-            session.wait_for(r"·\s+codex\s+missing", start=cursor)
+            # `codex` is an alias of the ChatGPT sign-in, not a row of its own
+            # (ADR 0400); a missing sign-in points at the sign-in command.
+            session.wait_for(r"·\s+chatgpt-new\s+missing", start=cursor)
+            session.wait_for_literal("fix: /login chatgpt", start=cursor)
             session.wait_for(base, start=cursor)
             session.wait_for_prompt(start=cursor)
             if b"local-pty-test" in bytes(session.raw[cursor:]):

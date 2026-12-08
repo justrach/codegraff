@@ -61,14 +61,13 @@ def chain_error_events(request: RecordedRequest) -> list[dict]:
     )
 
 
-def _env(tmp: str, codex_home: str, port: int) -> tuple[dict[str, str], tuple[str, ...]]:
+def _env(tmp: str, port: int) -> tuple[dict[str, str], tuple[str, ...]]:
     env = {
         "HOME": tmp,
-        "CODEX_HOME": codex_home,
         "CODEGRAFF_API_KEY": "local-pty-test",
         "GRAFF_FLEET": "off",
         "GRAFF_NO_TELEMETRY": "1",
-        "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses",
+        "GRAFF_CHATGPT_URL": base.signin_url(port),
         "GRAFF_SERVER_COMPACT": "0",
     }
     ambient = tuple(
@@ -109,10 +108,10 @@ def _exit(session: base.PtySession, label: str) -> None:
 
 
 def run_generic_error_scenario(
-    tmp: str, codex_home: str, port: int, mock: CodexMock
+    tmp: str, port: int, mock: CodexMock
 ) -> None:
     """A deterministic API error returns once with bounded safe diagnostics."""
-    env, ambient = _env(tmp, codex_home, port)
+    env, ambient = _env(tmp, port)
     trace_dir = Path(tmp, ".graff", "traces")
     before = {path.name for path in trace_dir.iterdir()} if trace_dir.is_dir() else set()
     with base.PtySession(
@@ -126,7 +125,8 @@ def run_generic_error_scenario(
         session.wait_for_prompt()
         cursor = len(session.raw)
         session.send_line("trigger the generic websocket rejection")
-        expected = f"codex api error [{GENERIC_ERROR_CODE}]: mock bad request"
+        # The alias resolves to the sign-in, which names its own route (ADR 0400).
+        expected = f"chatgpt-new api error [{GENERIC_ERROR_CODE}]: mock bad request"
         session.wait_for_literal(expected, start=cursor)
         session.wait_for_prompt(start=cursor)
         rendered = base.terminal_text(bytes(session.raw[cursor:]))
@@ -158,10 +158,10 @@ def run_generic_error_scenario(
 
 
 def run_chain_reanchor_scenario(
-    tmp: str, codex_home: str, port: int, mock: CodexMock
+    tmp: str, port: int, mock: CodexMock
 ) -> None:
     """A recognized stale chain rebuilds once without requiring `continue`."""
-    env, ambient = _env(tmp, codex_home, port)
+    env, ambient = _env(tmp, port)
     with base.PtySession(
         base.GRAFF,
         ["--model", "codex", "--no-telemetry"],

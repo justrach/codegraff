@@ -207,9 +207,7 @@ pub fn setupWorktreeAndBanner(
 
     if (!main_mod.json_mode and flags.oneshot_prompt == null) {
         sink.emit(io, .{ .session_banner = .{ .cwd = main_mod.g_cwd_display, .trace_path = trace_path } });
-        if (environ_map.get("GRAFF_REPL_DEBUG") != null) if (codex_account) |acct| sink.emit(io, .{ .session_notice = .{
-            .text = try std.fmt.allocPrint(arena, "logged into Codex (ChatGPT account {s}…) — /model codex", .{acct[0..@min(acct.len, 8)]}),
-        } });
+        _ = codex_account; // the Codex CLI's own login is no longer a graff route (ADR 0400)
         if (flags.effectiveYolo()) sink.emit(io, .{ .session_notice = .{
             .lead = "⚠ YOLO",
             .text = if (flags.yolo_flag) " mode (--yolo): all bash/tool/MCP permission prompts are skipped" else " mode (-p implies --yolo; --safe opts out): all bash/tool/MCP permission prompts are skipped",

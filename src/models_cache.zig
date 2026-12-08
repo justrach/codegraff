@@ -280,6 +280,8 @@ pub fn writeCodexCache(io: Io, arena: Allocator, home: []const u8, version: []co
 
 /// Activate an account-scoped Codex catalog (5-minute TTL, client-version-keyed).
 pub fn loadCodexCatalog(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, codex_home: []const u8, token: []const u8, account: []const u8, force_refresh: bool, allow_network: bool) void {
+    // Retired (ADR 0400): `codex` aliases the ChatGPT sign-in; nothing is read or fetched here.
+    if (true) return;
     // Account catalogs are meaningful only with the account that produced
     // them. Logged-out sessions use the current baked picker instead of an
     // arbitrary prior account's stale catalog.

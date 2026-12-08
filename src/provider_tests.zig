@@ -17,16 +17,6 @@ test "Keys.providerById: exact id wins, unknown id falls back to model routing" 
     try std.testing.expectEqualStrings("gpt-5.5", fb.model);
 }
 
-test "Keys.build: g_codex_url_override rewires only the codex endpoint" {
-    const all = Keys{ .values = @splat("k") };
-    provider_mod.g_codex_url_override = "http://127.0.0.1:8765/responses";
-    defer provider_mod.g_codex_url_override = null;
-    const codex = try all.providerById("codex", "gpt-5.6-sol");
-    try std.testing.expectEqualStrings("http://127.0.0.1:8765/responses", codex.url);
-    const anthropic = try all.providerById("anthropic", "claude-opus-4-8");
-    try std.testing.expectEqualStrings("https://api.anthropic.com/v1/messages", anthropic.url);
-}
-
 test "Keys.build: Kimi follows the live model protocol and auth style" {
     const saved = pricing.active_model_table;
     defer pricing.active_model_table = saved;

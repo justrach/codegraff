@@ -258,10 +258,10 @@ test "dynamic live-catalog ladder fallback follows rotated Claude/GPT families, 
         .{ .provider = "anthropic", .name = "claude-sonnet-5-6", .context = 1_000_000 },
         .{ .provider = "anthropic", .name = "claude-haiku-5-6", .context = 1_000_000 },
     }));
-    try std.testing.expect(pricing.activateProviderModels(a, "codex", &.{
-        .{ .provider = "codex", .name = "gpt-6.2-astra", .context = 272_000 },
-        .{ .provider = "codex", .name = "gpt-6.2-sol", .context = 272_000 },
-        .{ .provider = "codex", .name = "gpt-6.2-luna", .context = 272_000 },
+    try std.testing.expect(pricing.activateProviderModels(a, "chatgpt-new", &.{
+        .{ .provider = "chatgpt-new", .name = "gpt-6.2-astra", .context = 272_000 },
+        .{ .provider = "chatgpt-new", .name = "gpt-6.2-sol", .context = 272_000 },
+        .{ .provider = "chatgpt-new", .name = "gpt-6.2-luna", .context = 272_000 },
     }));
     try std.testing.expect(pricing.activateProviderModels(a, "xai", &.{
         .{ .provider = "xai", .name = "grok-4.6", .context = 500_000 },
@@ -273,7 +273,7 @@ test "dynamic live-catalog ladder fallback follows rotated Claude/GPT families, 
     try std.testing.expectEqualStrings("claude-fable-5-3", pin_mod.forSpawn(ant_plan, obj(a, "{\"tier\":\"frontier\",\"effort\":\"max\"}"), true).provider.?.model);
     try std.testing.expectEqual(tier_ladder.Tier.frontier, route_policy.tierOf("anthropic", "claude-fable-5-3").?);
 
-    const codex_plan: Provider = .{ .id = "codex", .kind = .responses, .auth = .bearer, .url = "", .api_key = "tok", .model = "gpt-6.2-astra", .context = 272_000, .source = .login };
+    const codex_plan: Provider = .{ .id = "chatgpt-new", .kind = .responses, .auth = .bearer, .url = "", .api_key = "tok", .model = "gpt-6.2-astra", .context = 272_000, .source = .login };
     try std.testing.expectEqualStrings("gpt-6.2-luna", pin_mod.forSpawn(codex_plan, obj(a, "{\"tier\":\"small\"}"), true).provider.?.model);
 
     // xAI never substitutes grok-4.6 when grok-4.7 is absent from the catalog.

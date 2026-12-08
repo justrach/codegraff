@@ -33,6 +33,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from chatgpt_signin_fixture import signin_env  # noqa: E402
 from codex_ws_mock import CodexMock, RecordedRequest  # noqa: E402
 
 _arg = sys.argv[1] if len(sys.argv) > 1 else "graff"
@@ -108,10 +109,6 @@ def free_port() -> int:
 
 
 def environment(tmp: str, mock_port: int) -> dict[str, str]:
-    codex_home = os.path.join(tmp, "codex-home")
-    os.makedirs(codex_home, exist_ok=True)
-    with open(os.path.join(codex_home, "auth.json"), "w", encoding="utf-8") as fh:
-        json.dump({"tokens": {"access_token": "resume-mock", "account_id": "acct"}}, fh)
     harness_dir = os.path.join(tmp, ".harness")
     os.makedirs(harness_dir, exist_ok=True)
     with open(os.path.join(harness_dir, "settings.json"), "w", encoding="utf-8") as fh:
@@ -124,8 +121,8 @@ def environment(tmp: str, mock_port: int) -> dict[str, str]:
     env.update(
         {
             "HOME": tmp,
-            "CODEX_HOME": codex_home,
-            "GRAFF_CODEX_URL": f"http://127.0.0.1:{mock_port}/backend-api/codex/responses",
+            # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+            **signin_env(tmp, mock_port, access_token="resume-mock"),
             "GRAFF_CODEX_WS": "off",
             "GRAFF_FLEET": "off",
             "GRAFF_NO_TELEMETRY": "1",

@@ -255,14 +255,12 @@ pub fn applyJson(root: *Agent, obj: std.json.ObjectMap) ?Tier {
     return next;
 }
 
-test "service_tier wire values cover codex and chatgpt-new fast/ultrafast without leaking off-route" {
-    try std.testing.expectEqualStrings("ultrafast", wireValue("codex", "gpt-6.2-sol", .ultrafast).?);
-    try std.testing.expectEqualStrings("priority", wireValue("codex", "gpt-6.2-astra", .ultrafast).?);
+test "service_tier wire values cover the ChatGPT plan's fast/ultrafast without leaking off-route" {
     try std.testing.expectEqualStrings("ultrafast", wireValue("chatgpt-new", "gpt-6.2-sol", .ultrafast).?);
     try std.testing.expectEqualStrings("priority", wireValue("chatgpt-new", "gpt-6.2-astra", .ultrafast).?);
-    try std.testing.expectEqualStrings("priority", wireValue("codex", "gpt-6.1-sol", .ultrafast).?);
+    try std.testing.expectEqualStrings("priority", wireValue("chatgpt-new", "gpt-6.1-sol", .ultrafast).?);
     try std.testing.expectEqualStrings("priority", wireValue("chatgpt-new", "gpt-6.1-sol", .fast).?);
-    try std.testing.expect(wireValue("codex", "gpt-6.2-sol", .standard) == null);
+    try std.testing.expect(wireValue("chatgpt-new", "gpt-6.2-sol", .standard) == null);
     try std.testing.expect(wireValue("openai", "gpt-6.2-sol", .ultrafast) == null);
     try std.testing.expect(wireValue("xai", "grok-4.7", .fast) == null);
     try std.testing.expect(wireValue("codegraff", "gpt-6.2-sol", .ultrafast) == null);
@@ -272,13 +270,13 @@ test "service_tier uses active catalog capability ahead of offline aliases" {
     const original = pricing.active_model_table;
     defer pricing.active_model_table = original;
     pricing.active_model_table = &.{
-        .{ .provider = "codex", .name = "gpt-6.2-sol", .context = 500_000 },
-        .{ .provider = "codex", .name = "future-sol", .context = 500_000, .supports_ultrafast = true },
+        .{ .provider = "chatgpt-new", .name = "gpt-6.2-sol", .context = 500_000 },
+        .{ .provider = "chatgpt-new", .name = "future-sol", .context = 500_000, .supports_ultrafast = true },
         .{ .provider = "openai", .name = "future-sol", .context = 500_000, .supports_ultrafast = true },
     };
-    try std.testing.expect(!supportsUltrafast("codex", "gpt-6.2-sol"));
-    try std.testing.expect(!supportsUltrafast("codex", "GPT 6.2 Sol"));
-    try std.testing.expect(supportsUltrafast("codex", "future-sol"));
+    try std.testing.expect(!supportsUltrafast("chatgpt-new", "gpt-6.2-sol"));
+    try std.testing.expect(!supportsUltrafast("chatgpt-new", "GPT 6.2 Sol"));
+    try std.testing.expect(supportsUltrafast("chatgpt-new", "future-sol"));
     try std.testing.expect(!supportsUltrafast("openai", "future-sol"));
 }
 
@@ -297,11 +295,11 @@ test "jsonAdvertisesUltrafast detects Codex service_tiers and additional_speed_t
     try std.testing.expect(!jsonAdvertisesUltrafast(fast_only.value.object));
 }
 
-test "Responses request body sends service_tier ultrafast on 6.2 Sol across codex and chatgpt-new" {
+test "Responses request body sends service_tier ultrafast on 6.2 Sol on the ChatGPT plan" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    for ([_][]const u8{ "codex", "chatgpt-new" }) |pid| {
+    for ([_][]const u8{"chatgpt-new"}) |pid| {
         var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, pid, .responses, "gpt-6.2-sol");
         apply(&agent, .ultrafast);
         const body = try agent.buildBody(null, false, true, true);
@@ -329,7 +327,7 @@ test "service_tier slash commands, persistence, and graff/models metadata" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "codex", .responses, "gpt-6.2-sol");
+    var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "chatgpt-new", .responses, "gpt-6.2-sol");
     var out: Io.Writer.Allocating = .init(a);
 
     try std.testing.expect(try tryHandleCommand(&agent, "/ultrafast", &out.writer));
@@ -367,14 +365,14 @@ test "service_tier slash commands, persistence, and graff/models metadata" {
     const cur = resp.object.get("result").?.object.get("current").?.object;
     try std.testing.expectEqualStrings("ultrafast", cur.get("serviceTier").?.string);
     try std.testing.expect(cur.get("ultrafastSupported").?.bool);
-    var saw_codex_sol = false;
+    var saw_plan_sol = false;
     var saw_chatgpt_astra = false;
     for (resp.object.get("result").?.object.get("models").?.array.items) |row| {
         const obj = row.object;
         const p = obj.get("provider").?.string;
         const n = obj.get("name").?.string;
-        if (std.mem.eql(u8, p, "codex") and std.mem.eql(u8, n, "gpt-6.2-sol")) {
-            saw_codex_sol = true;
+        if (std.mem.eql(u8, p, "chatgpt-new") and std.mem.eql(u8, n, "gpt-6.2-sol")) {
+            saw_plan_sol = true;
             try std.testing.expect(obj.get("ultrafastSupported").?.bool);
             try std.testing.expectEqual(@as(usize, 2), obj.get("serviceTiers").?.array.items.len);
         }
@@ -384,5 +382,5 @@ test "service_tier slash commands, persistence, and graff/models metadata" {
             try std.testing.expectEqual(@as(usize, 1), obj.get("serviceTiers").?.array.items.len);
         }
     }
-    try std.testing.expect(saw_codex_sol and saw_chatgpt_astra);
+    try std.testing.expect(saw_plan_sol and saw_chatgpt_astra);
 }

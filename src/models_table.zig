@@ -171,13 +171,13 @@ test "electionRank: a signed-in plan outranks credits and a metered key" {
     try std.testing.expect(rank(true, .credits) > rank(false, .plan));
 }
 
-test "writeRows puts a signed-in Codex plan above Codegraff credits" {
+test "writeRows puts a signed-in ChatGPT plan above Codegraff credits" {
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
-    _ = keys.set("codex", "tok", .login);
+    _ = keys.set("chatgpt-new", "tok", .login);
     _ = keys.set("codegraff", "cg", .login);
     const models = [_]pricing.ModelInfo{
         .{ .provider = "codegraff", .name = "gpt-5.6", .context = 200_000 },
-        .{ .provider = "codex", .name = "gpt-5.6", .context = 200_000 },
+        .{ .provider = "chatgpt-new", .name = "gpt-5.6", .context = 200_000 },
     };
     var buf: [512]u8 = undefined;
     var w: Io.Writer = .fixed(&buf);
@@ -187,7 +187,7 @@ test "writeRows puts a signed-in Codex plan above Codegraff credits" {
         }
     }.v);
     const out = w.buffered();
-    const plan = std.mem.indexOf(u8, out, "codex") orelse return error.MissingPlan;
+    const plan = std.mem.indexOf(u8, out, "chatgpt-new") orelse return error.MissingPlan;
     const credits = std.mem.indexOf(u8, out, "codegraff") orelse return error.MissingCredits;
     try std.testing.expect(plan < credits);
 }

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 
+from chatgpt_signin_fixture import signin_env
 from codex_ws_mock import CodexMock
 from pty_harness import PtySession
 
@@ -75,20 +76,6 @@ def main() -> None:
     port = mock.start()
     try:
         with tempfile.TemporaryDirectory(prefix="graff-title-parallel-") as tmp:
-            codex_home = os.path.join(tmp, "codex-home")
-            os.makedirs(codex_home)
-            with open(
-                os.path.join(codex_home, "auth.json"), "w", encoding="utf-8"
-            ) as fh:
-                json.dump(
-                    {
-                        "tokens": {
-                            "access_token": "title-parallel-mock",
-                            "account_id": "acct-title-parallel",
-                        }
-                    },
-                    fh,
-                )
             harness_dir = os.path.join(tmp, ".harness")
             os.makedirs(harness_dir)
             with open(
@@ -100,10 +87,8 @@ def main() -> None:
 
             env = {
                 "HOME": tmp,
-                "CODEX_HOME": codex_home,
-                "GRAFF_CODEX_URL": (
-                    f"http://127.0.0.1:{port}/backend-api/codex/responses"
-                ),
+                # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+                **signin_env(tmp, port, access_token="title-parallel-mock"),
                 "GRAFF_CODEX_WS": "off",
                 "GRAFF_FLEET": "off",
                 "GRAFF_NO_TELEMETRY": "1",

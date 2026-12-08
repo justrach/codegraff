@@ -33,6 +33,7 @@ import tempfile
 import threading
 from typing import Any
 
+from chatgpt_signin_fixture import assert_signin, signin_env
 from codex_ws_mock import CodexMock, RecordedRequest
 
 # The advertised names --no-local-tools must remove. The shell tool is a
@@ -233,19 +234,6 @@ def run_graff(graff: Path, port: int, mcp_port: int, mode: str) -> list[dict]:
     """
     with tempfile.TemporaryDirectory(prefix="graff-no-local-tools-") as tmp:
         workspace = Path(tmp)
-        codex_home = workspace / "codex-home"
-        codex_home.mkdir()
-        (codex_home / "auth.json").write_text(
-            json.dumps(
-                {
-                    "tokens": {
-                        "access_token": "no-local-tools-mock",
-                        "account_id": "acct-no-local-tools",
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
         (workspace / ".mcp.json").write_text(
             json.dumps(
                 {"mcpServers": {"sandbox": {"url": f"http://127.0.0.1:{mcp_port}/mcp"}}},
@@ -267,8 +255,8 @@ def run_graff(graff: Path, port: int, mcp_port: int, mode: str) -> list[dict]:
         env.update(
             {
                 "HOME": tmp,
-                "CODEX_HOME": str(codex_home),
-                "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses",
+                # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+                **signin_env(tmp, port, access_token="no-local-tools-mock"),
                 "GRAFF_CODEX_WS": "off",
                 "GRAFF_FLEET": "off",
                 "GRAFF_NO_SMOLIFY": "1",
@@ -404,6 +392,8 @@ def run(graff: Path) -> None:
             try:
                 events = run_graff(graff, port, mcp_server.server_port, mode)
                 requests = mock.recorded_requests()
+                for request in requests:
+                    assert_signin(request, "no-local-tools-mock")
             finally:
                 mock.stop()
             if mode == "off":

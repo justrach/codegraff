@@ -19,7 +19,7 @@ pub const AuthMethod = struct {
 pub const terminal_login = AuthMethod{
     .id = "graff-login",
     .name = "graff login",
-    .description = "Interactive terminal login (codegraff / Codex / Kimi)",
+    .description = "Interactive terminal login (codegraff)",
     .type = "terminal",
     .args = &.{"login"},
 };
@@ -51,7 +51,7 @@ pub const chatgpt_login = AuthMethod{
 pub const codex_login = AuthMethod{
     .id = "graff-login-codex",
     .name = "graff login codex",
-    .description = "Codex / ChatGPT browser sign-in",
+    .description = "ChatGPT Plus/Pro browser sign-in (same as chatgpt-new)",
     .type = "terminal",
     .args = &.{ "login", "codex" },
 };

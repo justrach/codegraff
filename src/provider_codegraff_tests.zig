@@ -215,10 +215,10 @@ test "Codegraff DeepSeek flash disables thinking at default low; /effort high st
 test "the gateway is never the startup default while a direct credential exists" {
     // The #294 startup half: the gateway sits at spec index 1, so before this
     // fix merely HAVING ~/.simple-harness-codegraff.json seated a fresh
-    // workspace on gateway.codegraff.com even though the user had logged into
-    // Codex (spec index far below) or keyed xAI. Each pair below is "gateway
+    // workspace on gateway.codegraff.com even though the user had signed in to
+    // ChatGPT (spec index far below) or keyed xAI. Each pair below is "gateway
     // key + one direct credential"; the direct one must win every time.
-    for ([_][]const u8{ "codex", "xai", "anthropic", "deepseek", "openai" }) |direct| {
+    for ([_][]const u8{ "chatgpt-new", "xai", "anthropic", "deepseek", "openai" }) |direct| {
         var keys: provider.Keys = .{ .values = @splat(null) };
         try std.testing.expect(keys.set("codegraff", "gateway-key", .login));
         try std.testing.expect(keys.set(direct, "direct-key", .login));
@@ -248,8 +248,8 @@ test "GPT6 Sol fallback routes preserve explicit provider and existing defaults"
     pricing.active_model_table = &pricing.model_table;
     var keys: provider.Keys = .{ .values = @splat(null) };
     _ = keys.set("openai", "fixture", .environment);
-    _ = keys.set("codex", "fixture", .login);
-    for ([_][]const u8{ "openai", "codex" }) |id| {
+    _ = keys.set("chatgpt-new", "fixture", .login);
+    for ([_][]const u8{ "openai", "chatgpt-new" }) |id| {
         try std.testing.expect(pricing.providerModelInTable(id, "gpt-6-sol"));
         const selected = try keys.providerById(id, "gpt-6-sol");
         try std.testing.expectEqualStrings(id, selected.id);

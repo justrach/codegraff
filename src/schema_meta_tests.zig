@@ -17,10 +17,13 @@ const isMetaName = schema.isMetaName;
 
 test "providerDisplayName & providerLoginKind: id mapping with sane fallbacks" {
     try std.testing.expectEqualStrings("OpenAI", providerDisplayName("openai"));
-    try std.testing.expectEqualStrings("Codex (ChatGPT)", providerDisplayName("codex"));
+    try std.testing.expectEqualStrings("ChatGPT plan (new sign-in)", providerDisplayName("chatgpt-new"));
+    // `codex` is an alias for the ChatGPT sign-in, not a row of its own (ADR 0400).
+    try std.testing.expectEqualStrings("ChatGPT plan (new sign-in)", providerDisplayName("codex"));
     try std.testing.expectEqualStrings("mystery", providerDisplayName("mystery")); // unknown -> echoed id
     try std.testing.expectEqualStrings("codegraff_device", providerLoginKind("codegraff"));
-    try std.testing.expectEqualStrings("codex_device", providerLoginKind("codex"));
+    try std.testing.expectEqualStrings("chatgpt_browser", providerLoginKind("chatgpt-new"));
+    try std.testing.expectEqualStrings("chatgpt_browser", providerLoginKind("codex"));
     try std.testing.expectEqualStrings("kimi_device", providerLoginKind("kimi"));
     try std.testing.expectEqualStrings("zai_cli", providerLoginKind("zai"));
     try std.testing.expectEqualStrings("api_key", providerLoginKind("openai"));

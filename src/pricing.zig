@@ -510,9 +510,9 @@ fn fuzzyBest(keys: anytype, query: []const u8, comptime loose: bool) ?[]const u8
         if (!hit) continue;
         const keyed = keys.get(m.provider) != null;
         var s: i32 = if (keyed) 1_000_000 else 0;
-        // A ChatGPT/Codex login beats a metered or gateway slug for the same
-        // needle ("5.6 sol" → gpt-5.6-sol on codex, not openai/gpt-5.6-sol).
-        if (keyed and std.mem.eql(u8, m.provider, "codex")) s += 400_000;
+        // A ChatGPT sign-in beats a metered or gateway slug for the same
+        // needle ("5.6 sol" → gpt-5.6-sol on the plan, not openai/gpt-5.6-sol).
+        if (keyed and std.mem.eql(u8, m.provider, "chatgpt-new")) s += 400_000;
         if (std.mem.eql(u8, nnorm, qnorm)) s += 300_000 else if (std.mem.endsWith(u8, nnorm, qnorm)) s += 200_000 else s += 100_000;
         s -= @intCast(@min(m.name.len, 200));
         if (s > best_score) {

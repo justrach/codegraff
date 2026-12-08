@@ -9,8 +9,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 
+from chatgpt_signin_fixture import assert_signin, signin_env
 from codex_ws_mock import CodexMock, RecordedRequest
 
 
@@ -85,22 +85,6 @@ def main() -> None:
     try:
         with tempfile.TemporaryDirectory(prefix="graff-model-shape-") as tmp:
             root = Path(tmp)
-            codex_home = root / "codex-home"
-            codex_home.mkdir()
-            (codex_home / "auth.json").write_text(json.dumps({
-                "tokens": {
-                    "access_token": "model-shape-mock",
-                    "account_id": "acct-model-shape",
-                },
-            }), encoding="utf-8")
-            (root / ".codegraff-codex-models.json").write_text(json.dumps({
-                "client_version": "0.170.0",
-                "fetched_at_ms": int(time.time() * 1000),
-                "models": [
-                    {"name": ROOT_MODEL, "context": 372000},
-                    {"name": CHILD_MODEL, "context": 372000},
-                ],
-            }), encoding="utf-8")
             harness_dir = root / ".harness"
             harness_dir.mkdir()
             (harness_dir / "settings.json").write_text(json.dumps({
@@ -114,10 +98,7 @@ def main() -> None:
                     env.pop(name)
             env.update({
                 "HOME": tmp,
-                "CODEX_HOME": str(codex_home),
-                "GRAFF_CODEX_URL": (
-                    f"http://127.0.0.1:{port}/backend-api/codex/responses"
-                ),
+                **signin_env(tmp, port, access_token="model-shape-mock"),
                 "GRAFF_CODEX_WS": "off",
                 "GRAFF_FLEET": "off",
                 "GRAFF_NO_TELEMETRY": "1",
@@ -127,7 +108,8 @@ def main() -> None:
             completed = subprocess.run(
                 [
                     GRAFF,
-                    "--model", ROOT_MODEL,
+                    # The `codex/` alias resolves to the ChatGPT sign-in (ADR 0400).
+                    "--model", "codex/" + ROOT_MODEL,
                     "--subagent-model", "5.6-terra",
                     "--no-resume",
                     "--no-telemetry",
@@ -147,6 +129,8 @@ def main() -> None:
                 )
 
             requests = mock.recorded_requests()
+            for request in requests:
+                assert_signin(request, "model-shape-mock")
             models = [request.body.get("model") for request in requests]
             if models != [ROOT_MODEL, CHILD_MODEL, ROOT_MODEL]:
                 raise AssertionError(f"wrong root/worker request shape: {models!r}")
@@ -166,7 +150,7 @@ def main() -> None:
             if len(children) != 1:
                 raise AssertionError(f"missing child trajectory node: {children!r}")
             if (
-                children[0].get("provider") != "codex"
+                children[0].get("provider") != "chatgpt-new"
                 or children[0].get("model") != CHILD_MODEL
             ):
                 raise AssertionError(f"child model evidence is wrong: {children[0]!r}")

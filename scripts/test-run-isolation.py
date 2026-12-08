@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+from chatgpt_signin_fixture import signin_env
 from codex_ws_mock import CodexMock, RecordedRequest, turn_events
 
 
@@ -80,18 +81,6 @@ def main() -> None:
         with tempfile.TemporaryDirectory(prefix="graff-run-isolation-") as tmp:
             with open(os.path.join(tmp, "fixture.txt"), "w", encoding="utf-8") as fh:
                 fh.write("concurrent trace fixture\n")
-            codex_home = os.path.join(tmp, "codex-home")
-            os.makedirs(codex_home)
-            with open(os.path.join(codex_home, "auth.json"), "w", encoding="utf-8") as fh:
-                json.dump(
-                    {
-                        "tokens": {
-                            "access_token": "run-isolation-mock",
-                            "account_id": "acct-run-isolation",
-                        }
-                    },
-                    fh,
-                )
             harness_dir = os.path.join(tmp, ".harness")
             os.makedirs(harness_dir)
             with open(os.path.join(harness_dir, "settings.json"), "w", encoding="utf-8") as fh:
@@ -105,8 +94,8 @@ def main() -> None:
             env.update(
                 {
                     "HOME": tmp,
-                    "CODEX_HOME": codex_home,
-                    "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses",
+                    # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+                    **signin_env(tmp, port, access_token="run-isolation-mock"),
                     # Both concurrent processes exercise the WS -> SSE fallback
                     # path named in #272 while their tool events overlap.
                     "GRAFF_WS_FORCE_FAIL_COUNT": "2",

@@ -556,5 +556,5 @@ test "every subscription-login Responses provider sends session_id" {
         const headers = providerHeaders(io, p, "Bearer k", &buf);
         try std.testing.expect(headerValue(headers, "session_id") != null);
     }
-    try std.testing.expect(checked >= 2); // codex + chatgpt-new today
+    try std.testing.expect(checked >= 1); // chatgpt-new today; `codex` is its alias, not a row (ADR 0400)
 }

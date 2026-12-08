@@ -61,27 +61,31 @@ test "qualified route keeps the selected provider and credential" {
     const original = pricing.active_model_table;
     defer pricing.active_model_table = original;
     pricing.active_model_table = &.{
-        .{ .provider = "codex", .name = "shared-route-fixture", .context = 270_000 },
+        .{ .provider = "chatgpt-new", .name = "shared-route-fixture", .context = 270_000 },
         .{ .provider = "openai", .name = "shared-route-fixture", .context = 270_000 },
     };
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
-    try std.testing.expect(keys.set("codex", "login-token", .login));
+    try std.testing.expect(keys.set("chatgpt-new", "login-token", .login));
     try std.testing.expect(keys.set("openai", "metered-token", .session));
 
-    const codex = seatFor(keys, "codex/shared-route-fixture");
-    try std.testing.expectEqualStrings("codex", codex.seat.pid);
-    try std.testing.expectEqual(pricing.Billing.sub, codex.seat.billing);
+    const plan = seatFor(keys, "chatgpt-new/shared-route-fixture");
+    try std.testing.expectEqualStrings("chatgpt-new", plan.seat.pid);
+    try std.testing.expectEqual(pricing.Billing.sub, plan.seat.billing);
+    // The old prefix is the same seat, never the metered key (ADR 0400).
+    const old_prefix = seatFor(keys, "codex/shared-route-fixture");
+    try std.testing.expectEqualStrings("chatgpt-new", old_prefix.seat.pid);
+    try std.testing.expectEqual(pricing.Billing.sub, old_prefix.seat.billing);
     const openai = seatFor(keys, "openai/shared-route-fixture");
     try std.testing.expectEqualStrings("openai", openai.seat.pid);
     try std.testing.expect(openai.seat.billing != .sub);
 
     var openai_only: provider_mod.Keys = .{ .values = @splat(null) };
     try std.testing.expect(openai_only.set("openai", "metered-token", .session));
-    try std.testing.expect(seatFor(openai_only, "codex/shared-route-fixture") == .no_credential);
+    try std.testing.expect(seatFor(openai_only, "chatgpt-new/shared-route-fixture") == .no_credential);
     // Account catalogs can omit a newly rolled-out model; explicit routing
     // keeps that seat and lets the backend validate it. Metered catalogs stay strict.
-    const omitted = seatFor(keys, "codex/not-in-catalog");
-    try std.testing.expectEqualStrings("codex", omitted.seat.pid);
+    const omitted = seatFor(keys, "chatgpt-new/not-in-catalog");
+    try std.testing.expectEqualStrings("chatgpt-new", omitted.seat.pid);
     try std.testing.expectEqualStrings("not-in-catalog", omitted.seat.model);
     try std.testing.expect(seatFor(keys, "openai/not-in-catalog") == .unknown);
 }
@@ -91,7 +95,6 @@ test "chatgpt/ seats the ChatGPT plan; a bare id prefers that plan when signed i
     defer pricing.active_model_table = original;
     pricing.active_model_table = &.{
         .{ .provider = "chatgpt-new", .name = "gpt-6.2-sol", .context = 500_000 },
-        .{ .provider = "codex", .name = "gpt-6.2-sol", .context = 500_000 },
         .{ .provider = "openai", .name = "gpt-6.2-sol", .context = 1_050_000 },
     };
     var both: provider_mod.Keys = .{ .values = @splat(null) };
@@ -190,13 +193,13 @@ test "seatFor: family-alias spelling seats the sub, exact names hold, unknown mi
 test "seatFor: catalogued model with no serving credential reports no_credential, not a gateway seat" {
     const saved = pricing.active_model_table;
     defer pricing.active_model_table = saved;
-    pricing.active_model_table = &.{.{ .provider = "codex", .name = "native-only-fixture", .context = 270_000 }};
+    pricing.active_model_table = &.{.{ .provider = "chatgpt-new", .name = "native-only-fixture", .context = 270_000 }};
     var values: [provider_mod.provider_specs.len]?[]const u8 = @splat(null);
     for (provider_mod.provider_specs, 0..) |spec, i| {
         if (std.mem.eql(u8, spec.id, "codegraff")) values[i] = "k";
     }
     const only_gateway = provider_mod.Keys{ .values = values };
-    // native-only-fixture is catalogued only under codex (#294): with just a gateway
+    // native-only-fixture is catalogued only under chatgpt-new (#294): with just a gateway
     // key it must surface as a credential problem, not silently seat there.
     const a = seatFor(only_gateway, "native-only-fixture");
     try std.testing.expectEqualStrings("native-only-fixture", a.no_credential);

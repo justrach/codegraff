@@ -45,7 +45,7 @@ advertises it:
     {
       "id": "graff-login",
       "name": "graff login",
-      "description": "Interactive terminal login (codegraff / Codex / Kimi)",
+      "description": "Interactive terminal login (codegraff)",
       "type": "terminal",
       "args": ["login"]
     }

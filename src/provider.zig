@@ -125,16 +125,11 @@ pub const provider_specs = [_]ProviderSpec{
     .{ .id = "omlx", .display_name = "oMLX", .kind = .openai, .auth = .bearer, .url = "http://127.0.0.1:8000/v1/chat/completions", .env_key = "OMLX_API_KEY", .default_model = "omlx", .catalog = .openai, .models_url = "http://127.0.0.1:8000/v1/models", .takes_effort = true },
     // chatgpt-new: the person's ChatGPT plan through OpenAI's sign-in for
     // open-source apps (ADR 0221). The key is the OAuth access token saved by
-    // `graff login chatgpt`, sent to the public Responses endpoint. Before
-    // codex on purpose: it is the primary ChatGPT route (ADR 0229). A signed-in
+    // `graff login chatgpt`, sent to the public Responses endpoint. It is
+    // the only ChatGPT route; `codex` is an alias for it (ADR 0400). A signed-in
     // plan also outranks a stored OpenAI API key for the same bare model id
     // (ADR 0396); `chatgpt/` is that route, `openai/` stays the API key.
     .{ .id = "chatgpt-new", .display_name = "ChatGPT plan (new sign-in)", .kind = .responses, .auth = .bearer, .url = "https://api.openai.com/v1/responses", .env_key = "CHATGPT_NEW_DISABLED", .default_model = "gpt-6.1-sol", .login = .chatgpt_browser, .sub_login = true, .catalog = .openai, .models_url = "https://api.openai.com/v1/models?client_version=0.170.0" },
-    // codex: ChatGPT login via the Responses API. Its "key" isn't an env var
-    // — it's the OAuth access token read from CODEX_HOME/auth.json at startup
-    // (see loadCodexAuth), the same on-disk-credential trick used for the
-    // codegraff gateway key in ~/forge/.credentials.json.
-    .{ .id = "codex", .display_name = "Codex (ChatGPT)", .kind = .responses, .auth = .bearer, .url = "https://chatgpt.com/backend-api/codex/responses", .env_key = "CODEX_DISABLED", .default_model = "gpt-6-sol", .login = .codex_device, .sub_login = true, .catalog = .codex },
     // claude-agent (ADR 0309): Claude through the user's own `claude` and its login, opted into with
     // `graff login claude-agent`. No URL: claude_agent.zig drives the child. The "key" is its path.
     .{ .id = "claude-agent", .display_name = "Claude Agent", .kind = .anthropic, .auth = .bearer, .url = "stdio:claude", .env_key = "GRAFF_CLAUDE_AGENT", .default_model = "claude-opus-5-5", .login = .claude_cli, .sub_login = true, .takes_effort = true },
@@ -154,11 +149,12 @@ pub fn specAt(index: usize) ?ProviderSpec {
     return null;
 }
 
-/// `chatgpt` is a model-prefix alias for the ChatGPT subscription route
-/// (`chatgpt-new`). Login names like `openai` stay login-only: `openai/`
-/// remains the API-key route (ADR 0396).
+/// `chatgpt` and `codex` are aliases for the ChatGPT subscription route
+/// (`chatgpt-new`): a model prefix, a saved session or a saved default that
+/// names either resolves to the sign-in (ADR 0400). `openai/` remains the
+/// API-key route (ADR 0396).
 pub fn canonicalId(id: []const u8) []const u8 {
-    return if (std.ascii.eqlIgnoreCase(id, "chatgpt")) "chatgpt-new" else id;
+    return if (std.ascii.eqlIgnoreCase(id, "chatgpt") or std.ascii.eqlIgnoreCase(id, "codex")) "chatgpt-new" else id;
 }
 
 pub fn specFor(id: []const u8) ?ProviderSpec {
@@ -422,16 +418,26 @@ pub const Keys = struct {
         return std.mem.eql(u8, provider_id, "codegraff");
     }
 
-    /// chatgpt-new precedes codex (ADR 0229). Only a `.login` seat counts as
-    /// signed in; a stored OpenAI key is never treated as a ChatGPT plan.
+    /// Only a `.login` seat counts as signed in; a stored OpenAI key is never
+    /// treated as a ChatGPT plan.
     fn chatgptPlanSeat(keys: Keys, model: []const u8) ?Provider {
-        for ([_][]const u8{ "chatgpt-new", "codex" }) |pid| {
+        for ([_][]const u8{"chatgpt-new"}) |pid| {
             if (keys.source(pid) != .login) continue;
             const key = keys.get(pid) orelse continue;
             if (!pricing.providerModelInTable(pid, model)) continue;
             return keys.build(specFor(pid).?, key, model);
         }
         return null;
+    }
+
+    /// Where table order would seat the OpenAI API key, a signed-in ChatGPT
+    /// plan is seated instead, on its own default model (ADR 0400). Naming
+    /// `openai` explicitly still means the key (ADR 0396).
+    pub fn planBeforeKey(keys: Keys, spec_id: []const u8) ?Provider {
+        if (!std.mem.eql(u8, spec_id, "openai") or keys.source("chatgpt-new") != .login) return null;
+        const key = keys.get("chatgpt-new") orelse return null;
+        const spec = specFor("chatgpt-new") orelse return null;
+        return keys.build(spec, key, pricing.providerDefaultModel(spec.id, spec.default_model));
     }
 
     /// Route a model to a provider: first active catalog row whose provider has
@@ -507,6 +513,7 @@ pub const Keys = struct {
                 const spec = specAt(i).?;
                 if (isGatewayFallback(spec.id) != gateway_pass) continue;
                 const key = keys.get(spec.id) orelse continue;
+                if (keys.planBeforeKey(spec.id)) |plan| return plan;
                 return keys.build(spec, key, pricing.providerDefaultModel(spec.id, spec.default_model));
             }
         }

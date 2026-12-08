@@ -10,6 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from chatgpt_signin_fixture import signin_env
+from codex_ws_mock import CodexMock
 from pty_harness import PtySession
 
 
@@ -30,24 +32,21 @@ PROVIDER_KEYS = (
     "MLX_API_KEY",
     "LMSTUDIO_API_KEY",
     "CODEX_DISABLED",
+    "CHATGPT_NEW_DISABLED",
 )
+# The ChatGPT sign-in's default model; `codex` is that sign-in's alias (ADR 0400).
+MODEL = "gpt-6.1-sol"
+# What the sign-in's model list is checked against (router_catalog cache "source").
+MODELS_URL = "https://api.openai.com/v1/models?client_version=0.170.0"
 
 
-def launch(
-    cwd: str,
-    env: dict[str, str],
-    *,
-    codex_home: str | None,
-) -> PtySession:
-    child_env = dict(env)
-    if codex_home is not None:
-        child_env["CODEX_HOME"] = codex_home
+def launch(cwd: str, env: dict[str, str]) -> PtySession:
     return PtySession(
         GRAFF,
         ["--no-telemetry"],
         cwd=cwd,
-        env=child_env,
-        unset_env=PROVIDER_KEYS + (("CODEX_HOME",) if codex_home is None else ()) + ("NO_COLOR",),
+        env=env,
+        unset_env=PROVIDER_KEYS + ("CODEX_HOME", "NO_COLOR"),
         timeout=15.0,
         # Wide enough that the width-budgeted prompt (#209) never drops cwd,
         # even under a long platform tempdir (e.g. macOS's /var/folders/...).
@@ -65,63 +64,55 @@ def clean_exit(session: PtySession) -> None:
 
 
 def main() -> None:
+    # Model discovery for the sign-in goes to this loopback origin, never the
+    # live API; the mock has no model list, so the baked rows apply.
+    mock = CodexMock()
+    port = mock.start()
+    try:
+        run(mock, port)
+    finally:
+        mock.stop()
+    print("ok    persisted preference, provider/model fallback, and preference recovery")
+
+
+def run(mock: CodexMock, port: int) -> None:
     with tempfile.TemporaryDirectory(prefix="graff-model-pref-") as tmp:
         base = Path(tmp)
         home = base / "home"
         cwd = base / "repo"
-        codex_home = base / "codex-home"
         home.mkdir()
         cwd.mkdir()
-        codex_home.mkdir()
-        (codex_home / "auth.json").write_text(
-            json.dumps(
-                {
-                    "auth_mode": "chatgpt",
-                    "tokens": {
-                        "access_token": "test-codex-token",
-                        "account_id": "test-account",
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
-        # Keep catalog discovery deterministic/offline: with Codex hidden from
-        # PATH, this fresh floor-version cache is accepted without an HTTP GET.
-        cache = home / ".codegraff-codex-models.json"
-        cache.write_text(
-            json.dumps(
-                {
-                    "client_version": "0.170.0",
-                    "fetched_at_ms": int(time.time() * 1000),
-                    "models": [{"name": "gpt-5.6-sol", "context": 372000}],
-                }
-            ),
-            encoding="utf-8",
-        )
         env = {
             "HOME": str(home),
             "PATH": "/usr/bin:/bin",
             "CODEGRAFF_API_KEY": "local-pty-test",
             "GRAFF_FLEET": "off",
             "GRAFF_NO_TELEMETRY": "1",
+            **signin_env(home, port),
         }
+        record = home / ".graff" / "credentials" / "chatgpt-new.json"
+        signed_in = record.read_bytes()
+        status = f"{MODEL} · Medium"
 
-        # An explicit reselection still persists, without claiming a switch.
-        with launch(str(cwd), env, codex_home=str(codex_home)) as session:
-            session.wait_for_literal("gpt-5.6-sol · Medium")
+        # An explicit reselection through the alias persists the canonical
+        # route, without claiming a switch.
+        with launch(str(cwd), env) as session:
+            session.wait_for_literal(status)
             session.wait_for_prompt()
             cursor = len(session.raw)
             session.send_line("/model codex")
-            session.wait_for_literal("already using gpt-5.6-sol via codex", start=cursor)
-            session.wait_for_literal("gpt-5.6-sol · Medium", start=cursor)
+            session.wait_for_literal(f"already using {MODEL} via chatgpt-new", start=cursor)
+            session.wait_for_literal(status, start=cursor)
             session.wait_for_prompt(start=cursor)
             clean_exit(session)
         preference = home / ".simple-harness-model"
-        assert preference.read_text(encoding="utf-8") == "codex\ngpt-5.6-sol\n"
+        saved = f"chatgpt-new\n{MODEL}\n"
+        assert preference.read_text(encoding="utf-8") == saved
 
-        # Missing Codex credentials select a fallback but do not send anything
+        # A missing sign-in selects a fallback but does not send anything
         # across providers until the workspace explicitly allowlists it.
-        with launch(str(cwd), env, codex_home=None) as session:
+        record.unlink()
+        with launch(str(cwd), env) as session:
             session.wait_for_literal("Cross-provider use is blocked")
             session.wait_for(r"(?m)^mimo-v2\.6-pro · Off · Fallback {2,}~/repo(?: · [^\r\n]*)?$")
             session.wait_for_prompt()
@@ -132,40 +123,42 @@ def main() -> None:
             session.send_line("/fallback allow codegraff")
             session.wait_for_literal("cross-provider fallback allowed: codegraff", start=cursor)
             clean_exit(session)
-        assert preference.read_text(encoding="utf-8") == "codex\ngpt-5.6-sol\n"
+        assert preference.read_text(encoding="utf-8") == saved
 
         # With explicit consent persisted, the same fallback is ready for use.
-        with launch(str(cwd), env, codex_home=None) as session:
+        with launch(str(cwd), env) as session:
             session.wait_for_literal("saved preference kept")
             session.wait_for(r"(?m)^mimo-v2\.6-pro · Off · Fallback {2,}~/repo(?: · [^\r\n]*)?$")
             session.wait_for_prompt()
             clean_exit(session)
 
-        # Once credentials return, the preferred model is selected again.
-        with launch(str(cwd), env, codex_home=str(codex_home)) as session:
-            session.wait_for_literal("gpt-5.6-sol · Medium")
+        # Once the sign-in returns, the preferred model is selected again.
+        record.write_bytes(signed_in)
+        with launch(str(cwd), env) as session:
+            session.wait_for_literal(status)
             session.wait_for_prompt()
             clean_exit(session)
 
-        # A temporary catalog omission keeps the exact saved selection when
-        # that provider's credential remains available.
+        # A temporary omission from the sign-in's model list keeps the exact
+        # saved selection while the credential remains available.
+        cache = home / ".codegraff" / "chatgpt-new-models.json"
+        cache.parent.mkdir(exist_ok=True)
         cache.write_text(
             json.dumps(
                 {
-                    "client_version": "0.170.0",
+                    "source": MODELS_URL,
                     "fetched_at_ms": int(time.time() * 1000),
-                    "models": [{"name": "gpt-5.6-luna", "context": 372000}],
+                    "models": [{"name": "gpt-6.1-luna", "context": 500000}],
                 }
             ),
             encoding="utf-8",
         )
-        with launch(str(cwd), env, codex_home=str(codex_home)) as session:
-            session.wait_for_literal("gpt-5.6-sol · Medium")
+        with launch(str(cwd), env) as session:
+            session.wait_for_literal(status)
             session.wait_for_prompt()
             clean_exit(session)
-        assert preference.read_text(encoding="utf-8") == "codex\ngpt-5.6-sol\n"
-
-    print("ok    persisted preference, provider/model fallback, and preference recovery")
+        assert preference.read_text(encoding="utf-8") == saved
+        assert not mock.recorded_requests(), "a startup or the blocked prompt reached the model"
 
 
 if __name__ == "__main__":

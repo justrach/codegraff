@@ -73,8 +73,8 @@ fn assertLogin(data: std.json.ObjectMap, id: []const u8, command: []const u8) !v
     try std.testing.expectEqualStrings(command, login.get("command").?.string);
     const args = login.get("args").?.array.items;
     try std.testing.expectEqualStrings("login", args[0].string);
-    try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, id, "codex")) 1 else 2), args.len);
-    if (args.len == 2) try std.testing.expectEqualStrings("chatgpt-new", args[1].string);
+    try std.testing.expectEqual(@as(usize, 2), args.len);
+    try std.testing.expectEqualStrings("chatgpt-new", args[1].string);
     try std.testing.expectEqual(@as(usize, 3), data.count());
 }
 
@@ -112,7 +112,7 @@ fn assertV2Failure(a: std.mem.Allocator, output: []const u8, expect: V2Expect) !
         try std.testing.expectEqualStrings("_error", update.object.get("stopReason").?.string);
         switch (expect) {
             .reauth => |expected| {
-                try assertLogin(meta.object.get("graff/reauth").?.object, expected, if (std.mem.eql(u8, expected, "codex")) "codex" else "graff");
+                try assertLogin(meta.object.get("graff/reauth").?.object, expected, "graff");
                 try std.testing.expect(meta.object.get("graff/recovery") == null);
             },
             .key_rejected => |expected| {
@@ -171,12 +171,12 @@ test "typed reauth: production terminal handler gates actions and clears stale m
     const failover = @import("credential_failover.zig");
     failover.resetForTest();
     defer failover.resetForTest();
-    for ([_][]const u8{ "chatgpt-new", "codex", "openai" }) |id| {
+    for ([_][]const u8{ "chatgpt-new", "openai" }) |id| {
         for ([_]provider.Keys.CredentialSource{ .login, .environment, .stored, .session }) |source| {
             agent.provider = route(id);
             agent.provider.source = source;
             for (cases) |case| {
-                agent.last_api_reauth = recovery.forFailure(route("codex"), "401", "");
+                agent.last_api_reauth = recovery.forFailure(route("chatgpt-new"), "401", "");
                 // Already spent: the common boundary must not attempt refresh again.
                 var refreshed = true;
                 try std.testing.expectError(case.err, quota.handle(&agent, case.etype, case.code, case.msg, &refreshed));
@@ -190,7 +190,7 @@ test "typed reauth: production terminal handler gates actions and clears stale m
                     if (key_rejected) {
                         try std.testing.expectEqualStrings("api_key_rejected", data.kind);
                         try std.testing.expect(data.login == null);
-                    } else try std.testing.expectEqualStrings(if (std.mem.eql(u8, id, "codex")) "codex" else "graff", data.login.?.command);
+                    } else try std.testing.expectEqualStrings("graff", data.login.?.command);
                 }
                 if (case.err == error.ProviderAuthenticationFailed) {
                     const text = agent.last_api_error.?;
@@ -202,7 +202,7 @@ test "typed reauth: production terminal handler gates actions and clears stale m
                     }
                 }
             }
-            agent.last_api_reauth = recovery.forFailure(route("codex"), "401", "");
+            agent.last_api_reauth = recovery.forFailure(route("chatgpt-new"), "401", "");
             var refreshed = false;
             try std.testing.expect(!try quota.handle(&agent, "server_error", null, "temporarily unavailable", &refreshed));
             try std.testing.expect(agent.last_api_reauth == null);
@@ -227,7 +227,7 @@ test "typed reauth: v1 parsed HTTP and stream auth errors carry route-specific l
     var out: Io.Writer.Allocating = .init(a);
     var live: LiveTurn = .{ .root = &agent, .keys = &keys, .out = &out.writer };
     var d = dispatch(&live);
-    for ([_][]const u8{ "chatgpt-new", "codex" }) |id| {
+    for ([_][]const u8{"chatgpt-new"}) |id| {
         agent.provider = route(id);
         for (auth_bodies) |body| {
             out.clearRetainingCapacity();
@@ -235,19 +235,16 @@ test "typed reauth: v1 parsed HTTP and stream auth errors carry route-specific l
             const result = try std.json.parseFromSliceLeaky(std.json.Value, a, std.mem.sliceTo(out.writer.buffered(), '\n'), .{});
             const err = result.object.get("error").?.object;
             try std.testing.expectEqual(@as(i64, -32000), err.get("code").?.integer);
-            try assertLogin(err.get("data").?.object, id, if (std.mem.eql(u8, id, "codex")) "codex" else "graff");
+            try assertLogin(err.get("data").?.object, id, "graff");
             try std.testing.expect(result.object.get("result") == null);
-            try std.testing.expectEqualStrings(if (std.mem.eql(u8, id, "codex"))
-                "Codex (ChatGPT) sign-in was rejected: sign in again (codex login)"
-            else
-                "ChatGPT plan (new sign-in) sign-in was rejected: sign in again (graff login chatgpt-new)", err.get("message").?.string);
+            try std.testing.expectEqualStrings("ChatGPT plan (new sign-in) sign-in was rejected: sign in again (graff login chatgpt-new)", err.get("message").?.string);
             try std.testing.expect(LiveTurn.errorRecovery(&live, error.StreamDropped) == null);
             try std.testing.expect(LiveTurn.errorRecovery(&live, error.ProviderQuotaExceeded) == null);
             try std.testing.expect(LiveTurn.errorRecovery(&live, error.ProviderAccessDenied) == null);
         }
     }
     // A subsequent server/quota rejection must not reuse the previous action.
-    for ([_][]const u8{ "chatgpt-new", "codex" }) |id| {
+    for ([_][]const u8{"chatgpt-new"}) |id| {
         agent.provider = route(id);
         for (non_auth_bodies) |body| {
             out.clearRetainingCapacity();
@@ -276,7 +273,7 @@ test "typed reauth: v1 parsed HTTP and stream auth errors carry route-specific l
     try engine.handleLine(&d, a, &out.writer, try prompt(a, "http:401"));
     try assertKeyRejected(a, out.writer.buffered(), "anthropic", "plan is out of usage, and the fallback API key was rejected (Console profile): replace or remove the key, or wait for the plan to reset.");
     out.clearRetainingCapacity();
-    agent.last_api_reauth = recovery.forFailure(route("codex"), "invalid_token", "Unauthorized");
+    agent.last_api_reauth = recovery.forFailure(route("chatgpt-new"), "invalid_token", "Unauthorized");
     try engine.handleLine(&d, a, &out.writer, try prompt(a, "ok"));
     try std.testing.expect(agent.last_api_reauth == null);
     try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "end_turn") != null);
@@ -301,7 +298,7 @@ test "typed reauth: v2 accepted prompt carries the same action on the failed idl
     var d = dispatch(&live);
     try engine.handleLine(&d, a, &out.writer, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":2}}");
     out.clearRetainingCapacity();
-    for ([_][]const u8{ "chatgpt-new", "codex" }) |id| {
+    for ([_][]const u8{"chatgpt-new"}) |id| {
         agent.provider = route(id);
         for (auth_bodies) |body| {
             out.clearRetainingCapacity();
@@ -322,7 +319,7 @@ test "typed reauth: v2 accepted prompt carries the same action on the failed idl
         }
     }
     out.clearRetainingCapacity();
-    agent.last_api_reauth = recovery.forFailure(route("codex"), "401", "");
+    agent.last_api_reauth = recovery.forFailure(route("chatgpt-new"), "401", "");
     try engine.handleLine(&d, a, &out.writer, try prompt(a, "ok"));
     try std.testing.expect(agent.last_api_reauth == null);
     try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "end_turn") != null);

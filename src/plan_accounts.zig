@@ -299,7 +299,6 @@ fn collectSimpleOAuthOrKey(io: Io, arena: Allocator, home: []const u8, keys: *co
 
 pub fn collectAccounts(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, keys: *const provider_mod.Keys, include_usage: bool) ![]AccountEntry {
     var list: std.ArrayList(AccountEntry) = .empty;
-    if (collectCodex(io, gpa, arena, home, keys, include_usage)) |e| try list.append(arena, e);
     if (collectChatgptNew(io, gpa, arena, home, keys, include_usage)) |e| try list.append(arena, e);
     if (collectAnthropic(io, gpa, arena, home, keys, include_usage)) |e| try list.append(arena, e);
     if (collectClaudeAgent(io, arena, home, keys, include_usage)) |e| try list.append(arena, e);

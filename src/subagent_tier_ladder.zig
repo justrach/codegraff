@@ -76,7 +76,6 @@ pub const TierLadder = struct {
 };
 
 pub const ladders = [_]TierLadder{
-    .{ .provider = "codex", .frontier = "gpt-6-astra", .mid = "gpt-6-sol", .small = "gpt-6-luna" },
     .{ .provider = "chatgpt-new", .frontier = "gpt-6-astra", .mid = "gpt-6.1-sol", .small = "gpt-6-luna" },
     .{ .provider = "openai", .frontier = "gpt-6-astra", .mid = "gpt-6-sol", .small = "gpt-6-luna" },
     // Dual frontier on Claude: opus-5-5 is the everyday frontier (shared plan
@@ -214,7 +213,8 @@ fn inShippedTable(provider_id: []const u8, model: []const u8) bool {
 }
 
 test "forProvider: known providers found, others null" {
-    try std.testing.expectEqualStrings("gpt-6-astra", forProvider("codex").?.frontier);
+    try std.testing.expectEqualStrings("gpt-6-astra", forProvider("chatgpt-new").?.frontier);
+    try std.testing.expect(forProvider("codex") == null); // callers hold canonical provider ids (ADR 0400)
     try std.testing.expectEqualStrings("gpt-6.1-sol", forProvider("chatgpt-new").?.mid.?);
     try std.testing.expectEqualStrings("claude-fable-5-2", forProvider("claude-agent").?.hard_frontier.?);
     try std.testing.expectEqualStrings("deepseek-v4-flash", forProvider("deepseek").?.small.?);
@@ -234,10 +234,10 @@ test "Tier.parse/modelFor: the rung vocabulary #292 pins against (#291 names)" {
     try std.testing.expect(Tier.parse("") == null);
     try std.testing.expectEqualStrings("small", Tier.small.label());
 
-    const codex = forProvider("codex").?;
-    try std.testing.expectEqualStrings("gpt-6-astra", codex.modelFor(.frontier).?);
-    try std.testing.expectEqualStrings("gpt-6-sol", codex.modelFor(.mid).?);
-    try std.testing.expectEqualStrings("gpt-6-luna", codex.modelFor(.small).?);
+    const plan = forProvider("chatgpt-new").?;
+    try std.testing.expectEqualStrings("gpt-6-astra", plan.modelFor(.frontier).?);
+    try std.testing.expectEqualStrings("gpt-6.1-sol", plan.modelFor(.mid).?);
+    try std.testing.expectEqualStrings("gpt-6-luna", plan.modelFor(.small).?);
     // A family with no such rung answers null rather than the nearest rung.
     try std.testing.expectEqualStrings("deepseek-v4-flash", forProvider("deepseek").?.modelFor(.small).?);
     try std.testing.expectEqualStrings("deepseek-v4-flash", forProvider("codegraff").?.modelFor(.small).?);
