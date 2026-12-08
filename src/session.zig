@@ -201,7 +201,7 @@ fn fingerprint(root: *Agent, name: []const u8) u64 {
     @import("session_catalog.zig").mixFingerprint(root, &f);
     f.text(@import("session_prompt.zig").snapshot(root) orelse "");
     session_peer.mixFingerprint(&f);
-    subagent_ledger.mixFingerprint(&f);
+    subagent_ledger.mixFingerprint(root.io, &f);
     return f.final();
 }
 

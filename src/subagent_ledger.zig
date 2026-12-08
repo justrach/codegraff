@@ -154,7 +154,9 @@ pub fn writeFields(s: *std.json.Stringify, io: Io) !void {
     try s.endArray();
 }
 
-pub fn mixFingerprint(f: anytype) void {
+pub fn mixFingerprint(io: Io, f: anytype) void {
+    g_ledger.mutex.lockUncancelable(io);
+    defer g_ledger.mutex.unlock(io);
     f.num(g_ledger.list.items.len);
     f.num(g_ledger.next_id);
     for (g_ledger.list.items) |e| {
