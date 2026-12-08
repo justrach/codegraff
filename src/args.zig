@@ -350,6 +350,7 @@ pub fn parse(init: std.process.Init) !Flags {
     if (!(flags.help_flag or flags.version_flag or flags.schema_flag))
         if (cli_commands.usageError(flags.positionals.items)) |text| std.process.fatal("{s}", .{text});
     if (flags.print_flag and flags.oneshot_prompt == null) std.process.fatal("-p needs a prompt: graff -p \"do something\"", .{});
+    @import("orchestrator_mode.zig").pinSeat(flags.model_flag != null, flags.oneshot_prompt != null);
     if (flags.stream_json_flag) {
         if (flags.oneshot_prompt == null) std.process.fatal("--output-format stream-json needs a one-shot prompt", .{});
         main_mod.json_mode = true;
