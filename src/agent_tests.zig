@@ -57,7 +57,7 @@ pub fn lazyRootTools(comptime Agent: type) !void {
         .description = "search the benchmark index",
         .input_schema = .{ .object = .empty },
     }};
-    registry.tools = &connected;
+    registry.setTools(&connected);
 
     var agent: Agent = undefined;
     agent.arena = arena;

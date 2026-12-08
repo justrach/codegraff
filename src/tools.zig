@@ -312,7 +312,7 @@ fn referencesSourceFile(cmd: []const u8) bool {
 pub fn companionRoute(ctx: ToolCtx, call: ToolCall) ?ToolOutput {
     const bare = skills.companionToolName(call.name) orelse return null;
     if (ctx.registry) |reg| {
-        for (skills.companion_servers) |c| if (skills.mcpServerConnected(reg.tools, c.server)) return null;
+        for (skills.companion_servers) |c| if (skills.mcpServerConnected(reg.snapshot().tools, c.server)) return null;
     }
     const native = companionNativeFallback(bare);
     const msg = std.fmt.allocPrint(ctx.gpa, "the codedb-pro companion isn't connected this session, so {s} can't run — it was only an accelerator. Use the native {s} instead (always available).", .{ call.name, native }) catch return .{ .text = &.{}, .is_error = true };

@@ -130,29 +130,28 @@ fn stageWith(gpa: Allocator, io: Io, ctx: ToolCtx, resolved: []const u8, path: [
     defer gpa.free(b64);
     _ = enc.encode(b64, data);
     if (ctx.image_sink) |sink| {
+        // #2019: the calling agent's own inbox. The registry arena is
+        // thread-safe and frees nothing before deinit (ADR 0387), so the
+        // copies need no registry lock; the sink's own leaf lock orders them.
         const pre = sink.admitLocked(io, b64.len);
         if (pre != .queued) return .{ .text = try inbox.refusal(gpa, actual_path, pre), .is_error = true };
-        const staged: vision.PendingImage = blk: {
-            reg.mutex.lockUncancelable(reg.io);
-            defer reg.mutex.unlock(reg.io);
-            const arena = reg.arena();
-            break :blk .{
-                .media_type = try arena.dupe(u8, sent_type),
-                .b64 = try arena.dupe(u8, b64),
-                .label = try arena.dupe(u8, actual_path),
-            };
+        const arena = reg.arena();
+        const staged: vision.PendingImage = .{
+            .media_type = try arena.dupe(u8, sent_type),
+            .b64 = try arena.dupe(u8, b64),
+            .label = try arena.dupe(u8, actual_path),
         };
         const verdict = sink.pushLocked(io, staged, ctx.call_seq);
         if (verdict != .queued) return .{ .text = try inbox.refusal(gpa, actual_path, verdict), .is_error = true };
     } else {
-        reg.mutex.lockUncancelable(reg.io);
-        defer reg.mutex.unlock(reg.io);
+        const results = reg.results.lock(reg.io); // in-memory only; never held across a call (ADR 0387)
+        defer results.release(reg.io);
         // #1866: every read in a batch is queued, up to the inbox's limits. One
         // that does not fit is an error the model can act on, not a quiet note.
-        const verdict = reg.pending_images.admit(b64.len);
+        const verdict = results.get().pending_images.admit(b64.len);
         if (verdict != .queued) return .{ .text = try inbox.refusal(gpa, actual_path, verdict), .is_error = true };
         const arena = reg.arena();
-        _ = reg.pending_images.pushAt(.{
+        _ = results.get().pending_images.pushAt(.{
             .media_type = try arena.dupe(u8, sent_type),
             .b64 = try arena.dupe(u8, b64),
             .label = try arena.dupe(u8, actual_path),
@@ -205,7 +204,7 @@ test "#1926 native image read rejects PNG with missing IHDR checksum without que
     defer a.free(out.text);
     try std.testing.expect(out.is_error);
     try std.testing.expect(std.mem.indexOf(u8, out.text, "corrupt or truncated PNG") != null);
-    try std.testing.expect(reg.pending_images.isEmpty());
+    try std.testing.expect(reg.results.unprotected.pending_images.isEmpty());
 }
 
 test "native image read stages pixels and tool checkpoint sends them without a user follow-up" {
@@ -367,7 +366,7 @@ test "#1737: after workspace use, an image in the new tree attaches; one outside
     const out = (try stage(a, io, ctx, resolved, "shot.png", tiny_png.len)).?;
     defer a.free(out.text);
     try std.testing.expect(!out.is_error);
-    try std.testing.expect(!reg.pending_images.isEmpty());
+    try std.testing.expect(!reg.results.unprotected.pending_images.isEmpty());
 
     // Outside both the launch tree and the switched tree: still refused.
     const escaped = try std.fmt.allocPrint(arena.allocator(), "{s}/shot.png", .{outside_abs});
@@ -420,13 +419,13 @@ test "#1272: an oversize image is downscaled or refused, never queued as-is" {
     defer a.free(refused.text);
     try std.testing.expect(refused.is_error);
     try std.testing.expect(std.mem.indexOf(u8, refused.text, "per-image limit") != null);
-    try std.testing.expect(reg.pending_images.isEmpty());
+    try std.testing.expect(reg.results.unprotected.pending_images.isEmpty());
 
     // Downscaled: the queued pixels are the small copy, and the model is told.
     const scaled = (try stageWith(a, io, ctx, file_path, "big.png", big.len, fakeShrink, noRotator)).?;
     defer a.free(scaled.text);
     try std.testing.expect(!scaled.is_error);
-    const pending = reg.pending_images.first() orelse return error.TestUnexpectedResult;
+    const pending = reg.results.unprotected.pending_images.first() orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(std.base64.standard.Encoder.calcSize(tiny_png.len), pending.b64.len);
     try std.testing.expectEqualStrings("image/png", pending.media_type);
     try std.testing.expect(std.mem.indexOf(u8, scaled.text, "downscaled from 4000x3000 to 1x1") != null);
@@ -453,9 +452,9 @@ test "#1762: read_image types a WebP named .png by its bytes, and refuses non-ra
     defer a.free(out.text);
     try std.testing.expect(!out.is_error);
     try std.testing.expect(std.mem.indexOf(u8, out.text, "image/webp") != null);
-    const pending = reg.pending_images.first() orelse return error.TestUnexpectedResult;
+    const pending = reg.results.unprotected.pending_images.first() orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings("image/webp", pending.media_type);
-    reg.pending_images.clear();
+    reg.results.unprotected.pending_images.clear();
 
     // Text saved as .png: a tool error, and no block that would wedge the chat.
     const text = "not an image at all";
@@ -466,7 +465,7 @@ test "#1762: read_image types a WebP named .png by its bytes, and refuses non-ra
     defer a.free(refused.text);
     try std.testing.expect(refused.is_error);
     try std.testing.expect(std.mem.indexOf(u8, refused.text, sniff.supported_names) != null);
-    try std.testing.expect(reg.pending_images.isEmpty());
+    try std.testing.expect(reg.results.unprotected.pending_images.isEmpty());
 }
 
 fn noRotator(io: Io, in: []const u8, value: u16, out: []const u8) bool {
@@ -503,17 +502,17 @@ test "read_image: a photo stored sideways is sent upright, or the model is told 
     const turned = (try stageWith(a, io, ctx, p, "photo.jpg", photo.len, noResizer, fakeRotator)).?;
     defer a.free(turned.text);
     try std.testing.expect(std.mem.indexOf(u8, turned.text, "turned upright") != null);
-    const pending = reg.pending_images.first() orelse return error.TestUnexpectedResult;
+    const pending = reg.results.unprotected.pending_images.first() orelse return error.TestUnexpectedResult;
     var sent: [photo.len]u8 = undefined;
     try std.base64.standard.Decoder.decode(&sent, pending.b64);
     try std.testing.expectEqual(@as(u16, 1), orient.find(&sent).?.value);
-    reg.pending_images.clear();
+    reg.results.unprotected.pending_images.clear();
 
     const stuck = (try stageWith(a, io, ctx, p, "photo.jpg", photo.len, noResizer, noRotator)).?;
     defer a.free(stuck.text);
     try std.testing.expect(!stuck.is_error);
     try std.testing.expect(std.mem.indexOf(u8, stuck.text, "rotate it 90° clockwise") != null);
-    try std.testing.expect(!reg.pending_images.isEmpty());
+    try std.testing.expect(!reg.results.unprotected.pending_images.isEmpty());
 }
 
 test "per-agent image_sink isolates parallel sibling reads sharing one mcp.Registry" {
@@ -546,7 +545,7 @@ test "per-agent image_sink isolates parallel sibling reads sharing one mcp.Regis
     const out_b = (try stage(a, io, ctx_b, pb, "b.png", tiny_png.len)).?;
     defer a.free(out_b.text);
     try std.testing.expect(!out_a.is_error and !out_b.is_error);
-    try std.testing.expect(reg.pending_images.isEmpty());
+    try std.testing.expect(reg.results.unprotected.pending_images.isEmpty());
 
     var buf_a: [inbox.cap]vision.PendingImage = undefined;
     const got_a = sink_a.drainLocked(io, true, &buf_a);

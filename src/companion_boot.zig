@@ -78,7 +78,7 @@ pub fn connectCompanion(io: Io, arena: Allocator, registry: *mcp.Registry, flags
     connect: {
         for (skills.companion_servers) |c| {
             if (mcp_boot.alreadyStarting(registry, c.server)) break :connect;
-            if (skills.mcpServerConnected(registry.tools, c.server)) break :connect;
+            if (skills.mcpServerConnected(registry.snapshot().tools, c.server)) break :connect;
         }
         for (skills.companion_servers) |c| {
             if (skills.companionDisabled(c.server) or !skills.binOnPath(io, c.bin)) continue;

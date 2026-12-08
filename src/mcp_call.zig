@@ -10,6 +10,9 @@ const initializeServer = mcp_rpc.initializeServer;
 const request = mcp_rpc.request;
 const renderResult = @import("mcp_content.zig").renderResult;
 const Server = mcp_rpc.Server;
+const Tool = @import("mcp.zig").Tool;
+const Catalog = @import("mcp.zig").Catalog;
+const mcp_conn = @import("mcp_conn.zig");
 
 /// One server/tool for MRTR retries (mcp_mrtr.resolve).
 const McpCall = struct {
@@ -46,26 +49,34 @@ pub const Withdrawn = struct { qualified_name: []const u8, server: []const u8, r
 
 const restart_hint = "Inspect /mcp; `/mcp reconnect <server>` starts it again without a new session, then reload its tool schemas.";
 
+/// Where a call's staged images go (#2019). With a `sink` they go to that
+/// agent's inbox at `seq`, and the shared `Registry.results` inbox is not
+/// touched; without one they go to the shared inbox as before.
 pub const CallTarget = struct {
     seq: u32 = @import("image_inbox.zig").unsequenced,
     sink: ?*@import("image_inbox.zig").Sink = null,
     supports_vision: ?bool = null,
 };
 
-/// The registry lock is held throughout. Never replay a possibly executed call.
-pub fn call(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, turn: ?*@import("nanocua_turn.zig").Turn) !CallResult {
-    return callFor(reg, out_alloc, qualified, input, turn, .{ .seq = reg.staging_seq });
+/// Holds only the called server's call lock, for the whole round trip
+/// (ADR 0387). Never replay a possibly executed call.
+pub fn call(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, seq: u32, turn: ?*@import("nanocua_turn.zig").Turn) !CallResult {
+    return callFor(reg, out_alloc, qualified, input, turn, .{ .seq = seq });
 }
 
-/// Call variant that stages any returned MCP images directly into `target.sink`
-/// with explicit `target.seq` and `target.supports_vision` instead of shared registry fields.
+/// `call` that stages any returned MCP images into `target.sink` with the
+/// explicit `target.seq` and `target.supports_vision`, instead of the shared
+/// registry inbox. Same locking as `call`.
 pub fn callFor(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, turn: ?*@import("nanocua_turn.zig").Turn, target: CallTarget) !CallResult {
     if (@import("hard_policy_gate.zig").exec(.{ .gpa = out_alloc, .io = reg.io, .client = undefined, .provider = undefined, .registry = reg, .from_sub = false, .approvals = null, .tracer = null }, .{ .id = "policy", .name = qualified, .input = input })) |blocked|
         return .{ .text = blocked.text, .is_error = true };
-    return invoke(reg, out_alloc, qualified, input, turn, target) catch |err| switch (err) {
+    const locked = lockTarget(reg, qualified) orelse return notRegistered(reg, out_alloc, qualified);
+    defer locked.held.release(reg.io);
+    const server = locked.held.server;
+    return invoke(reg, out_alloc, qualified, locked.tool, server, input, turn, target) catch |err| switch (err) {
         error.McpClosed, error.ReadFailed, error.WriteFailed, error.BrokenPipe, error.ConnectionResetByPeer => blk: {
-            if (try @import("mcp_restart.zig").closeForRestart(reg, out_alloc, qualified, @errorName(err))) |text| break :blk .{ .text = text, .is_error = true };
-            try withdrawServer(reg, qualified, @errorName(err));
+            if (try @import("mcp_restart.zig").closeForRestart(reg, out_alloc, server, @errorName(err))) |text| break :blk .{ .text = text, .is_error = true };
+            try @import("mcp_registry_state.zig").withdraw(reg, server, qualified, @errorName(err));
             break :blk .{
                 .text = try std.fmt.allocPrint(out_alloc, "MCP service connection closed or failed ({s}). Its tools have been withdrawn from the catalog. The tool may not have completed; it was not retried automatically. " ++ restart_hint, .{@errorName(err)}),
                 .is_error = true,
@@ -75,36 +86,50 @@ pub fn callFor(reg: *Registry, out_alloc: Allocator, qualified: []const u8, inpu
     };
 }
 
-fn withdrawServer(reg: *Registry, qualified: []const u8, reason: []const u8) !void {
-    const server_index = for (reg.tools) |tool| {
-        if (std.mem.eql(u8, tool.qualified_name, qualified)) break tool.server_index;
-    } else return;
-    var available: std.ArrayList(@import("mcp.zig").Tool) = .empty;
-    var withdrawn: std.ArrayList(Withdrawn) = .empty;
-    try withdrawn.appendSlice(reg.arena(), reg.withdrawn);
-    for (reg.tools) |tool| {
-        if (tool.server_index != server_index) {
-            try available.append(reg.arena(), tool);
-        } else try withdrawn.append(reg.arena(), .{ .qualified_name = tool.qualified_name, .server = tool.serverName(), .reason = reason });
+const Target = struct { tool: Tool, held: mcp_conn.Held };
+
+/// The tool and its server's call lock. Waiting for the lock can outlast a
+/// withdrawal or a reconnect, so the catalog is read again once it is held;
+/// if the tool or its server changed meanwhile, the lock is let go and the
+/// lookup starts over, as if this call had queued behind the change.
+fn lockTarget(reg: *Registry, qualified: []const u8) ?Target {
+    while (true) {
+        const before = reg.snapshot();
+        const tool = before.find(qualified) orelse return null;
+        const held = mcp_conn.lock(before.servers[tool.server_index], reg.io);
+        const now = reg.snapshot();
+        if (!held.server.conn.retired) if (now.find(qualified)) |t| {
+            if (t.server_index < now.servers.len and now.servers[t.server_index] == held.server)
+                return .{ .tool = t, .held = held };
+        };
+        held.release(reg.io);
     }
-    // Replace the slice instead of mutating snapshots held by in-flight callers.
-    reg.tools = try available.toOwnedSlice(reg.arena());
-    reg.withdrawn = try withdrawn.toOwnedSlice(reg.arena());
-    reg.catalog_dirty.store(true, .release);
 }
 
-fn withdrawnTool(reg: *const Registry, qualified: []const u8) ?Withdrawn {
-    for (reg.withdrawn) |w| if (std.mem.eql(u8, w.qualified_name, qualified)) return w;
+/// #1523: a sibling call in the same batch can close the connection first;
+/// this call then reports the same closed service.
+fn notRegistered(reg: *Registry, out_alloc: Allocator, qualified: []const u8) !CallResult {
+    if (withdrawnTool(reg.snapshot(), qualified)) |w| return .{ .text = try std.fmt.allocPrint(out_alloc, "MCP service connection closed or failed earlier in this session ({s}). Its tools have been withdrawn from the catalog; this call was not sent. " ++ restart_hint, .{w.reason}), .is_error = true };
+    if (@import("nanocua_default.zig").isComputerToolName(qualified)) {
+        if (@import("nanocua_default.zig").unavailableMessage(reg.io, reg.arena(), reg.home, reg.global_config_path, reg.global_is_override, @import("builtin").os.tag == .macos)) |msg| {
+            return .{ .text = try out_alloc.dupe(u8, msg), .is_error = true };
+        }
+    }
+    reg.catalog_dirty.store(true, .release);
+    return .{ .text = try out_alloc.dupe(u8, "MCP tool is not registered in the current connection. Its loaded schema may be stale. The next catalog will reflect the current registration. Inspect /mcp; `/mcp reconnect <server>` starts the configured service again, then reload its schema before retrying."), .is_error = true };
+}
+
+fn withdrawnTool(cat: Catalog, qualified: []const u8) ?Withdrawn {
+    for (cat.withdrawn) |w| if (std.mem.eql(u8, w.qualified_name, qualified)) return w;
     return null;
 }
 
-fn isLive(reg: *const Registry, qualified: []const u8) bool {
-    for (reg.tools) |t| if (std.mem.eql(u8, t.qualified_name, qualified)) return true;
-    return false;
+fn isLive(cat: Catalog, qualified: []const u8) bool {
+    return cat.find(qualified) != null;
 }
 
-fn hasLiveServer(reg: *const Registry, server: []const u8) bool {
-    for (reg.tools) |t| if (std.mem.eql(u8, t.serverName(), server)) return true;
+fn hasLiveServer(cat: Catalog, server: []const u8) bool {
+    for (cat.tools) |t| if (std.mem.eql(u8, t.serverName(), server)) return true;
     return false;
 }
 
@@ -122,14 +147,14 @@ fn hasLiveQueryMatch(all: []const @import("mcp.zig").Tool, input: Value) bool {
     return false;
 }
 
-fn findWithdrawn(reg: *const Registry, input: Value) ?Withdrawn {
+fn findWithdrawn(cat: Catalog, input: Value) ?Withdrawn {
     const gate = @import("mcp_schema_gate.zig");
     if (@import("tools.zig").strField(input, "server")) |raw| {
         const trimmed = std.mem.trim(u8, raw, " \t\r\n");
         if (trimmed.len > 0) {
-            const want = if (hasLiveServer(reg, trimmed)) trimmed else (gate.normalizeServerName(trimmed) orelse trimmed);
-            if (!hasLiveServer(reg, want)) {
-                for (reg.withdrawn) |w| if (gate.serverMatches(w.server, trimmed)) return w;
+            const want = if (hasLiveServer(cat, trimmed)) trimmed else (gate.normalizeServerName(trimmed) orelse trimmed);
+            if (!hasLiveServer(cat, want)) {
+                for (cat.withdrawn) |w| if (gate.serverMatches(w.server, trimmed)) return w;
             }
         }
     }
@@ -137,8 +162,8 @@ fn findWithdrawn(reg: *const Registry, input: Value) ?Withdrawn {
         for (list.array.items) |item| {
             if (item != .string) continue;
             const trimmed = std.mem.trim(u8, item.string, " \t\r\n");
-            if (trimmed.len == 0 or isLive(reg, trimmed)) continue;
-            if (withdrawnTool(reg, trimmed)) |w| return w;
+            if (trimmed.len == 0 or isLive(cat, trimmed)) continue;
+            if (withdrawnTool(cat, trimmed)) |w| return w;
         }
     };
     return null;
@@ -147,13 +172,12 @@ fn findWithdrawn(reg: *const Registry, input: Value) ?Withdrawn {
 pub fn unavailableLoadForPlatform(reg: *Registry, a: Allocator, input: Value, is_macos: bool) ?[]const u8 {
     var check_nanocua = false;
     {
-        reg.mutex.lockUncancelable(reg.io);
-        defer reg.mutex.unlock(reg.io);
-        if (findWithdrawn(reg, input)) |hit| {
+        const cat = reg.snapshot();
+        if (findWithdrawn(cat, input)) |hit| {
             return std.fmt.allocPrint(a, "MCP service {s} is unavailable: its connection closed or failed earlier in this session ({s}) and its tools were withdrawn, so nothing was loaded and {s} cannot be called. " ++ restart_hint, .{ hit.server, hit.reason, hit.qualified_name }) catch null;
         }
-        if (!hasLiveServer(reg, @import("nanocua_default.zig").server_name)) {
-            check_nanocua = @import("nanocua_default.zig").requestsNanocua(input, hasLiveQueryMatch(reg.tools, input));
+        if (!hasLiveServer(cat, @import("nanocua_default.zig").server_name)) {
+            check_nanocua = @import("nanocua_default.zig").requestsNanocua(input, hasLiveQueryMatch(cat.tools, input));
         }
     }
     if (check_nanocua) {
@@ -171,23 +195,8 @@ pub fn unavailableLoad(reg: *Registry, a: Allocator, input: Value) ?[]const u8 {
     return unavailableLoadForPlatform(reg, a, input, @import("builtin").os.tag == .macos);
 }
 
-fn invoke(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, turn: ?*@import("nanocua_turn.zig").Turn, target: CallTarget) !CallResult {
-    const tool = for (reg.tools) |t| {
-        if (std.mem.eql(u8, t.qualified_name, qualified)) break t;
-    } else {
-        // #1523: a sibling call in the same batch can close the connection
-        // first; this call then reports the same closed service.
-        if (withdrawnTool(reg, qualified)) |w| return .{ .text = try std.fmt.allocPrint(out_alloc, "MCP service connection closed or failed earlier in this session ({s}). Its tools have been withdrawn from the catalog; this call was not sent. " ++ restart_hint, .{w.reason}), .is_error = true };
-        if (@import("nanocua_default.zig").isComputerToolName(qualified)) {
-            if (@import("nanocua_default.zig").unavailableMessage(reg.io, reg.arena(), reg.home, reg.global_config_path, reg.global_is_override, @import("builtin").os.tag == .macos)) |msg| {
-                return .{ .text = try out_alloc.dupe(u8, msg), .is_error = true };
-            }
-        }
-        reg.catalog_dirty.store(true, .release);
-        return .{ .text = try out_alloc.dupe(u8, "MCP tool is not registered in the current connection. Its loaded schema may be stale. The next catalog will reflect the current registration. Inspect /mcp; `/mcp reconnect <server>` starts the configured service again, then reload its schema before retrying."), .is_error = true };
-    };
-
-    const registered = reg.servers[tool.server_index];
+/// `registered` is `tool`'s server, its call lock held by the caller.
+fn invoke(reg: *Registry, out_alloc: Allocator, qualified: []const u8, tool: Tool, registered: *Server, input: Value, turn: ?*@import("nanocua_turn.zig").Turn, target: CallTarget) !CallResult {
     const server = if (registered.nanocua_command) |command| scoped: {
         const scope = turn orelse return .{
             .text = try out_alloc.dupe(u8, "Bundled NanoCUA tools require an active Graff turn."),
@@ -275,22 +284,38 @@ fn invoke(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Va
 
     var ow: Io.Writer.Allocating = .init(out_alloc);
     errdefer ow.deinit();
-    if (tool.ui_resource_uri) |uri| {
-        const path = @import("mcp_apps.zig").snapshot(reg.io, response_alloc, reg.home, server, uri, input, result_val) catch null;
-        if (path) |p| {
-            reg.last_app_path = try reg.arena().dupe(u8, p);
+    const app_path = if (tool.ui_resource_uri) |uri|
+        @import("mcp_apps.zig").snapshot(reg.io, response_alloc, reg.home, server, uri, input, result_val) catch null
+    else
+        null;
+    if (tool.ui_resource_uri != null) {
+        if (app_path) |p| {
+            const dup = try reg.arena().dupe(u8, p);
+            {
+                const results = reg.results.lock(reg.io); // in-memory only: the app path
+                defer results.release(reg.io);
+                results.get().last_app_path = dup;
+            }
             try ow.writer.print("[MCP app]({s}) — saved interactive result; /mcp apps opens it in a browser.\n", .{p});
         } else try ow.writer.writeAll("[MCP app view unavailable; ordinary tool output follows.]\n");
     }
-    const structured_range = try renderResult(&ow.writer, result, .{
-        .arena = reg.arena(),
-        .inbox = &reg.pending_images,
-        .sink = target.sink,
-        .io = reg.io,
-        .seq = target.seq,
-        .label = qualified,
-        .supports_vision = target.supports_vision orelse reg.vision_capable,
-    }, response_alloc);
+    var stage: @import("mcp_content.zig").Stage = .{ .arena = reg.arena(), .sink = target.sink, .io = reg.io, .seq = target.seq, .label = qualified, .supports_vision = false };
+    const structured_range = if (target.sink != null) per_agent: {
+        // #2019: the agent's own inbox (its own leaf lock); the shared
+        // staged results are neither read for images nor written.
+        stage.supports_vision = target.supports_vision orelse vision: {
+            const results = reg.results.lock(reg.io);
+            defer results.release(reg.io);
+            break :vision results.get().vision_capable;
+        };
+        break :per_agent try renderResult(&ow.writer, result, stage, response_alloc);
+    } else shared: {
+        const results = reg.results.lock(reg.io); // in-memory only: staged images
+        defer results.release(reg.io);
+        stage.inbox = &results.get().pending_images;
+        stage.supports_vision = target.supports_vision orelse results.get().vision_capable;
+        break :shared try renderResult(&ow.writer, result, stage, response_alloc);
+    };
     const text = try ow.toOwnedSlice();
     return .{ .text = text, .is_error = is_error, .run_task = run_task, .structured_text = if (structured_range) |range| text[range.start..range.end] else null };
 }

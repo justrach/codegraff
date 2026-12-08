@@ -489,7 +489,7 @@ test "collectRegistry drains per-agent tool_images without subagents stealing pa
     const io = std.testing.io;
     var reg = @import("mcp.zig").Registry.empty(a, io);
     defer reg.deinit();
-    _ = reg.pending_images.push(.{ .media_type = "image/png", .b64 = "ROOT-LEGACY", .label = "root.png" });
+    _ = reg.results.unprotected.pending_images.push(.{ .media_type = "image/png", .b64 = "ROOT-LEGACY", .label = "root.png" });
 
     var sub_a = testAgent(a);
     sub_a.sub = true;
@@ -508,7 +508,7 @@ test "collectRegistry drains per-agent tool_images without subagents stealing pa
     collectRegistry(&sub_a);
     try std.testing.expectEqual(@as(u8, 1), sub_a.pending_image_len);
     try std.testing.expectEqualStrings("SUB-A", sub_a.pending_images[0].b64);
-    try std.testing.expect(!reg.pending_images.isEmpty());
+    try std.testing.expect(!reg.results.unprotected.pending_images.isEmpty());
 
     collectRegistry(&sub_b);
     try std.testing.expectEqual(@as(u8, 1), sub_b.pending_image_len);

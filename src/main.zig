@@ -384,7 +384,7 @@ pub fn main(init: std.process.Init) !void {
     if (theme_setup.should_exit) return;
     boot.mark(io, .settings);
     try session_start.connectCompanion(io, arena, &registry_storage, flags, out, json_mode, init.environ_map);
-    const mcp_tools: []const mcp.Tool = registry_storage.tools;
+    const mcp_tools: []const mcp.Tool = registry_storage.snapshot().tools;
     // If the metered companion connected, probe its license once so the note below can lean into paid tools (vs the conservative free-codedb note).
     if (!session_start.leanMode(flags.effectiveLean(), init.environ_map) and mcpServerConnected(mcp_tools, "codedbpro")) g_codedbpro_licensed = probeLicensed(gpa, io, arena);
     boot.mark(io, .companion);

@@ -323,7 +323,7 @@ test "plan_mode permits declared read_only MCP tools with normal consent and blo
     const ro_tools = try a.alloc(mcp.Tool, 2);
     ro_tools[0] = .{ .server_index = 0, .original_name = "read_info", .qualified_name = "mcp__srv__read_info", .description = "", .input_schema = .{ .object = .empty }, .read_only = true };
     ro_tools[1] = .{ .server_index = 0, .original_name = "mutate_state", .qualified_name = "mcp__srv__mutate_state", .description = "", .input_schema = .{ .object = .empty }, .read_only = false };
-    reg.tools = ro_tools;
+    reg.setTools(ro_tools);
 
     const Fixture = struct {
         calls: usize = 0,

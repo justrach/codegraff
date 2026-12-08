@@ -226,7 +226,12 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
         const arg = std.mem.trim(u8, line["/mcp".len..], " \t");
         const reg = root.registry.?; // always present now
         if (std.mem.eql(u8, arg, "apps")) {
-            if (reg.last_app_path) |path| {
+            const last_app_path = blk: {
+                const results = reg.results.lock(reg.io);
+                defer results.release(reg.io);
+                break :blk results.get().last_app_path;
+            };
+            if (last_app_path) |path| {
                 @import("oauth_helpers.zig").openBrowser(root.io, path);
                 try out.print("MCP app: {s}\n", .{path});
             } else try out.writeAll("No MCP app result yet. Call a tool that declares an MCP Apps view first.\n");
@@ -319,27 +324,28 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
                 root.invalidateRootTools();
                 try root.ensureRootTools(root.provider.kind);
                 root.rebaseContextMeter();
-                try out.print("{s}✓{s} trusted the configured servers — connected {d} MCP server(s); {d} tool(s) total\n", .{ style.green, style.reset, n, reg.tools.len });
+                try out.print("{s}✓{s} trusted the configured servers — connected {d} MCP server(s); {d} tool(s) total\n", .{ style.green, style.reset, n, reg.snapshot().tools.len });
             }
             try out.flush();
             return true;
         }
         // Plain /mcp: list servers (with tool counts) then tools.
-        if (reg.servers.len == 0) {
+        const cat = reg.snapshot(); // a call in flight does not hold up /mcp (ADR 0387)
+        if (cat.servers.len == 0) {
             try out.writeAll("no MCP servers connected.\n  add one: /mcp add <name> <command> [args...]\n  e.g.   /mcp add fs npx -y @modelcontextprotocol/server-filesystem .\n");
         } else {
-            try out.print("{d} MCP server(s), {d} tool(s):\n", .{ reg.servers.len, reg.tools.len });
-            for (reg.servers, 0..) |srv, i| {
+            try out.print("{d} MCP server(s), {d} tool(s):\n", .{ cat.servers.len, cat.tools.len });
+            for (cat.servers, 0..) |srv, i| {
                 // #327: if the modern probe ran and this connection landed on
                 // legacy anyway, say why — a silent downgrade is invisible here
                 // otherwise, since a fallback and a genuinely-legacy server
                 // print the identical revision.
                 const probe_note = if (srv.probe_fallback) |reason| reason.note() else "";
-                try out.print("  {s}{s}{s}  (mcp {s}, {d} tool(s)){s}{s}{s}\n", .{ style.accent, srv.name, style.reset, srv.protocol_version, reg.toolCount(i), style.dim, probe_note, style.reset });
+                try out.print("  {s}{s}{s}  (mcp {s}, {d} tool(s)){s}{s}{s}\n", .{ style.accent, srv.name, style.reset, @import("mcp_conn.zig").view(srv).protocol_version, cat.toolCount(i), style.dim, probe_note, style.reset });
             }
             // #416: a deferred tool is registered but carries no schema yet, so
             // say so — otherwise the difference is invisible from here.
-            for (reg.tools) |t| try out.print("    {s}{s}{s}{s}\n", .{ style.dim, t.qualified_name, if (mcp_schema_gate.isDeferred(reg.tools, t)) "  schema deferred (#416); the model loads it on demand" else "", style.reset });
+            for (cat.tools) |t| try out.print("    {s}{s}{s}{s}\n", .{ style.dim, t.qualified_name, if (mcp_schema_gate.isDeferred(cat.tools, t)) "  schema deferred (#416); the model loads it on demand" else "", style.reset });
             try out.writeAll("  add more: /mcp add <name> <command> [args...]\n");
         }
         try @import("mcp_listing.zig").notConnected(reg, arena, out, mcp_config_path); // why each other server is not connected

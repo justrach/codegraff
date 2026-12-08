@@ -259,7 +259,7 @@ test "#492 reopened: skill, todo_write, core tools, and GRAFF_NO_NATIVE_FOLD nev
     var registry = mcp.Registry.empty(testing.allocator, testing.io);
     defer registry.deinit();
     const fat = try fixture(a, "fat", 2, 1000);
-    registry.tools = fat;
+    registry.setTools(fat);
 
     var agent = try testAgentFor(a, "anthropic", .anthropic, "claude-sonnet-5");
     agent.registry = &registry;
@@ -344,7 +344,7 @@ test "#492: mixed native+MCP loads, queries, and registry == null native operati
     var registry = mcp.Registry.empty(testing.allocator, testing.io);
     defer registry.deinit();
     const fat = try fixture(a, "fat", 2, 1000);
-    registry.tools = fat;
+    registry.setTools(fat);
 
     var both = try testAgentFor(a, "anthropic", .anthropic, "claude-sonnet-5");
     both.registry = &registry;
@@ -378,7 +378,7 @@ test "#492: direct-call auto-loads sync stale catalogs on non-additional_tools p
     var registry = mcp.Registry.empty(testing.allocator, testing.io);
     defer registry.deinit();
     const fat = try fixture(a, "wiki", 2, 500);
-    registry.tools = fat;
+    registry.setTools(fat);
 
     // 1. Root agent on non-additional_tools route (`anthropic`): gateExec + autoLoad mark catalog stale and syncLoadedTools rebuilds.
     var root_agent = try testAgentFor(a, "anthropic", .anthropic, "claude-sonnet-5");

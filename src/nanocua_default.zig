@@ -166,7 +166,7 @@ pub fn unavailableMessage(
     return missing_agent_hint;
 }
 
-/// Called from `unavailableLoad` with `reg.mutex` unlocked: hot-connects shipped
+/// Called from `unavailableLoad` with no registry lock held: hot-connects shipped
 /// `nanocua` if it was installed mid-session, else returns the unavailable hint.
 pub fn resolveUnavailable(reg: *@import("mcp.zig").Registry, arena: Allocator, is_macos: bool) ?[]const u8 {
     if (!is_macos or reg.home.len == 0) return null;
@@ -181,11 +181,7 @@ pub fn resolveUnavailable(reg: *@import("mcp.zig").Registry, arena: Allocator, i
 /// mid-session (`/computer install`, `/update install`, or `graff computer install`).
 pub fn connectShipped(reg: *@import("mcp.zig").Registry, arena: Allocator) bool {
     if (builtin.os.tag != .macos or reg.home.len == 0) return false;
-    {
-        reg.mutex.lockUncancelable(reg.io);
-        defer reg.mutex.unlock(reg.io);
-        for (reg.tools) |t| if (std.mem.eql(u8, t.serverName(), server_name)) return false;
-    }
+    for (reg.snapshot().tools) |t| if (std.mem.eql(u8, t.serverName(), server_name)) return false;
     const mcp_config = @import("mcp_config.zig");
     const merged = mcp_config.load(reg.io, arena, Io.Dir.cwd(), @import("main.zig").mcp_config_path, reg.global_config_path, reg.home, reg.global_is_override);
     if (!merged.shipped_nanocua or isWholesaleOff(merged, reg.global_is_override)) return false;
@@ -371,17 +367,17 @@ test "missing nanocua.app on macOS explains how to install it on load, search, c
     }
 
     // 2. A live deferred tool matching "computer" wins over the missing-nanocua hint.
-    reg.tools = try reg.arena().dupe(mcp.Tool, &.{.{
+    reg.setTools(try reg.arena().dupe(mcp.Tool, &.{.{
         .server_name = "custom",
         .server_index = 0,
         .original_name = "act",
         .qualified_name = "mcp__custom__act",
         .description = "custom computer automation tool",
         .input_schema = .{ .object = .empty },
-    }});
+    }}));
     const q_comp = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"query\":\"computer\"}", .{});
     try testing.expect(mcp_call.unavailableLoadForPlatform(&reg, a, q_comp, true) == null);
-    reg.tools = &.{};
+    reg.setTools(&.{});
 
     // 3. Switched-off nanocua reports `graff mcp enable nanocua`.
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = empty_global, .data = "{\"mcpServers\":{},\"disabledMcpServers\":{\"nanocua\":{}}}" });

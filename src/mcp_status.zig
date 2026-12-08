@@ -198,9 +198,9 @@ pub fn offline(io: Io, arena: Allocator, home: []const u8, merged: mcp_config.Me
     return rows.items;
 }
 
-fn liveTools(arena: Allocator, reg: *const mcp.Registry, index: usize) []const ToolRow {
+fn liveTools(arena: Allocator, cat: mcp.Catalog, index: usize) []const ToolRow {
     var out: std.ArrayList(ToolRow) = .empty;
-    for (reg.tools) |t| if (t.server_index == index)
+    for (cat.tools) |t| if (t.server_index == index)
         out.append(arena, .{ .name = t.original_name, .description = summary(t.description) }) catch break;
     return out.items;
 }
@@ -208,39 +208,41 @@ fn liveTools(arena: Allocator, reg: *const mcp.Registry, index: usize) []const T
 /// The session's view: configured servers plus any added at runtime.
 pub fn live(reg: *mcp.Registry, arena: Allocator, merged: mcp_config.Merged, environ_map: anytype) ![]Row {
     const state = mcp_state.load(reg.io, arena, reg.home);
+    const cat = reg.snapshot(); // one consistent catalog; no call in flight holds it (ADR 0387)
     var rows: std.ArrayList(Row) = .empty;
     var it = merged.servers.iterator();
     while (it.next()) |e| {
         if (e.value_ptr.* != .object) continue;
         var row = baseRow(reg.io, arena, reg.home, merged, e.key_ptr.*, e.value_ptr.*.object);
         // A recorded failure means it was tried, whatever its opt-in says.
-        if (!liveState(reg, arena, &row)) if (@import("mcp_start.zig").failure(row.name)) |err| failedRow(&row, err) else if (!applySkip(&row, mcp_state.skipReason(state, row.name, e.value_ptr.*.object, environ_map, merged.isGlobalOnly(row.name)))) {
+        if (!liveState(reg, cat, arena, &row)) if (@import("mcp_start.zig").failure(row.name)) |err| failedRow(&row, err) else if (!applySkip(&row, mcp_state.skipReason(state, row.name, e.value_ptr.*.object, environ_map, merged.isGlobalOnly(row.name)))) {
             row.state = .not_started;
         };
         try rows.append(arena, row);
     }
-    for (reg.servers, 0..) |server, i| {
+    for (cat.servers, 0..) |server, i| {
         if (merged.servers.get(server.name) != null) continue;
+        const seen = @import("mcp_conn.zig").view(server);
         try rows.append(arena, .{
             .name = server.name,
             .source = "session",
-            .transport = if (server.transport == .http) "http" else "stdio",
+            .transport = if (seen.kind == .http) "http" else "stdio",
             .origin = "",
             .enabled = true,
-            .state = if (server.transport == .dormant) .on_demand else .ready,
+            .state = if (seen.kind == .dormant) .on_demand else .ready,
             .auth = "none",
-            .toolCount = reg.toolCount(i),
-            .tools = liveTools(arena, reg, i),
+            .toolCount = cat.toolCount(i),
+            .tools = liveTools(arena, cat, i),
         });
     }
     return rows.items;
 }
 
 /// Connected or still connecting: true when the registry decided the state.
-fn liveState(reg: *mcp.Registry, arena: Allocator, row: *Row) bool {
-    for (reg.servers, 0..) |server, i| if (std.mem.eql(u8, server.name, row.name)) {
-        row.state = if (server.transport == .dormant) .on_demand else .ready;
-        row.tools = liveTools(arena, reg, i);
+fn liveState(reg: *mcp.Registry, cat: mcp.Catalog, arena: Allocator, row: *Row) bool {
+    for (cat.servers, 0..) |server, i| if (std.mem.eql(u8, server.name, row.name)) {
+        row.state = if (@import("mcp_conn.zig").view(server).kind == .dormant) .on_demand else .ready;
+        row.tools = liveTools(arena, cat, i);
         row.toolCount = row.tools.len;
         return true;
     };
