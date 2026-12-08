@@ -257,3 +257,31 @@ test "the footer: new focus, selected text, selected elements, and focus outside
     try std.testing.expectEqualStrings("Window: \"Tabs\", App: Example.\n0 row (selected) Lorem\n1 menu\n\nThe focused UI element is 2 container", try off.read(.{ .app = "Example", .window = "Tabs", .roots = &.{ row, menu }, .focus = &group }, .{}));
     try std.testing.expectEqual(@as(?u32, 2), off.obs.?.focus_id);
 }
+
+test "a rejected app batch retries the app attributes, not the element list" {
+    const app = [_][]const u8{ "AXTitle", "AXFocusedWindow", "AXMainWindow", "AXWindows", "AXMenuBar", "AXFocusedUIElement" };
+    const element = [_][]const u8{ "AXRole", "AXSubrole", "AXRoleDescription", "AXTitle", "AXDescription", "AXHelp" };
+    try std.testing.expectEqualStrings("AXWindows", axtext.retryAttribute(&app, 3));
+    try std.testing.expectEqualStrings("AXTitle", axtext.retryAttribute(&app, 0));
+    try std.testing.expect(!std.mem.eql(u8, axtext.retryAttribute(&app, 3), element[3]));
+    try std.testing.expectEqualStrings("AXTitle", axtext.retryAttribute(&element, 3));
+}
+
+test "only the visible range changing is a diff" {
+    var r: Reader = .{};
+    defer r.deinit();
+    var list: Node = .{ .role = "AXList", .role_description = "list", .identity = 2, .children = &.{button(3, "Row")}, .visible = .{ .lo = 0, .hi = 1, .total = 120, .shown_total = 120 } };
+    _ = try r.read(library(&.{list}), .{});
+    list.visible = .{ .lo = 0, .hi = 1, .total = 121, .shown_total = 121 };
+    const text = try r.read(library(&.{list}), .{});
+    try std.testing.expect(std.mem.indexOf(u8, text, "No change") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "showing 0-1 of 121 items") != null);
+}
+
+test "an empty refresh reports the elements that left" {
+    var r: Reader = .{};
+    defer r.deinit();
+    _ = try r.read(library(&.{button(1, "Stay")}), .{});
+    const text = try r.read(.{ .app = "Example", .window = "Library", .roots = &.{} }, .{});
+    try std.testing.expect(std.mem.indexOf(u8, text, "Removed element IDs:") != null);
+}

@@ -87,7 +87,7 @@ fn matchReused(a: std.mem.Allocator, lines: []Line, additions: []const u32, prev
 }
 
 fn unchanged(new: Line, old: Line) bool {
-    return new.id == old.id and std.mem.eql(u8, new.rest, old.rest);
+    return new.id == old.id and std.mem.eql(u8, new.rest, old.rest) and std.mem.eql(u8, new.visible, old.visible);
 }
 
 /// The update from `previous` to `lines`.

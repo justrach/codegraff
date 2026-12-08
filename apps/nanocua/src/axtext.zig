@@ -135,6 +135,12 @@ pub const Node = struct {
     }
 };
 
+/// Attribute `index` of a rejected batch. The retry reads this list, not a
+/// different one of the same length: an app's AXWindows is not the element's AXTitle.
+pub fn retryAttribute(requested: []const []const u8, index: usize) []const u8 {
+    return requested[index];
+}
+
 /// A line after its id: role, traits and details, and the visible-slice note.
 pub const Rendered = struct {
     rest: []const u8,

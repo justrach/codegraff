@@ -103,8 +103,8 @@ const Walk = struct {
             w.capped = true;
             return null;
         }
-        const count = if (closed) rd.without_children else rd.names.len;
-        var x = rd.read(el, if (closed) w.closed else w.full, count, rc) catch return null;
+        const labels = if (closed) rd.names[0..rd.without_children] else rd.names[0..];
+        var x = rd.read(el, if (closed) w.closed else w.full, labels, rc) catch return null;
         defer x.deinit();
         w.count += 1;
         var n = try rd.node(w.a, el, &x, web, closed);
@@ -122,7 +122,7 @@ const Walk = struct {
         if (closed) {
             if (n.selected != true or !axtext.eql(n.role, "AXMenuBarItem")) return n;
             var r: cf.AXError = 0;
-            again = rd.read(el, w.full, rd.names.len, &r) catch return n;
+            again = rd.read(el, w.full, &rd.names, &r) catch return n;
         }
         const src = if (again) |*g| g else &x;
         const kids = cf.array(src.at(.children)) orelse return n;
@@ -229,7 +229,7 @@ pub fn write(state: *State, refs: *ax.Refs, w: *std.Io.Writer, pid: i32, opts: O
     var tries: usize = 0;
     // Chromium builds its tree once asked (AXManualAccessibility): an empty first read is worth another.
     while (true) : (tries += 1) {
-        top = rd.read(app, app_attrs, app_names.len, &rc) catch {
+        top = rd.read(app, app_attrs, &app_names, &rc) catch {
             if (ax.shouldRetryRoot(rc) and tries < 3) {
                 _ = usleep(300_000);
                 continue;
@@ -301,25 +301,33 @@ pub fn write(state: *State, refs: *ax.Refs, w: *std.Io.Writer, pid: i32, opts: O
     };
     const previous: ?*const axtree.Observation = if (state.obs != null and state.pid == pid) &state.obs.? else null;
     var obs = try axtree.build(gpa, capture, previous, .{ .diff = opts.diff });
-    errdefer obs.deinit();
+    var handed = false;
+    errdefer if (!handed) obs.deinit();
+    // Reserve before publishing. A failed append after `state.obs = obs`
+    // would free the observation the session still points at.
+    try state.known.ensureUnusedCapacity(gpa, walk.seen.items.len);
 
-    refs.clear();
-    for (obs.lines) |l| if (walk.used.get(l.identity)) |i| try refs.put(l.id, walk.seen.items[i].el);
-    if (obs.focus_id) |id| if (obs.focus_identity) |fi| if (walk.used.get(fi)) |i| try refs.put(id, walk.seen.items[i].el);
-
-    if (roots.len == 0) try w.writeAll("(no elements: the app shows no windows, or it doesn't support accessibility)\n") else {
+    // An empty capture still reports removals against the previous tree.
+    // The static line is only the first read, when there is nothing to diff.
+    // Write before replacing refs, so a failed write keeps the previous map.
+    if (roots.len == 0 and previous == null) try w.writeAll("(no elements: the app shows no windows, or it doesn't support accessibility)\n") else {
         try obs.writeText(w);
         try w.writeByte('\n');
     }
     if (cut or walk.capped) try w.print("(stopped at {d} elements: ask for a larger max_nodes, up to 2000)\n", .{used});
 
+    refs.clear();
+    for (obs.lines) |l| if (walk.used.get(l.identity)) |i| try refs.put(l.id, walk.seen.items[i].el);
+    if (obs.focus_id) |id| if (obs.focus_identity) |fi| if (walk.used.get(fi)) |i| try refs.put(id, walk.seen.items[i].el);
+
     // This read is the next one's baseline.
     if (state.obs) |*o| o.deinit();
     state.obs = obs;
+    handed = true;
     state.pid = pid;
     for (state.known.items) |k| cf.CFRelease(k.el);
     state.known.clearRetainingCapacity();
-    try state.known.appendSlice(gpa, walk.seen.items);
+    state.known.appendSliceAssumeCapacity(walk.seen.items);
     walk.seen.clearRetainingCapacity();
     return .ok;
 }

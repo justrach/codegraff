@@ -46,7 +46,8 @@ fn missing(x: *anyopaque) bool {
 
 /// The batch, or each attribute alone when the app rejects the batch
 /// (kAXErrorIllegalArgument). `rc` says why a read failed (0: no values).
-pub fn read(el: cf.AXUIElementRef, attrs: cf.CFArrayRef, count: usize, rc: *cf.AXError) error{Failed}!Values {
+pub fn read(el: cf.AXUIElementRef, attrs: cf.CFArrayRef, labels: []const []const u8, rc: *cf.AXError) error{Failed}!Values {
+    const count = labels.len;
     var out: Values = .{};
     var arr: ?cf.CFArrayRef = null;
     rc.* = cf.AXUIElementCopyMultipleAttributeValues(el, attrs, 0, &arr);
@@ -62,7 +63,10 @@ pub fn read(el: cf.AXUIElementRef, attrs: cf.CFArrayRef, count: usize, rc: *cf.A
     if (rc.* != -25201) return error.Failed;
     out.singles = true;
     var any = false;
-    for (names[0..count], 0..) |n, i| {
+    // The names that were requested, not the element list. An app batch asks
+    // for AXWindows where the element list has AXTitle.
+    for (0..count) |i| {
+        const n = axtext.retryAttribute(labels, i);
         const name = cf.str(n);
         defer cf.CFRelease(name);
         var v: ?cf.CFTypeRef = null;
