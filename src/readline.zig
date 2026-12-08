@@ -33,7 +33,6 @@ const grabClipboardImage = vision.grabClipboardImage;
 const input_util = @import("input_util.zig");
 const fillCompletions = input_util.fillCompletions;
 const LineRender = input_util.LineRender;
-const parseDsrCol = input_util.parseDsrCol;
 const typeAheadByte = input_util.typeAheadByte;
 const cleanDroppedPath = input_util.cleanDroppedPath;
 const collectRepoFiles = input_util.collectRepoFiles;
@@ -58,6 +57,7 @@ const rl_history = @import("readline_history.zig");
 const HistoryNav = rl_history.HistoryNav;
 const PasteStore = @import("readline_paste.zig").Store;
 const replayStep = @import("readline_replay.zig").apply;
+const rl_prompt = @import("readline_prompt.zig");
 
 /// Read one input line with a tiny raw-mode editor: ↑/↓ walk history,
 /// Tab completes/cycles (models, providers, slash commands), backspace edits,
@@ -76,6 +76,8 @@ pub fn readLine(
 ) !?[]const u8 {
     const raw_state = tty.enterRaw(true) orelse return @import("piped_paste.zig").next(in, gpa, buf); // ADR 0231
     defer tty.restore(raw_state);
+    @import("console.zig").setHold(.prompt, true); // ADR 0388: the redraw below moves by relative rows
+    defer @import("console.zig").setHold(.prompt, false);
     buf.clearRetainingCapacity();
     var cur: usize = 0; // cursor index within buf
     var nav: HistoryNav = .init(history.items.len); // history + unsent-draft nav (#101)
@@ -92,53 +94,13 @@ pub fn readLine(
     // Those replayed bytes went through the tty's CANONICAL line discipline
     // (they were queued before enterRaw above), so each is normalized by
     // input_util.typeAheadByte first — see #364.
-    var prompt_col: usize = 1; // 1-based column where the buffer renders
     var rstate: LineRender = .{}; // rows used + cursor row of the last redraw
     var pending: std.ArrayList(u8) = .empty;
     defer pending.deinit(gpa);
     var pend_i: usize = 0;
-    out.writeAll("\x1b[6n") catch {};
-    out.flush() catch {};
-    dsr: {
-        var esc: [16]u8 = undefined;
-        var n: usize = 0;
-        var in_esc = false;
-        while (true) {
-            // A local terminal answers DSR in a few milliseconds. Do not hold
-            // every prompt for 500ms when a multiplexer drops/delays it: the
-            // main loop's CSI 'R' arm adopts a late reply without losing layout.
-            if (tty.pendingBytes() == 0 and in.buffered().len == 0 and !inputPendingTimed(20)) break :dsr;
-            // #396: a byte landing in this 20ms window while we are in the
-            // background used to reach a bare blocking read → SIGTTIN → stopped.
-            const b = editByte(in) orelse break :dsr;
-            if (!in_esc) {
-                if (b == 0x1b) {
-                    in_esc = true;
-                    n = 0;
-                    continue;
-                }
-                pending.append(gpa, typeAheadByte(b)) catch {}; // #364: a canonical-mode Ctrl-D reaches us as NUL on Linux
-                if (pending.items.len > 64) break :dsr;
-                continue;
-            }
-            if (n == 0 and b != '[') { // Alt-chord typed ahead: drop it
-                in_esc = false;
-                continue;
-            }
-            if (n < esc.len) {
-                esc[n] = b;
-                n += 1;
-            }
-            if (n >= 2 and b >= 0x40 and b <= 0x7e) { // CSI final byte
-                if (b == 'R') { // the reply: ESC [ row ; col R
-                    prompt_col = parseDsrCol(esc[0..n]) orelse 1;
-                    break :dsr;
-                }
-                in_esc = false; // some other CSI typed ahead — drop it
-                n = 0;
-            }
-        }
-    }
+    var prompt_col: usize = rl_prompt.queryCol(out, in, gpa, &pending); // 1-based column where the buffer renders
+    var own_row = false; // narrow terminal: input sits on the row under the prompt
+    var notices: rl_prompt.Notices = .{}; // ADR 0388: queued chrome waits for an idle, empty prompt
     if (prompt_text) |text| {
         out.writeAll(text) catch {};
         prompt_col += std.unicode.utf8CountCodepoints(text) catch text.len;
@@ -149,6 +111,7 @@ pub fn readLine(
         out.writeAll("\r\n") catch {};
         out.flush() catch {};
         prompt_col = 1;
+        own_row = true;
     }
     // Tab-completion cycle state.
     var comp_items: std.ArrayList([]const u8) = .empty;
@@ -190,6 +153,7 @@ pub fn readLine(
             if (buf.items.len == 0) {
                 const idle_ms: i32 = if (@import("presence_accord.zig").enabled()) 50 else 200;
                 while (!inputPendingTimed(idle_ms)) {
+                    notices.deliver(root, out, prompt_text, own_row, &rstate);
                     var wake_buf: [4096]u8 = undefined;
                     if (idle_wake.takeIdleWake(root.io, root.session_name, &wake_buf)) |wake| {
                         @import("subagent_interactive.zig").line_notice = true;

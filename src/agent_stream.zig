@@ -67,7 +67,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
     // for every mode exactly as before — emitArgText can dirty the markdown
     // state even when this stream's deltas go to the wire.
     self.thinking_open = false; // fresh "Thinking" block state per request
-    main_mod.g_thinking_open = false;
+    main_mod.g_thinking_open.store(false, .monotonic);
     self.thinking_rows = 0;
     self.thinking_col = 0;
     self.thinking_folded = false;
@@ -158,7 +158,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
         return err;
     }
     if (status_code == 429 or status_code >= 500) {
-        http.captureRetryAfter(response); // #retry-after: honor the provider's requested backoff
+        self.retry_after_ms = @import("http_retry_after.zig").ofResponse(response); // #retry-after: honor the provider's requested backoff
         // The head task captured the quota snippet under the watchdog.
         if (req.connection) |conn| conn.closing = true;
         return if (status_code == 429) error.RateLimited else error.ServerError;
@@ -292,8 +292,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
         self.printDelta(line.writer.buffered());
         phase.feed(gpa, line.writer.buffered());
         if (self.partial_text.items.len > prose_len) prose_open = !phase.commentary else if (@import("agent_ws_signal.zig").closesItem(gpa, line.writer.buffered())) prose_open = false;
-        if (main_mod.g_thinking_fold_request) {
-            main_mod.g_thinking_fold_request = false;
+        if (main_mod.g_thinking_fold_request.swap(false, .acq_rel)) {
             sink.emit(self.io, .thinking_fold_toggle);
         }
         // Logical stream terminator: once the provider's final event ([DONE] /
@@ -401,7 +400,7 @@ pub const stallGiveUpMessage = @import("agent_stream_stall.zig").stallGiveUpMess
 pub fn printDelta(self: *Agent, raw_line: []const u8) void {
     @import("agent_async_tools.zig").onLine(self, raw_line);
     const no_ui = self.out == null and self.sink == null;
-    const skip_paint = no_ui and !rlm_spec.available and !(main_mod.unattended and !main_mod.json_mode);
+    const skip_paint = no_ui and !rlm_spec.available.load(.monotonic) and !(main_mod.unattended and !main_mod.json_mode);
     if (skip_paint and self.worker_timing == null) return;
     const payload = ssePayload(raw_line) orelse return;
     const parsed = std.json.parseFromSlice(Value, self.gpa, payload, .{}) catch return;

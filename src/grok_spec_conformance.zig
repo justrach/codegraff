@@ -118,9 +118,12 @@ test "grok spec: !live post wires Agent conv id; root and child differ" {
     const Srv = struct {
         seen: [2][96]u8 = undefined,
         lens: [2]usize = .{ 0, 0 },
-        n: usize = 0,
+        /// Published before the reply, so the client that got the reply sees
+        /// the header it sent.
+        n: std.atomic.Value(usize) = .init(0),
         fn run(io_: std.Io, server: *std.Io.net.Server, self: *@This()) void {
-            while (self.n < 2) {
+            while (self.n.load(.monotonic) < 2) {
+                const i = self.n.load(.monotonic);
                 const c = server.accept(io_) catch return;
                 defer c.close(io_);
                 var rbuf2: [4096]u8 = undefined;
@@ -130,17 +133,17 @@ test "grok spec: !live post wires Agent conv id; root and child differ" {
                     if (line.len == 0 or (line.len == 1 and line[0] == '\r')) break;
                     if (std.ascii.startsWithIgnoreCase(line, "x-grok-conv-id:")) {
                         const v = std.mem.trim(u8, line["x-grok-conv-id:".len..], " \t\r");
-                        const n = @min(v.len, self.seen[self.n].len);
-                        @memcpy(self.seen[self.n][0..n], v[0..n]);
-                        self.lens[self.n] = n;
+                        const n = @min(v.len, self.seen[i].len);
+                        @memcpy(self.seen[i][0..n], v[0..n]);
+                        self.lens[i] = n;
                     }
                 }
                 _ = sr.interface.take(2) catch {};
+                self.n.store(i + 1, .release);
                 var wbuf: [128]u8 = undefined;
                 var sw = std.Io.net.Stream.Writer.init(c, io_, &wbuf);
                 sw.interface.writeAll("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok") catch {};
                 sw.interface.flush() catch {};
-                self.n += 1;
             }
         }
     };
@@ -172,7 +175,7 @@ test "grok spec: !live post wires Agent conv id; root and child differ" {
         return e;
     };
     defer gpa.free(r2);
-    try std.testing.expectEqual(@as(usize, 2), srv.n);
+    try std.testing.expectEqual(@as(usize, 2), srv.n.load(.acquire));
     try std.testing.expectEqualStrings(rid, srv.seen[0][0..srv.lens[0]]);
     try std.testing.expectEqualStrings(cid, srv.seen[1][0..srv.lens[1]]);
     try std.testing.expectEqualStrings(body_key, srv.seen[1][0..srv.lens[1]]);

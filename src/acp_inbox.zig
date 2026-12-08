@@ -1,5 +1,6 @@
 //! Own ACP stdin while dispatch is busy; cancellation never waits behind a turn (#809).
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const Agent = @import("agent.zig").Agent;
 const proto = @import("acp_protocol.zig");
@@ -9,6 +10,7 @@ const stdin_line = @import("stdin_line.zig");
 
 test {
     _ = stdin_line;
+    _ = @import("acp_inbox_steer_tests.zig");
 }
 
 pub const SteerFn = *const fn (ctx: *anyopaque, arena: std.mem.Allocator, out: *Io.Writer, output_lock: *Io.Mutex, req: proto.Request, text: []const u8) bool;
@@ -32,14 +34,20 @@ pub const Inbox = struct {
     steer_fn: ?SteerFn = null,
     steer_ctx: ?*anyopaque = null,
     out: ?*Io.Writer = null,
+    /// The output lock lives on the live turn's stack (LiveTurn.run).
     output_lock: ?*Io.Mutex = null,
+    /// Pump-side requests that copied the steer target and have not finished
+    /// with it. setSteer waits for zero, so the turn cannot replace or clear
+    /// the target, and return, while one is still using its stack state.
+    steering: u32 = 0,
+    steer_idle: Io.Condition = .init,
     gpa: std.mem.Allocator,
     io: Io,
     reader: *Io.Reader,
     mutex: Io.Mutex = .init,
     ready: Io.Condition = .init,
     lines: std.ArrayList([]u8) = .empty,
-    eof: bool = false,
+    eof: std.atomic.Value(bool) = .init(false),
     session_id: ?[]u8 = null,
     cancelled: bool = false,
     /// Who the pending cancel came from (#1611).
@@ -48,6 +56,9 @@ pub const Inbox = struct {
     tick: bool = false,
     future: ?Io.Future(void) = null,
     tick_future: ?Io.Future(void) = null,
+    /// Test seam: runs on the pump thread once a steer has copied the turn's
+    /// target and released `mutex`, before it uses that target.
+    window_hook: if (builtin.is_test) ?*const fn (*Inbox) void else void = if (builtin.is_test) null else {},
 
     pub const Event = union(enum) {
         line: []const u8,
@@ -57,6 +68,9 @@ pub const Inbox = struct {
     pub fn setSteer(self: *Inbox, func: ?SteerFn, ctx: ?*anyopaque, out: ?*Io.Writer, output_lock: ?*Io.Mutex) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        // A steer holds no lock the turn holds here, and none can start once
+        // end() has cleared `active`, so this wait always ends.
+        while (self.steering > 0) self.steer_idle.waitUncancelable(self.io, &self.mutex);
         self.steer_fn = func;
         self.steer_ctx = ctx;
         self.out = out;
@@ -65,6 +79,26 @@ pub const Inbox = struct {
 
     pub fn clearSteer(self: *Inbox) void {
         self.setSteer(null, null, null, null);
+    }
+
+    const Target = struct { func: ?SteerFn, ctx: ?*anyopaque, out: *Io.Writer, output_lock: *Io.Mutex };
+
+    /// The live turn's steer target, counted in `steering` until leaveSteer;
+    /// null when no turn is live.
+    fn enterSteer(self: *Inbox) ?Target {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (!self.active) return null;
+        const t: Target = .{ .func = self.steer_fn, .ctx = self.steer_ctx, .out = self.out orelse return null, .output_lock = self.output_lock orelse return null };
+        self.steering += 1;
+        return t;
+    }
+
+    fn leaveSteer(self: *Inbox) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.steering -= 1;
+        if (self.steering == 0) self.steer_idle.broadcast(self.io);
     }
 
     pub fn start(self: *Inbox) !void {
@@ -85,7 +119,7 @@ pub const Inbox = struct {
     pub fn next(self: *Inbox, arena: std.mem.Allocator) !?[]const u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        while (self.lines.items.len == 0 and !self.eof)
+        while (self.lines.items.len == 0 and !self.eof.load(.monotonic))
             self.ready.waitUncancelable(self.io, &self.mutex);
         if (self.lines.items.len == 0) return null;
         const line = self.lines.orderedRemove(0);
@@ -98,7 +132,7 @@ pub const Inbox = struct {
     pub fn wait(self: *Inbox, arena: std.mem.Allocator) !?Event {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        while (self.lines.items.len == 0 and !self.eof and !self.tick)
+        while (self.lines.items.len == 0 and !self.eof.load(.monotonic) and !self.tick)
             self.ready.waitUncancelable(self.io, &self.mutex);
         if (self.lines.items.len > 0) {
             const line = self.lines.orderedRemove(0);
@@ -117,7 +151,7 @@ pub const Inbox = struct {
     pub fn nudge(self: *Inbox) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.eof) return;
+        if (self.eof.load(.monotonic)) return;
         self.tick = true;
         self.ready.broadcast(self.io);
     }
@@ -143,14 +177,6 @@ pub const Inbox = struct {
     /// straight into that turn's steer queue. The callback answers the ACP
     /// request; a false result falls back to the ordinary next-turn queue.
     fn trySteer(self: *Inbox, arena: std.mem.Allocator, req: proto.Request) bool {
-        self.mutex.lockUncancelable(self.io);
-        const active = self.active;
-        const func = self.steer_fn;
-        const ctx = self.steer_ctx;
-        const out = self.out;
-        const output_lock = self.output_lock;
-        self.mutex.unlock(self.io);
-        if (!active or func == null or ctx == null or out == null or output_lock == null) return false;
         const params = req.params orelse return false;
         if (params != .object) return false;
         const prompt = params.object.get("prompt");
@@ -167,21 +193,23 @@ pub const Inbox = struct {
         if (params.object.get("_meta")) |meta| {
             if (meta == .object and meta.object.contains("harness/room")) return false;
         }
-        return func.?(ctx.?, arena, out.?, output_lock.?, req, text);
+        const target = self.enterSteer() orelse return false;
+        defer self.leaveSteer();
+        const func = target.func orelse return false;
+        const ctx = target.ctx orelse return false;
+        if (builtin.is_test) if (self.window_hook) |hook| hook(self);
+        return func(ctx, arena, target.out, target.output_lock, req, text);
     }
 
     fn tryLiveAgents(self: *Inbox, arena: std.mem.Allocator, req: proto.Request) bool {
-        self.mutex.lockUncancelable(self.io);
-        const active = self.active;
-        const out = self.out;
-        const output_lock = self.output_lock;
-        self.mutex.unlock(self.io);
-        if (!active or out == null or output_lock == null) return false;
-        output_lock.?.lockUncancelable(self.io);
-        defer output_lock.?.unlock(self.io);
-        const handled = @import("acp_agents.zig").handle(arena, self.io, "", out.?, req) catch return false;
+        const target = self.enterSteer() orelse return false;
+        defer self.leaveSteer();
+        if (builtin.is_test) if (self.window_hook) |hook| hook(self);
+        target.output_lock.lockUncancelable(self.io);
+        defer target.output_lock.unlock(self.io);
+        const handled = @import("acp_agents.zig").handle(arena, self.io, "", target.out, req) catch return false;
         if (!handled) return false;
-        out.?.flush() catch return false;
+        target.out.flush() catch return false;
         return true;
     }
 
@@ -198,7 +226,7 @@ pub const Inbox = struct {
             std.mem.eql(u8, method, "session/fork");
     }
 
-    fn accept(self: *Inbox, line: []const u8) !void {
+    pub fn accept(self: *Inbox, line: []const u8) !void {
         const fast_method = @import("acp_handshake_log.zig").methodOf(line);
         if (fast_method) |m| {
             if (isDirectQueueMethod(m)) {
@@ -301,7 +329,7 @@ pub const Inbox = struct {
             }
         }
         self.mutex.lockUncancelable(self.io);
-        self.eof = true;
+        self.eof.store(true, .monotonic);
         if (self.permission) |bridge| bridge.cancel();
         self.ready.broadcast(self.io);
         self.mutex.unlock(self.io);
@@ -314,11 +342,11 @@ pub const Inbox = struct {
             while (n < 4) : (n += 1) {
                 if (accord.takePing()) break;
                 self.io.sleep(.fromMilliseconds(50), .awake) catch return;
-                if (self.eof) return;
+                if (self.eof.load(.monotonic)) return;
             }
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            if (self.eof) break;
+            if (self.eof.load(.monotonic)) break;
             if (self.active) continue;
             self.tick = true;
             self.ready.broadcast(self.io);

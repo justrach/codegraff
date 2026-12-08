@@ -26,12 +26,12 @@ pub fn reasoningBoundaries() !void {
     const tick_gate = @import("tick_gate.zig");
     const saved_color = main.use_color;
     const saved_hosted = engine_sink.hosted_frontend;
-    const saved_open = main.g_thinking_open;
+    const saved_open = main.g_thinking_open.load(.monotonic);
     const saved_gate = tick_gate.g_gate;
     defer {
         main.use_color = saved_color;
         engine_sink.hosted_frontend = saved_hosted;
-        main.g_thinking_open = saved_open;
+        main.g_thinking_open.store(saved_open, .monotonic);
         tick_gate.g_gate = saved_gate;
     }
     main.use_color = true;

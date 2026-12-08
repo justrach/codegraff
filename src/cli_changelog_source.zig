@@ -6,6 +6,12 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.98
+    \\  • Parallel subagents each get their own tool images; they no longer take each other's screenshots (#2019).
+    \\  • Agents sharing a plan all move to the fallback credential when the plan hits its cap (#1975).
+    \\  • Line REPL: tool and progress notices no longer land inside the streamed answer (#1978).
+    \\  • Eight data races between agent threads fixed (#1977, #1974).
+    \\
     \\0.302.74.97
     \\  • Plan mode runs shell commands it does not recognise under the read-only sandbox instead of refusing them (#2016).
     \\  • A one-shot with --model stays on that model; no automatic plan step or handoff (#2017).

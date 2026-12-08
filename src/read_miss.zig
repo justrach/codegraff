@@ -9,6 +9,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const json_args = @import("json_args.zig");
+const checked = @import("checked.zig");
 
 pub const miss_limit: u8 = 3;
 pub const max_prefix_len: usize = 255;
@@ -43,14 +44,47 @@ const PrefixSlot = struct {
 };
 
 /// Turn-scoped miss state. Fixed slots; no heap. Reset at `runTurn`.
+/// Shared by every tool thread of the agent's batch (catalog reads, rlm host
+/// reads, and an rlm script running beside other calls), so each call takes
+/// the lock; none calls out while holding it.
 pub const Tracker = struct {
-    slots: [8]PrefixSlot = @splat(.{}),
+    state: checked.Mutex(Slots) = .init(.{}),
 
     pub fn reset(self: *Tracker) void {
-        self.* = .{};
+        const g = self.state.lock();
+        defer g.release();
+        g.get().* = .{};
     }
 
-    fn slotFor(self: *Tracker, prefix: []const u8) *PrefixSlot {
+    pub fn shouldRefuse(self: *Tracker, path: []const u8) bool {
+        const g = self.state.lock();
+        defer g.release();
+        return g.get().shouldRefuse(path);
+    }
+
+    pub fn remaining(self: *Tracker, path: []const u8) u8 {
+        const g = self.state.lock();
+        defer g.release();
+        return g.get().remaining(path);
+    }
+
+    pub fn noteResult(self: *Tracker, path: []const u8, missed: bool) void {
+        const g = self.state.lock();
+        defer g.release();
+        g.get().noteResult(path, missed);
+    }
+
+    pub fn noteOutput(self: *Tracker, name: []const u8, input: Value, text: []const u8, is_error: bool) void {
+        if (!std.mem.eql(u8, name, "read_file")) return;
+        const path = callPath(input) orelse return;
+        self.noteResult(path, is_error and isMissText(text));
+    }
+};
+
+const Slots = struct {
+    slots: [8]PrefixSlot = @splat(.{}),
+
+    fn slotFor(self: *Slots, prefix: []const u8) *PrefixSlot {
         for (&self.slots) |*s| {
             if (s.matches(prefix)) return s;
         }
@@ -69,26 +103,26 @@ pub const Tracker = struct {
         return best;
     }
 
-    fn find(self: *const Tracker, prefix: []const u8) ?*const PrefixSlot {
+    fn find(self: *const Slots, prefix: []const u8) ?*const PrefixSlot {
         for (&self.slots) |*s| {
             if (s.matches(prefix)) return s;
         }
         return null;
     }
 
-    pub fn shouldRefuse(self: *const Tracker, path: []const u8) bool {
+    fn shouldRefuse(self: *const Slots, path: []const u8) bool {
         const slot = self.find(dirPrefix(path)) orelse return false;
         return slot.latched;
     }
 
-    pub fn remaining(self: *const Tracker, path: []const u8) u8 {
+    fn remaining(self: *const Slots, path: []const u8) u8 {
         const slot = self.find(dirPrefix(path)) orelse return miss_limit;
         if (slot.latched) return 0;
         if (slot.misses >= miss_limit) return 0;
         return miss_limit - slot.misses;
     }
 
-    pub fn noteResult(self: *Tracker, path: []const u8, missed: bool) void {
+    fn noteResult(self: *Slots, path: []const u8, missed: bool) void {
         const prefix = dirPrefix(path);
         const slot = self.slotFor(prefix);
         if (!missed) {
@@ -106,12 +140,6 @@ pub const Tracker = struct {
             slot.incrementing = 0;
         }
         if (slot.misses >= miss_limit or slot.incrementing >= miss_limit) slot.latched = true;
-    }
-
-    pub fn noteOutput(self: *Tracker, name: []const u8, input: Value, text: []const u8, is_error: bool) void {
-        if (!std.mem.eql(u8, name, "read_file")) return;
-        const path = callPath(input) orelse return;
-        self.noteResult(path, is_error and isMissText(text));
     }
 };
 
@@ -227,7 +255,7 @@ pub const Batch = struct {
         return q;
     }
 
-    pub fn classify(self: *Batch, tracker: *const Tracker, path: []const u8) Wave {
+    pub fn classify(self: *Batch, tracker: *Tracker, path: []const u8) Wave {
         if (tracker.shouldRefuse(path)) return .refuse;
         const left = tracker.remaining(path);
         if (left == 0) return .refuse;
@@ -242,7 +270,7 @@ pub const Batch = struct {
     }
 };
 
-pub fn classifyPath(tracker: *const Tracker, batch: *Batch, path: []const u8) Wave {
+pub fn classifyPath(tracker: *Tracker, batch: *Batch, path: []const u8) Wave {
     return batch.classify(tracker, path);
 }
 
@@ -393,4 +421,38 @@ test "noteOutput ignores non-read tools and non-miss errors" {
     t.noteOutput("read_file", input, "read_file: docs/adr/0365-a.md does not exist", true);
     t.noteOutput("read_file", input, "read_file: docs/adr/0365-a.md does not exist", true);
     try std.testing.expect(t.shouldRefuse("docs/adr/0368-d.md"));
+}
+
+test "one tracker noted and queried from several tool threads stays exact" {
+    var tracker: Tracker = .{};
+    const Worker = struct {
+        fn run(t: *Tracker, id: usize) void {
+            var buf: [64]u8 = undefined;
+            var other: [64]u8 = undefined;
+            var round: usize = 0;
+            while (round < 200) : (round += 1) {
+                const path = std.fmt.bufPrint(&buf, "dir{d}/{d}-x.md", .{ id, round % 7 }) catch unreachable;
+                const peer = std.fmt.bufPrint(&other, "dir{d}/a.md", .{(id + 1) % 8}) catch unreachable;
+                _ = t.shouldRefuse(peer);
+                _ = t.remaining(peer);
+                var batch = Batch.init(&.{path});
+                _ = batch.classify(t, path);
+                // Every 7th note is a hit, which resets the prefix; the rest miss.
+                t.noteResult(path, round % 7 != 6);
+            }
+            // End on three misses in a row so every prefix latches.
+            for (0..miss_limit) |n| {
+                const path = std.fmt.bufPrint(&buf, "dir{d}/z{d}.md", .{ id, n * 2 }) catch unreachable;
+                t.noteResult(path, true);
+            }
+        }
+    };
+    var threads: [8]std.Thread = undefined;
+    for (&threads, 0..) |*th, i| th.* = try std.Thread.spawn(.{}, Worker.run, .{ &tracker, i });
+    for (threads) |th| th.join();
+    var buf: [64]u8 = undefined;
+    for (0..threads.len) |i| {
+        try std.testing.expect(tracker.shouldRefuse(try std.fmt.bufPrint(&buf, "dir{d}/next.md", .{i})));
+        try std.testing.expectEqual(@as(u8, 0), tracker.remaining(try std.fmt.bufPrint(&buf, "dir{d}/next.md", .{i})));
+    }
 }

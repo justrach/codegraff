@@ -17,15 +17,17 @@
 //!  - the enable path needs no catalog re-render: the real schema rides the
 //!    load_tool_schemas RESULT, exactly like the MCP half.
 //!
-//! State is an append-only list with exactly one writer — the orchestrator
-//! thread, since load_tool_schemas is handled inline (agent_tools.zig) — and
-//! pool threads only read, always after the spawn that publishes the write.
+//! The loaded set has writers on several threads: load_tool_schemas runs
+//! inline on the orchestrator, but exec's gateExec auto-loads a folded call on
+//! the pool thread running it, and one response can carry several. Every
+//! access goes through `g_loaded`'s lock; readers that iterate take a snapshot.
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const mcp_schema_gate = @import("mcp_schema_gate.zig"); // shortDesc + placeholder_schema: one deferral style for both halves
+const checked = @import("checked.zig");
 
 /// GRAFF_NO_NATIVE_FOLD turns the fold off (session_settings) — the full
 /// power-tool schemas return to every request, the pre-fold behavior.
@@ -76,7 +78,7 @@ pub const folded = [_][]const u8{
 /// `rlm` joins the stack while available (default); `--old` drops it so the
 /// structured-only catalog and the meta-tool listing stay unchanged.
 pub fn isFolded(name: []const u8) bool {
-    if (std.mem.eql(u8, name, "rlm")) return @import("rlm_spec.zig").available;
+    if (std.mem.eql(u8, name, "rlm")) return @import("rlm_spec.zig").available.load(.monotonic);
     // The workspace ships skills (its catalog is in the prompt): loading one
     // is the task's first step, so `skill` is not worth a load_tool_schemas trip.
     if (std.mem.eql(u8, name, "skill") and @import("skill_docs.zig").g_workspace_skills) return false;
@@ -162,7 +164,7 @@ pub fn noticeContext(_: u64, _: u64) bool {
 /// REPL or persistent bindings is a predictable discovery path without
 /// advertising it on every short task.
 pub fn noticeExplicit(text: []const u8) bool {
-    if (listed() or !@import("rlm_spec.zig").available) return false;
+    if (listed() or !@import("rlm_spec.zig").available.load(.monotonic)) return false;
     var words = std.mem.tokenizeAny(u8, text, " \t\r\n,.;:!?()[]{}\"'`");
     var saw = false;
     while (words.next()) |word| {
@@ -179,17 +181,17 @@ pub fn noticeExplicit(text: []const u8) bool {
 
 /// Folded-native listing: advertised whenever rlm is on (ADR 0140).
 pub fn listed() bool {
-    return @import("rlm_spec.zig").available;
+    return @import("rlm_spec.zig").available.load(.monotonic);
 }
 
 pub fn showcaseRlm() void {
-    if (!@import("rlm_spec.zig").available) return;
+    if (!@import("rlm_spec.zig").available.load(.monotonic)) return;
     g_showcased = true;
 }
 
 /// `--rlm` / `setFromCli(true)`: schema on the first catalog, sPTC live.
 pub fn showcaseFromCli() void {
-    if (!@import("rlm_spec.zig").available) return;
+    if (!@import("rlm_spec.zig").available.load(.monotonic)) return;
     g_showcased = true;
     g_cli_forced = true;
     markLoaded("rlm");
@@ -214,18 +216,19 @@ pub fn unloadForTest(name: []const u8) void {
 }
 
 fn unmark(name: []const u8) void {
-    var i: usize = 0;
-    while (i < g_loaded_len) : (i += 1) {
-        if (std.mem.eql(u8, g_loaded[i], name)) {
-            if (i + 1 < g_loaded_len) {
-                g_loaded[i] = g_loaded[g_loaded_len - 1];
-                g_loaded_seq[i] = g_loaded_seq[g_loaded_len - 1];
-            }
-            g_loaded_len -= 1;
-            bumpCatalogEpoch();
-            return;
+    const removed = blk: {
+        const g = g_loaded.lock();
+        defer g.release();
+        const s = g.get();
+        const i = s.index(name) orelse break :blk false;
+        if (i + 1 < s.len) {
+            s.names_buf[i] = s.names_buf[s.len - 1];
+            s.seqs[i] = s.seqs[s.len - 1];
         }
-    }
+        s.len -= 1;
+        break :blk true;
+    };
+    if (removed) bumpCatalogEpoch();
 }
 
 /// Kept so callers in agent_tools still compile. ADR 0140: a native batch
@@ -240,9 +243,41 @@ pub fn anyFolded() bool {
     return enabled;
 }
 
-var g_loaded: [folded.len][]const u8 = undefined;
-var g_loaded_len: usize = 0;
-var g_loaded_seq: [folded.len]usize = undefined;
+/// Loaded folded natives in load order, each with its admission sequence.
+pub const Loaded = struct {
+    names_buf: [folded.len][]const u8 = undefined,
+    seqs: [folded.len]usize = undefined,
+    len: usize = 0,
+
+    pub fn names(self: *const Loaded) []const []const u8 {
+        return self.names_buf[0..self.len];
+    }
+
+    pub fn seqOf(self: *const Loaded, name: []const u8) ?usize {
+        return self.seqs[self.index(name) orelse return null];
+    }
+
+    fn index(self: *const Loaded, name: []const u8) ?usize {
+        for (self.names(), 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
+        return null;
+    }
+};
+var g_loaded: checked.Mutex(Loaded) = .init(.{});
+
+/// A copy of the loaded set, consistent as of one moment.
+pub fn snapshot() Loaded {
+    const g = g_loaded.lock();
+    defer g.release();
+    return g.get().*;
+}
+
+/// Tests that reset the process-wide set put the old one back with this.
+pub fn restoreForTest(saved: Loaded) void {
+    const g = g_loaded.lock();
+    defer g.release();
+    g.get().* = saved;
+}
+
 var g_catalog_epoch: std.atomic.Value(u64) = .init(1);
 
 pub fn catalogEpoch() u64 {
@@ -254,27 +289,30 @@ pub fn bumpCatalogEpoch() void {
 }
 
 pub fn isLoaded(name: []const u8) bool {
-    for (g_loaded[0..g_loaded_len]) |n| {
-        if (std.mem.eql(u8, n, name)) return true;
-    }
-    return false;
+    const g = g_loaded.lock();
+    defer g.release();
+    return g.get().index(name) != null;
 }
 
-/// The single writer: load_tool_schemas, inline on the orchestrator.
+/// load_tool_schemas on the orchestrator, and gateExec on pool threads.
 /// Callers pass slices into per-turn JSON (freed arena memory), so storing
 /// them would dangle across turns (#480-family segfault in isLoaded); the
 /// load path only admits folded names, so canonicalize to the static entry.
 pub fn markLoaded(name: []const u8) void {
-    if (isLoaded(name) or g_loaded_len >= g_loaded.len) return;
-    for (folded) |tool| {
-        if (std.mem.eql(u8, name, tool)) {
-            g_loaded[g_loaded_len] = tool;
-            g_loaded_seq[g_loaded_len] = mcp_schema_gate.nextSeq();
-            g_loaded_len += 1;
-            bumpCatalogEpoch();
-            return;
-        }
-    }
+    const tool = for (folded) |tool| {
+        if (std.mem.eql(u8, name, tool)) break tool;
+    } else return;
+    const added = blk: {
+        const g = g_loaded.lock();
+        defer g.release();
+        const s = g.get();
+        if (s.index(tool) != null or s.len >= s.names_buf.len) break :blk false;
+        s.names_buf[s.len] = tool;
+        s.seqs[s.len] = mcp_schema_gate.nextSeq();
+        s.len += 1;
+        break :blk true;
+    };
+    if (added) bumpCatalogEpoch();
 }
 
 /// Whether calling `name` right now must be refused (exec.zig layer 2);
@@ -285,7 +323,7 @@ pub fn blocked(name: []const u8) bool {
 
 /// Replace session selections while retaining an explicit CLI RLM request.
 pub fn clearLoadedSession() void {
-    g_loaded_len = 0;
+    restoreForTest(.{});
     g_showcased = g_cli_forced;
     bumpCatalogEpoch();
     if (g_cli_forced) markLoaded("rlm");
@@ -294,14 +332,9 @@ pub fn clearLoadedSession() void {
 /// The session's loaded folded natives, in load order (schema.zig's stable
 /// tail appends them after the stable head — load order keeps it append-only).
 pub fn loadSeq(name: []const u8) ?usize {
-    for (loadedNames(), g_loaded_seq[0..g_loaded_len]) |loaded, seq| {
-        if (std.mem.eql(u8, name, loaded)) return seq;
-    }
-    return null;
-}
-
-pub fn loadedNames() []const []const u8 {
-    return g_loaded[0..g_loaded_len];
+    const g = g_loaded.lock();
+    defer g.release();
+    return g.get().seqOf(name);
 }
 
 /// GRAFF_STABLE_CATALOG tail (schema.zig renderRootTools, #476): every tool
@@ -317,8 +350,9 @@ pub fn renderLoadedTail(s: *std.json.Stringify, kind: @import("provider.zig").Pr
     const mcp = @import("mcp.zig");
     const Entry = struct { seq: usize, native: ?[]const u8 = null, external: ?mcp.Tool = null };
     var loaded: std.ArrayList(Entry) = .empty;
-    for (loadedNames(), g_loaded_seq[0..g_loaded_len]) |name, seq| {
-        if (std.mem.eql(u8, name, "rlm") and @import("rlm_spec.zig").available) continue;
+    const natives = snapshot();
+    for (natives.names(), natives.seqs[0..natives.len]) |name, seq| {
+        if (std.mem.eql(u8, name, "rlm") and @import("rlm_spec.zig").available.load(.monotonic)) continue;
         try loaded.append(out, .{ .seq = seq, .native = name });
     }
     for (mcp_tools) |m| if (mcp_schema_gate.policyDeferred(mcp_tools, m)) {
@@ -345,7 +379,7 @@ pub fn catalogSkips(name: []const u8) bool {
     if (!enabled) return false;
     // ADR 0140: when rlm is on, keep it on the catalog so the first turn
     // can use it. --old still hides. No batch-size or compactAt gate.
-    if (std.mem.eql(u8, name, "rlm") and @import("rlm_spec.zig").available) return false;
+    if (std.mem.eql(u8, name, "rlm") and @import("rlm_spec.zig").available.load(.monotonic)) return false;
     if (mcp_schema_gate.g_stable_catalog) return isFolded(name);
     return blocked(name);
 }
@@ -443,9 +477,9 @@ test "fold: the listed tools are blocked until loaded, everything else flows" {
         try std.testing.expect(!blocked("peer_message"));
     }
     // A loaded name never double-registers.
-    const before = g_loaded_len;
+    const before = snapshot().len;
     markLoaded("clock_sleep");
-    try std.testing.expectEqual(before, g_loaded_len);
+    try std.testing.expectEqual(before, snapshot().len);
 }
 
 test "fold refusal text names the load call, not just the block" {
@@ -480,17 +514,13 @@ test "explicit native loads rebuild the active provider catalog (#492)" {
     };
 
     const saved_enabled = enabled;
-    const saved_loaded = g_loaded;
-    const saved_seq = g_loaded_seq;
-    const saved_loaded_len = g_loaded_len;
+    const saved_loaded = snapshot();
     defer {
         enabled = saved_enabled;
-        g_loaded = saved_loaded;
-        g_loaded_seq = saved_seq;
-        g_loaded_len = saved_loaded_len;
+        restoreForTest(saved_loaded);
     }
     enabled = true;
-    g_loaded_len = 0;
+    restoreForTest(.{});
 
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -507,4 +537,5 @@ test "explicit native loads rebuild the active provider catalog (#492)" {
 
 test {
     _ = @import("native_fold_rlm.zig");
+    _ = @import("native_fold_threads_tests.zig");
 }
