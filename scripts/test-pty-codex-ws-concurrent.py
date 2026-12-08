@@ -6,25 +6,13 @@ import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
+from chatgpt_signin_fixture import signin_env
 from codex_ws_mock import CodexMock
 import codex_ws_test as scenario
 
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="graff-pty-codex-concurrent-") as tmp:
-        codex_home = os.path.join(tmp, "codex-home")
-        os.makedirs(codex_home)
-        with open(os.path.join(codex_home, "auth.json"), "w", encoding="utf-8") as fh:
-            json.dump(
-                {
-                    "tokens": {
-                        "access_token": "pty-concurrent-mock",
-                        "account_id": "acct-pty-concurrent",
-                    }
-                },
-                fh,
-            )
-
         mock = CodexMock(events_for_request=scenario.concurrent_tool_events)
         port = mock.start()
         try:
@@ -41,13 +29,11 @@ def main() -> None:
                     json.dump({"ai_title": True, "session_recap": False}, fh)
                 env = {
                     "HOME": session_dir,
-                    "CODEX_HOME": codex_home,
+                    # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+                    **signin_env(session_dir, port, access_token="pty-concurrent-mock"),
                     "CODEGRAFF_API_KEY": "local-pty-test",
                     "GRAFF_FLEET": "off",
                     "GRAFF_NO_TELEMETRY": "1",
-                    "GRAFF_CODEX_URL": (
-                        f"http://127.0.0.1:{port}/backend-api/codex/responses"
-                    ),
                 }
                 ambient = tuple(
                     name

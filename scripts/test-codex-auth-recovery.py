@@ -2,31 +2,30 @@
 """#402 end-to-end: an expired ChatGPT token is recovered mid-turn, and the
 RETRIED request carries the new bearer.
 
-Driven through a real graff process on a PTY, against the codex mock:
+Driven through a real graff process on a PTY, signed in to ChatGPT and started
+with `--model codex` (the sign-in's alias, ADR 0400), against the loopback mock:
 
-  1. ``$CODEX_HOME/auth.json`` holds an expired access token; the session starts
-     on it, and every request carries it as ``Authorization: Bearer …``.
+  1. ``$HOME/.graff/credentials/chatgpt-new.json`` holds an access token the
+     backend rejects as expired; the session starts on it, and every request
+     carries it as
+     ``Authorization: Bearer …``.
   2. Request 1 gets the ChatGPT backend's 401 body verbatim. While serving it,
-     the mock rewrites ``$CODEX_HOME/auth.json`` — standing in for the ``/login``
-     (or a second graff, or the real ``codex`` CLI) that re-authenticates while
-     this session is live.
+     the mock rewrites the sign-in record, standing in for the ``/login`` (or a
+     second graff) that signs in again while this session is live.
   3. graff must adopt that credential without a restart and resend the turn
-     (the REACTIVE half: the ``.responses`` 401 arm).
-  4. While serving that retry the mock rewrites auth.json once more, and the user
-     sends a second message. That turn never 401s, so only the PROACTIVE
-     per-request re-read can pick the new credential up — codex-rs's STEP 1 run
-     preemptively. It is also the half that regressed the reported symptom: a
-     proactive read pointed at a different directory than the login writer
-     silently reverts a ``/login`` that just succeeded.
+     (the REACTIVE half: a 401 re-reads the record and takes a token other than
+     the one that failed).
+  4. While serving that retry the mock rewrites the record once more, and the
+     user sends a second message. That turn never 401s, so only the PROACTIVE
+     per-request re-read can pick the new credential up; a re-read pointed at a
+     different file than the sign-in writes would silently revert a ``/login``
+     that just succeeded.
 
-Asserted on the wire: the retry carries the NEW bearer and the account id, the
-turn after it carries the NEXT one, and the session prints both replies. Before
-#402 the turn died on the 401 body and every later turn re-fired the same expired
-token, which is exactly what the issue reports.
-
-$CODEX_HOME deliberately is NOT ``$HOME/.codex``: the credential the recovery
-reads has to be the one the login flows write, and this scenario only passes when
-both resolve to the same file.
+Asserted on the wire: the retry carries the NEW bearer, the turn after it
+carries the NEXT one, and the session prints both replies. The record has no
+refresh token, so nothing is ever renewed over the network. The sign-in sends
+no account header, so the old route's account-header checks have no
+equivalent here.
 """
 
 from __future__ import annotations
@@ -36,6 +35,7 @@ import os
 import sys
 import tempfile
 
+from chatgpt_signin_fixture import signin_url, write_signin
 from codex_ws_mock import CodexMock, RecordedRequest
 from pty_harness import PtySession
 
@@ -47,7 +47,6 @@ SECOND_REPLY = "AUTH_PROACTIVE_OK"
 EXPIRED_TOKEN = "tok-expired-402"
 FRESH_TOKEN = "tok-fresh-402"
 RELOGIN_TOKEN = "tok-relogin-402"
-EXPIRED_ACCOUNT = "acct-402"
 EXPIRED_BODY = json.dumps(
     {
         "error": {
@@ -58,19 +57,9 @@ EXPIRED_BODY = json.dumps(
 ).encode("utf-8")
 
 
-def write_auth(codex_home: str, token: str) -> None:
-    with open(os.path.join(codex_home, "auth.json"), "w", encoding="utf-8") as fh:
-        json.dump(
-            {
-                "auth_mode": "chatgpt",
-                "tokens": {
-                    "access_token": token,
-                    "refresh_token": "",  # no grant to spend: STEP 1 adoption only, no network
-                    "account_id": EXPIRED_ACCOUNT,
-                },
-            },
-            fh,
-        )
+def write_auth(home: str, token: str) -> None:
+    # No refresh token: adoption of what is on disk only, never a renewal.
+    write_signin(home, access_token=token)
 
 
 def unauthorized() -> bytes:
@@ -84,16 +73,14 @@ def unauthorized() -> bytes:
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="graff-codex-auth-") as tmp:
-        codex_home = os.path.join(tmp, "codex-home")
-        os.makedirs(codex_home)
-        write_auth(codex_home, EXPIRED_TOKEN)
+        write_auth(tmp, EXPIRED_TOKEN)
 
         def raw(request: RecordedRequest) -> bytes | None:
             if request.ordinal != 1:
                 return None
             # The user re-authenticates while the turn is in flight. graff has to
             # notice without being restarted.
-            write_auth(codex_home, FRESH_TOKEN)
+            write_auth(tmp, FRESH_TOKEN)
             return unauthorized()
 
         def events(request: RecordedRequest) -> list[dict]:
@@ -101,7 +88,7 @@ def main() -> None:
                 # The retry is in flight and will succeed. Re-authenticate AGAIN
                 # behind graff's back: no later request 401s, so only the
                 # proactive per-request re-read can notice this one.
-                write_auth(codex_home, RELOGIN_TOKEN)
+                write_auth(tmp, RELOGIN_TOKEN)
             reply = FINAL_REPLY if request.ordinal <= 2 else SECOND_REPLY
             return [
                 {
@@ -140,8 +127,8 @@ def main() -> None:
 
             env = {
                 "HOME": tmp,
-                "CODEX_HOME": codex_home,
-                "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses",
+                # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+                "GRAFF_CHATGPT_URL": signin_url(port),
                 "GRAFF_CODEX_WS": "off",
                 "GRAFF_FLEET": "off",
                 "GRAFF_NO_TELEMETRY": "1",
@@ -189,9 +176,6 @@ def main() -> None:
                 raise AssertionError(
                     f"the retry did not carry the refreshed bearer: {retried!r}"
                 )
-            account = requests[1].headers.get("chatgpt-account-id", "")
-            if account != EXPIRED_ACCOUNT:
-                raise AssertionError(f"account header lost on the retry: {account!r}")
             # The PROACTIVE half: nothing 401'd after the retry, so the only way
             # request 3 can carry the credential written during request 2 is the
             # per-request re-read — and only if it resolves the file the login
@@ -202,14 +186,10 @@ def main() -> None:
                     raise AssertionError(
                         f"request {request.ordinal} did not pick up the out-of-band login: {token!r}"
                     )
-                if request.headers.get("chatgpt-account-id", "") != EXPIRED_ACCOUNT:
-                    raise AssertionError(
-                        f"request {request.ordinal} lost the account header"
-                    )
         finally:
             mock.stop()
 
-    print("ok    an expired codex token is adopted mid-turn, and an out-of-band login mid-session")
+    print("ok    an expired ChatGPT sign-in token is adopted mid-turn, and an out-of-band login mid-session")
 
 
 if __name__ == "__main__":

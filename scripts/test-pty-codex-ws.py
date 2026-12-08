@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 
+from chatgpt_signin_fixture import write_signin
 from codex_ws_mock import CodexMock
 import codex_ws_error_test as error_scenario
 import codex_ws_test as scenario
@@ -12,18 +13,8 @@ import codex_ws_test as scenario
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="graff-pty-codex-") as tmp:
-        codex_home = os.path.join(tmp, "codex-home")
-        os.makedirs(codex_home, exist_ok=True)
-        with open(os.path.join(codex_home, "auth.json"), "w", encoding="utf-8") as fh:
-            json.dump(
-                {
-                    "tokens": {
-                        "access_token": "pty-mock-token",
-                        "account_id": "acct-pty-mock",
-                    }
-                },
-                fh,
-            )
+        # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+        write_signin(tmp, access_token="pty-mock-token")
 
         # The AI tab-titler and turn recap each fire an extra quiet SSE turn,
         # which would corrupt these transport counters. Disable both through
@@ -77,7 +68,6 @@ def main() -> None:
                 observed_context = scenario.run_scenario(
                     label,
                     tmp,
-                    codex_home,
                     port,
                     mock,
                     extra_env,
@@ -103,7 +93,7 @@ def main() -> None:
         mock = CodexMock(events_for_request=error_scenario.generic_error_events)
         port = mock.start()
         try:
-            error_scenario.run_generic_error_scenario(tmp, codex_home, port, mock)
+            error_scenario.run_generic_error_scenario(tmp, port, mock)
         finally:
             mock.stop()
         print(
@@ -113,7 +103,7 @@ def main() -> None:
         mock = CodexMock(events_for_request=error_scenario.chain_error_events)
         port = mock.start()
         try:
-            error_scenario.run_chain_reanchor_scenario(tmp, codex_home, port, mock)
+            error_scenario.run_chain_reanchor_scenario(tmp, port, mock)
         finally:
             mock.stop()
         print(
@@ -123,7 +113,7 @@ def main() -> None:
         mock = CodexMock(events_for_request=scenario.midturn_events)
         port = mock.start()
         try:
-            scenario.run_midturn_compaction_scenario(tmp, codex_home, port, mock)
+            scenario.run_midturn_compaction_scenario(tmp, port, mock)
         finally:
             mock.stop()
         print(
@@ -134,7 +124,7 @@ def main() -> None:
         mock = CodexMock(events_for_request=scenario.transactional_events)
         port = mock.start()
         try:
-            scenario.run_transactional_compaction_scenario(tmp, codex_home, port, mock)
+            scenario.run_transactional_compaction_scenario(tmp, port, mock)
         finally:
             mock.stop()
         print(

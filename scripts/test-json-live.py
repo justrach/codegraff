@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 
+from chatgpt_signin_fixture import assert_signin, signin_env
 from codex_ws_mock import CodexMock, REPLY_TEXT, USAGE
 
 
@@ -32,20 +33,6 @@ def main() -> None:
     port = mock.start()
     try:
         with tempfile.TemporaryDirectory(prefix="graff-json-live-") as tmp:
-            codex_home = os.path.join(tmp, "codex-home")
-            os.makedirs(codex_home)
-            with open(
-                os.path.join(codex_home, "auth.json"), "w", encoding="utf-8"
-            ) as fh:
-                json.dump(
-                    {
-                        "tokens": {
-                            "access_token": "json-live-mock",
-                            "account_id": "acct-json-live",
-                        }
-                    },
-                    fh,
-                )
             harness_dir = os.path.join(tmp, ".harness")
             os.makedirs(harness_dir)
             with open(
@@ -62,10 +49,8 @@ def main() -> None:
             env.update(
                 {
                     "HOME": tmp,
-                    "CODEX_HOME": codex_home,
-                    "GRAFF_CODEX_URL": (
-                        f"http://127.0.0.1:{port}/backend-api/codex/responses"
-                    ),
+                    # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+                    **signin_env(tmp, port, access_token="json-live-mock"),
                     "GRAFF_FLEET": "off",
                     "GRAFF_NO_TELEMETRY": "1",
                 }
@@ -145,9 +130,11 @@ def main() -> None:
                     )
             if mock.ws_turns != 2:
                 raise AssertionError(f"expected two WS turns, got {mock.ws_turns}")
+            for request in mock.recorded_requests():
+                assert_signin(request, "json-live-mock")
     finally:
         mock.stop()
-    print("ok    live Codex WS emits strict JSONL, including fallback text events")
+    print("ok    live ChatGPT sign-in WS emits strict JSONL, including fallback text events")
 
 
 if __name__ == "__main__":

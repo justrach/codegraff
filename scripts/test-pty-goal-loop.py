@@ -34,6 +34,7 @@ import os
 import sys
 import tempfile
 
+from chatgpt_signin_fixture import signin_env
 from codex_ws_mock import CodexMock, RecordedRequest, turn_events
 from pty_harness import PtySession
 
@@ -78,18 +79,6 @@ def main() -> None:
     port = mock.start()
     try:
         with tempfile.TemporaryDirectory(prefix="graff-goal-loop-") as tmp:
-            codex_home = os.path.join(tmp, "codex-home")
-            os.makedirs(codex_home)
-            with open(os.path.join(codex_home, "auth.json"), "w", encoding="utf-8") as fh:
-                json.dump(
-                    {
-                        "tokens": {
-                            "access_token": "goal-loop-mock",
-                            "account_id": "acct-goal-loop",
-                        }
-                    },
-                    fh,
-                )
             harness_dir = os.path.join(tmp, ".harness")
             os.makedirs(harness_dir)
             with open(os.path.join(harness_dir, "settings.json"), "w", encoding="utf-8") as fh:
@@ -101,8 +90,8 @@ def main() -> None:
 
             env = {
                 "HOME": tmp,
-                "CODEX_HOME": codex_home,
-                "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses",
+                # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+                **signin_env(tmp, port, access_token="goal-loop-mock"),
                 "GRAFF_CODEX_WS": "off",  # SSE only: one request per exchange, no framing to race
                 "GRAFF_FLEET": "off",
                 "GRAFF_NO_TELEMETRY": "1",

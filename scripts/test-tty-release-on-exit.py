@@ -29,6 +29,7 @@ import tempfile
 import termios
 import time
 
+from chatgpt_signin_fixture import signin_env
 from codex_ws_mock import CodexMock, RecordedRequest, turn_events
 
 
@@ -171,18 +172,6 @@ def main() -> None:
     port = mock.start()
     try:
         with tempfile.TemporaryDirectory(prefix="graff-tty-release-") as tmp:
-            codex_home = os.path.join(tmp, "codex-home")
-            os.makedirs(codex_home)
-            with open(os.path.join(codex_home, "auth.json"), "w", encoding="utf-8") as fh:
-                json.dump(
-                    {
-                        "tokens": {
-                            "access_token": "tty-release-mock",
-                            "account_id": "acct-tty-release",
-                        }
-                    },
-                    fh,
-                )
             harness_dir = os.path.join(tmp, ".harness")
             os.makedirs(harness_dir)
             with open(
@@ -200,11 +189,9 @@ def main() -> None:
             env.update(
                 {
                     "HOME": tmp,
-                    "CODEX_HOME": codex_home,
                     "TERM": "xterm-256color",
-                    "GRAFF_CODEX_URL": (
-                        f"http://127.0.0.1:{port}/backend-api/codex/responses"
-                    ),
+                    # `--model codex` is the ChatGPT sign-in's alias (ADR 0400).
+                    **signin_env(tmp, port, access_token="tty-release-mock"),
                     "GRAFF_CODEX_WS": "off",
                     "GRAFF_FLEET": "off",
                     "GRAFF_LEARN_AUTO": "off",
