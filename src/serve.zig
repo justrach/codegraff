@@ -62,7 +62,7 @@ pub const ServeSession = struct {
     name: []const u8, // gpa-owned; the HTTP id AND the graff --resume session name
     log_path: []const u8, // gpa-owned; .graff/serve/<name>.events.jsonl
     log: events.EventLog,
-    last_seq: u64 = 0, // highest seq forwarded/persisted; bridge-generated errors continue it
+    last_seq: @import("serve_seq.zig").Seq = .init(0), // highest seq forwarded/persisted; bridge-generated errors continue it
     child: std.process.Child,
     rdr: Io.File.Reader, // persistent reader over child stdout — must not move (gpa.create)
     rbuf: []u8, // gpa-owned backing buffer for rdr
@@ -313,7 +313,7 @@ fn serveMessage(st: *ServeState, req: *std.http.Server.Request, transport: *Io.W
         };
         s.in_flight.store(true, .release);
         defer s.in_flight.store(false, .release);
-        if (resend_key) |key| s.resent.begin(key, s.last_seq + 1);
+        if (resend_key) |key| s.resent.begin(key, s.last_seq.last() + 1);
 
         writeChildLine(io, s, line) catch return respondJson(st, req, .bad_gateway, "{\"error\":\"session process is gone\"}");
 
@@ -355,7 +355,7 @@ fn serveMessage(st: *ServeState, req: *std.http.Server.Request, transport: *Io.W
             // is already gone, or a reconnect would find the run stalled at the
             // moment the supervisor died.
             s.log.append(trimmed);
-            if (events.seqOf(trimmed)) |q| s.last_seq = @max(s.last_seq, q);
+            if (events.seqOf(trimmed)) |q| s.last_seq.note(q);
             if (client_alive) {
                 bw.writer.writeAll(trimmed) catch {
                     client_alive = false;
@@ -375,7 +375,7 @@ fn serveMessage(st: *ServeState, req: *std.http.Server.Request, transport: *Io.W
             }
             if (events.terminalEvent(trimmed)) {
                 serveClearAnswerState(io, s);
-                if (resend_key) |key| s.resent.finish(key, s.last_seq, "");
+                if (resend_key) |key| s.resent.finish(key, s.last_seq.last(), "");
                 break;
             }
         }
@@ -392,9 +392,9 @@ fn serveMessage(st: *ServeState, req: *std.http.Server.Request, transport: *Io.W
 /// see the failure, not a hole — and flag the session for removal once the
 /// caller's locks are released.
 fn serveAbort(s: *ServeSession, bw: anytype, client_alive: bool, message: []const u8, dead: *bool) void {
-    s.last_seq += 1;
+    const seq = s.last_seq.next();
     var buf: [256]u8 = undefined;
-    const line = std.fmt.bufPrint(&buf, "{{\"seq\":{d},\"type\":\"error\",\"message\":\"{s}\"}}", .{ s.last_seq, message }) catch
+    const line = std.fmt.bufPrint(&buf, "{{\"seq\":{d},\"type\":\"error\",\"message\":\"{s}\"}}", .{ seq, message }) catch
         "{\"type\":\"error\",\"message\":\"session process exited mid-request\"}";
     s.log.append(line);
     if (client_alive) {

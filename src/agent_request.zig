@@ -11,7 +11,7 @@ const messages_mod = @import("messages.zig");
 
 const http = @import("http.zig");
 const http_headers = @import("http_headers.zig");
-const postWatched = http.postWatched;
+const postWatched = http.postWatchedRetry;
 const RetryPlan = http.RetryPlan;
 
 const tools_mod = @import("tools.zig");
@@ -216,11 +216,11 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                 try attempts.admit(self); // #1932: the one gate every send passes, whatever retry led here
                 usage_attempts.begin();
                 self.h2_reset.clear();
-                main_mod.g_retry_after_ms = 0; // #1795: clear per attempt so a prior Retry-After cannot leak
+                self.retry_after_ms = 0; // #1795: clear per attempt so a prior Retry-After cannot leak
                 const attempt_body = if (live)
                     self.postLive(body)
                 else
-                    postWatched(self.gpa, self.io, self.client, self.provider, body, conv);
+                    postWatched(self.gpa, self.io, self.client, self.provider, body, conv, &self.retry_after_ms);
                 if (attempt_body) |ok| break :blk ok else |err| {
                     if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
                     if (err == error.RunBudgetExhausted) return err; // a send inside this attempt was refused (agent_ws fallback)
@@ -340,7 +340,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                             // (429/503) over our computed backoff, capped — like
                             // opencode, so we wait at least as long as the server asked.
                             // #1274: jitter only adds on top, so parallel agents desync.
-                            const server_ra = main_mod.g_retry_after_ms;
+                            const server_ra = self.retry_after_ms;
                             const delay_ms = jitter.ms(self.io, if (server_ra > 0) server_ra else RetryPlan.delayMs(throttled, attempt));
                             const ra_note: []const u8 = if (server_ra > 0) " (server retry-after)" else "";
                             const what: []const u8 = if (err == error.RateLimited) "rate limited (429)" else "server error (5xx)";
