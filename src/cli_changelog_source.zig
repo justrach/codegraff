@@ -6,6 +6,12 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.96
+    \\  • read_file opens screenshots saved to a temp directory, so agents and subagents can look at what they rendered (#2013).
+    \\  • Claude Agent: an image from a tool batch arrives even when another call in the batch failed (#2013).
+    \\  • A ChatGPT sign-in is used for bare model ids an OpenAI key also serves; chatgpt/<model> names the plan (#1990).
+    \\  • /effort accepts off and minimal (#2008).
+    \\
     \\0.302.74.95
     \\  • Plan mode accepts read-only git -C <dir> status, diff, log and show; a directory outside the project still needs read approval (#2002).
     \\  • A hand-off whose executor replies without calling a tool is no longer recorded as executed and verified (#2001).

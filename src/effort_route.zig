@@ -77,6 +77,15 @@ pub fn mimoRoute(provider_id: []const u8, model: []const u8) bool {
     return (std.mem.eql(u8, provider_id, "xiaomi") or std.mem.eql(u8, provider_id, "codegraff")) and mimoFamily(model);
 }
 
+pub fn nanoattentionRoute(provider_id: []const u8) bool {
+    return std.mem.eql(u8, provider_id, "nanoattention");
+}
+
+/// Routes whose wire contract explicitly supports disabling reasoning (`none`/`off`).
+pub fn supportsOff(provider_id: []const u8, model: []const u8) bool {
+    return mimoRoute(provider_id, model) or nanoattentionRoute(provider_id);
+}
+
 /// Hide Max/Ultra in the picker when the current seat cannot take them.
 pub fn hidesMax(provider_id: []const u8, model: []const u8) bool {
     return std.mem.eql(u8, provider_id, "xai") or grokFamily(model);
@@ -91,6 +100,7 @@ fn openaiFamily(provider_id: []const u8, model: []const u8) bool {
 /// Keep xAI's stricter allow-list ahead of model-family detection.
 pub fn levels(provider_id: []const u8, model: []const u8) []const []const u8 {
     if (mimoRoute(provider_id, model)) return &.{ "none", "high" };
+    if (nanoattentionRoute(provider_id)) return &.{ "none", "low", "high", "xhigh" };
     if (hidesMax(provider_id, model)) return &.{ "low", "medium", "high", "xhigh" };
     if (openaiFamily(provider_id, model)) return &.{ "low", "medium", "high", "xhigh", "ultra" };
     return &.{ "low", "medium", "high", "xhigh", "max", "ultra" };
@@ -106,7 +116,14 @@ pub fn normalize(provider_id: []const u8, model: []const u8, requested: []const 
             if (std.mem.eql(u8, requested, positive)) return "high";
         return requested;
     }
-    if (std.mem.eql(u8, requested, "none")) return ""; // unsupported outside MiMo
+    if (nanoattentionRoute(provider_id)) {
+        if (std.mem.eql(u8, requested, "none") or std.mem.eql(u8, requested, "off") or std.mem.eql(u8, requested, "minimal")) return "none";
+        if (std.mem.eql(u8, requested, "low") or std.mem.eql(u8, requested, "medium")) return "low";
+        if (std.mem.eql(u8, requested, "high")) return "high";
+        if (std.mem.eql(u8, requested, "xhigh") or std.mem.eql(u8, requested, "max") or std.mem.eql(u8, requested, "ultra")) return "xhigh";
+        return requested;
+    }
+    if (std.mem.eql(u8, requested, "none")) return ""; // unsupported elsewhere
     if (!hidesMax(provider_id, model) and openaiFamily(provider_id, model) and std.mem.eql(u8, requested, "max")) return "ultra";
     return requested;
 }
@@ -146,6 +163,13 @@ pub fn allows(provider_id: []const u8, model: []const u8, tag: []const u8) bool 
 /// `max`). Other seats still send ultra as `max` (including OpenAI).
 pub fn wireEffort(provider_id: []const u8, model: []const u8, requested: []const u8) []const u8 {
     if (mimoRoute(provider_id, model)) return normalize(provider_id, model, requested);
+    if (nanoattentionRoute(provider_id)) {
+        if (std.mem.eql(u8, requested, "none") or std.mem.eql(u8, requested, "off") or std.mem.eql(u8, requested, "minimal")) return "off";
+        if (std.mem.eql(u8, requested, "low") or std.mem.eql(u8, requested, "medium")) return "low";
+        if (std.mem.eql(u8, requested, "high")) return "high";
+        if (std.mem.eql(u8, requested, "xhigh") or std.mem.eql(u8, requested, "max") or std.mem.eql(u8, requested, "ultra")) return "xhigh";
+        return "low";
+    }
     if (std.mem.eql(u8, requested, "medium")) if (codexCatalog(provider_id, model)) |info| if (info.default_effort) |d| return d;
     if (std.mem.eql(u8, requested, "medium") and omitsDefaultFlashEffort(model)) return "low";
     if (grokFamily(model)) {
@@ -154,6 +178,25 @@ pub fn wireEffort(provider_id: []const u8, model: []const u8, requested: []const
     }
     if (std.mem.eql(u8, requested, "ultra")) return "max";
     return requested;
+}
+
+/// #379 parity on OpenAI-chat compaction summaries: disable thinking where the
+/// wire allows (`supportsOff`), otherwise run at `low` so summaries finish cleanly.
+pub fn chatCompactionOrWireEffort(provider_id: []const u8, model: []const u8, requested: []const u8, is_compact: bool) []const u8 {
+    if (!is_compact) return wireEffort(provider_id, model, requested);
+    if (supportsOff(provider_id, model)) return wireEffort(provider_id, model, "none");
+    return wireEffort(provider_id, model, "low");
+}
+
+/// Next lower `ReasoningEffort` tag when a reply hits a reasoning-only output limit
+/// or reasoning runaway (`null` when already at the floor or unsupported).
+pub fn stepDownForLength(provider_id: []const u8, model: []const u8, current: []const u8) ?[]const u8 {
+    const wired = wireEffort(provider_id, model, current);
+    if (std.mem.eql(u8, wired, "none") or std.mem.eql(u8, wired, "off")) return null;
+    if (mimoRoute(provider_id, model)) return "none";
+    if (!std.mem.eql(u8, wired, "low") and !std.mem.eql(u8, wired, "minimal") and allows(provider_id, model, "low")) return "low";
+    if (supportsOff(provider_id, model)) return "none";
+    return null;
 }
 
 test "lookup prompts route low, mutation prompts and bare commands do not" {
@@ -273,4 +316,37 @@ test "codex bodies carry the catalog text verbosity; a compaction summary does n
     const summary = try agent.buildBody(null, false, true, true);
     defer std.testing.allocator.free(summary);
     try std.testing.expect(std.mem.indexOf(u8, summary, "\"verbosity\"") == null);
+}
+
+test "nanoattention effort mapping, chat compaction reduction, and length step-down" {
+    try std.testing.expect(nanoattentionRoute("nanoattention"));
+    try std.testing.expect(!nanoattentionRoute("omlx"));
+    try std.testing.expect(supportsOff("nanoattention", "flint"));
+    try std.testing.expect(supportsOff("xiaomi", "mimo-v2.6-pro"));
+    try std.testing.expect(!supportsOff("omlx", "qwen4"));
+
+    try std.testing.expectEqualStrings("none", normalize("nanoattention", "flint", "off"));
+    try std.testing.expectEqualStrings("low", normalize("nanoattention", "flint", "medium"));
+    try std.testing.expectEqualStrings("xhigh", normalize("nanoattention", "flint", "max"));
+    try std.testing.expectEqualStrings("off", wireEffort("nanoattention", "flint", "none"));
+    try std.testing.expectEqualStrings("low", wireEffort("nanoattention", "flint", "medium"));
+    try std.testing.expectEqualStrings("high", wireEffort("nanoattention", "flint", "high"));
+    try std.testing.expectEqualStrings("xhigh", wireEffort("nanoattention", "flint", "ultra"));
+
+    try std.testing.expectEqualStrings("off", chatCompactionOrWireEffort("nanoattention", "flint", "medium", true));
+    try std.testing.expectEqualStrings("low", chatCompactionOrWireEffort("nanoattention", "flint", "medium", false));
+    try std.testing.expectEqualStrings("none", chatCompactionOrWireEffort("xiaomi", "mimo-v2.6-pro", "high", true));
+    try std.testing.expectEqualStrings("low", chatCompactionOrWireEffort("omlx", "qwen4", "high", true));
+    try std.testing.expectEqualStrings("low", chatCompactionOrWireEffort("deepseek", "deepseek-v4-pro", "high", true));
+    try std.testing.expectEqualStrings("low", chatCompactionOrWireEffort("zai", "glm-5.3", "high", true));
+
+    try std.testing.expectEqualStrings("low", stepDownForLength("nanoattention", "flint", "high").?);
+    try std.testing.expectEqualStrings("none", stepDownForLength("nanoattention", "flint", "low").?);
+    try std.testing.expectEqualStrings("none", stepDownForLength("nanoattention", "flint", "medium").?);
+    try std.testing.expect(stepDownForLength("nanoattention", "flint", "none") == null);
+    try std.testing.expectEqualStrings("none", stepDownForLength("xiaomi", "mimo-v2.6-pro", "high").?);
+    try std.testing.expectEqualStrings("low", stepDownForLength("deepseek", "deepseek-v4-pro", "medium").?);
+    try std.testing.expectEqualStrings("low", stepDownForLength("zai", "glm-5.3", "high").?);
+    try std.testing.expectEqualStrings("low", stepDownForLength("openai", "gpt-5.6", "high").?);
+    try std.testing.expect(stepDownForLength("openai", "gpt-5.6", "low") == null);
 }

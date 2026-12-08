@@ -243,7 +243,7 @@
       "login": "api_key",
       "catalog": "openai",
       "sub_login": false,
-      "takes_effort": false
+      "takes_effort": true
     }
   ]
 }
