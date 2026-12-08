@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Offline real-engine regression: the #1686 compaction loop.
 
-A codex (Responses) history carries multi-megabyte `reasoning` ciphertext.
+A Responses history carries multi-megabyte `reasoning` ciphertext.
 The provider counts the whole request well inside the context window, but
 graff's local byte/4 estimate of that ciphertext read far over it, so the
 meter forced a server compaction on every turn — each compaction/recovery
 cycle restored history, the inflated meter re-triggered, and the session
 looped (18 observed cycles on a live session).
 
-This drives the real binary against the mock codex backend:
+This drives the real binary, signed in to ChatGPT, against the mock Responses backend:
 
 - turn 1 returns a `reasoning` item with a large `encrypted_content` plus
   usage far inside the window;
@@ -27,6 +27,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).parent))
+from chatgpt_signin_fixture import assert_signin, signin_env  # noqa: E402
 from codex_ws_mock import CodexMock  # noqa: E402
 
 BLOB = "A" * 2_400_000  # ~600k tokens at byte/4; the provider counts ~40k
@@ -57,25 +58,20 @@ def events(ordinal: int, with_blob: bool, is_compact: bool = False) -> list[dict
     return out
 
 
-def seed(root: Path) -> Path:
+def seed(root: Path) -> None:
     sessions = root / ".graff" / "sessions"
     sessions.mkdir(parents=True)
+    # A session saved under `codex` resumes on the ChatGPT sign-in (ADR 0400).
     (sessions / "meterloop.session.json").write_text(json.dumps({
         "provider": "codex", "model": "gpt-6-astra",
         "messages": [{"role": "user", "content": "seed-context-fixture"}],
     }))
-    auth = root / "codex-home"
-    auth.mkdir()
-    (auth / "auth.json").write_text(json.dumps({"tokens": {
-        "access_token": "local-regression-token", "account_id": "local-fixture",
-    }}))
     settings = root / ".harness"
     settings.mkdir()
     (settings / "settings.json").write_text(json.dumps({
         "ai_title": False, "session_recap": False,
     }))
     (root / "mcp.json").write_text('{"mcpServers":{}}')
-    return auth
 
 
 def meter_from_traces(root: Path) -> list[int]:
@@ -105,13 +101,12 @@ def run(binary: str, ws_mode: str = "off") -> dict:
 
     with tempfile.TemporaryDirectory(prefix="graff-meter-loop-") as tmp:
         root = Path(tmp)
-        auth = seed(root)
+        seed(root)
         mock = CodexMock(events_for_request=reply)
         port = mock.start()
         env = {k: v for k, v in os.environ.items()
                if not k.endswith("_API_KEY") and not k.startswith(("GRAFF_", "CODEX_"))}
-        env.update(HOME=tmp, CODEX_HOME=str(auth), CODEGRAFF_API_KEY="local-fixture",
-                   GRAFF_CODEX_URL=f"http://127.0.0.1:{port}/backend-api/codex/responses",
+        env.update(HOME=tmp, CODEGRAFF_API_KEY="local-fixture", **signin_env(tmp, port),
                    GRAFF_CODEX_WS=ws_mode, GRAFF_NO_TELEMETRY="1", GRAFF_FLEET="off",
                    GRAFF_MEM_DEBUG="1",
                    GRAFF_MCP_CONFIG=str(root / "mcp.json"), GRAFF_NO_CODEDB_GUARD="1")
@@ -123,13 +118,15 @@ def run(binary: str, ws_mode: str = "off") -> dict:
                 {"type": "user", "text": "post-compact-turn"},
             ))
             result = subprocess.run(
-                [binary, "--model", "codex", "--resume", "meterloop", "--json",
+                [binary, "--model", "chatgpt-new/gpt-6-astra", "--resume", "meterloop", "--json",
                  "--no-telemetry"],
                 input=controls, cwd=tmp, env=env, capture_output=True, text=True,
                 timeout=90)
         finally:
             mock.stop()
         requests = mock.recorded_requests()
+        for request in requests:
+            assert_signin(request)
         mem_events = []
         for line in result.stdout.splitlines():
             try:
@@ -144,6 +141,7 @@ def run(binary: str, ws_mode: str = "off") -> dict:
             "stderr": result.stderr,
             "n_requests": len(requests),
             "bodies": [r.body for r in requests],
+            "transports": [r.transport for r in requests],
             "meters": meter_from_traces(root),
             "mem_events": mem_events,
         }
@@ -160,6 +158,7 @@ if __name__ == "__main__":
         # turns 1 and 2 while the server's own count sits inside the window,
         # over HTTP or WebSocket delta chains.
         assert out["n_requests"] == 4, f"ws={ws_mode}: expected 4 requests, got {out['n_requests']}"
+        assert out["transports"][0] == ("ws" if ws_mode == "on" else "sse"), f"ws={ws_mode}: {out['transports']}"
         turn_body, compact_body = out["bodies"][0], out["bodies"][2]
         assert compact_body.get("context_management") == [{"type": "compaction", "compact_threshold": 1000}], (
             f"ws={ws_mode}: expected in-stream compaction request, got {compact_body.get('context_management')}"

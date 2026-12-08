@@ -18,6 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from chatgpt_signin_fixture import assert_signin, signin_env
 from codex_ws_mock import CodexMock
 
 spec = importlib.util.spec_from_file_location(
@@ -26,7 +27,7 @@ spec = importlib.util.spec_from_file_location(
 reload_count = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reload_count)
 Acp, GRAFF, threshold = reload_count.Acp, reload_count.GRAFF, reload_count.threshold
-MODEL = "codex/gpt-5.5"
+MODEL = "chatgpt-new/gpt-6.1-sol"
 BLOB = "C" * 24_000
 RECOVERED = "recovered-opaque-state"
 ANSWER = "fixture answer received"
@@ -77,14 +78,10 @@ def fixture(tmp, port):
     (home / ".harness").mkdir(parents=True)
     (home / ".harness" / "settings.json").write_text(json.dumps({"ai_title": False, "skills": {"codedbpro": False}}))
     (tmp / "mcp.json").write_text('{"mcpServers":{}}')
-    codex_home = home / "codex"
-    codex_home.mkdir()
-    (codex_home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "mock", "account_id": "acct"}}))
     unset = [k for k in os.environ if k.endswith("_API_KEY") or k.startswith(("GRAFF_", "CODEX_", "HARNESS_"))]
     env = {"HOME": str(home), "NO_COLOR": "1", "GRAFF_FLEET": "off", "GRAFF_NO_TELEMETRY": "1",
            "GRAFF_LEARN_AUTO": "off", "GRAFF_BEHAVIOR_UPLOAD": "off", "GRAFF_MCP_CONFIG": str(tmp / "mcp.json"),
-           "GRAFF_FLAKE_RETRY_MS": "10", "CODEX_HOME": str(codex_home), "GRAFF_CODEX_WS": "off",
-           "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses"}
+           "GRAFF_FLAKE_RETRY_MS": "10", "GRAFF_CODEX_WS": "off", **signin_env(home, port, access_token="mock")}
     return cwd, env, [k for k in unset if k not in env]
 
 
@@ -99,6 +96,8 @@ def run_case(label, mock, script, prompt, window, mode):
     ended = len(mock.recorded_requests())
     time.sleep(0.3)
     sent = mock.recorded_requests()[before:]
+    for q in sent:
+        assert_signin(q, "mock")
     n_force = sum(forced(q) for q in sent)
     n_answer = len(sent) - n_force
     print(f"{label} {mode}: {n_force} forced-compaction + {n_answer} answer attempts; {len(sent) - (ended - before)} after prompt settled", flush=True)

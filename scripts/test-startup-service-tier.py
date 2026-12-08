@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from chatgpt_signin_fixture import assert_signin, signin_env
 from codex_ws_mock import CodexMock, REPLY_TEXT
 
 
@@ -18,11 +19,6 @@ def main() -> None:
     try:
         with tempfile.TemporaryDirectory(prefix="graff-startup-tier-") as tmp:
             cwd = Path(tmp)
-            codex_home = cwd / "codex"
-            codex_home.mkdir()
-            (codex_home / "auth.json").write_text(
-                json.dumps({"tokens": {"access_token": "mock", "account_id": "mock"}})
-            )
             settings = cwd / ".harness" / "settings.json"
             settings.parent.mkdir()
             settings.write_text(
@@ -32,8 +28,8 @@ def main() -> None:
             env = {
                 "PATH": os.environ.get("PATH", ""),
                 "HOME": tmp,
-                "CODEX_HOME": str(codex_home),
-                "GRAFF_CODEX_URL": f"http://127.0.0.1:{port}/backend-api/codex/responses",
+                # `codex/...` below is the ChatGPT sign-in's alias (ADR 0400).
+                **signin_env(tmp, port),
                 "GRAFF_CODEX_WS": "off",
                 "GRAFF_FLEET": "off",
                 "GRAFF_NO_TELEMETRY": "1",
@@ -59,6 +55,7 @@ def main() -> None:
                 requests = mock.recorded_requests()[before:]
                 assert len(requests) == 1, len(requests)
                 assert requests[0].transport == "sse", requests[0].transport
+                assert_signin(requests[0])
                 body = requests[0].body
                 assert body["model"] == "gpt-6.2-sol", body["model"]
                 if wire_tier is None:
@@ -79,7 +76,8 @@ def main() -> None:
                 (("--service-tier",), "needs default, fast, or ultrafast"),
                 (("--service-tier", "turbo"), "needs default, fast, or ultrafast"),
                 (("--model", "codex/gpt-5.5", "--service-tier", "ultrafast"),
-                 "is unavailable for codex/gpt-5.5"),
+                 # The alias resolves before the check, so the error names the sign-in.
+                 "is unavailable for chatgpt-new/gpt-5.5"),
             ):
                 result = invoke("-p", "hello", *flags)
                 assert result.returncode != 0 and error in result.stderr, result

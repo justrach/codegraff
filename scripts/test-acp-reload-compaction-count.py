@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """#1686: a reloaded ACP session keeps the provider's count of its compaction state.
 
-For each first-party OpenAI Responses route (codex over SSE, chatgpt-new over
-its default WebSocket transport), against a scripted loopback mock:
+For the ChatGPT sign-in, named two ways and over both transports (as `codex/`,
+its alias since ADR 0400, over SSE; as `chatgpt-new/` over its default
+WebSocket transport), against a scripted loopback mock:
 
 1. process A: the first reply carries an 8 MB opaque compaction item and the
    mock reports 80,000 input tokens; one warm follow-up lets graff count it;
@@ -27,6 +28,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+from chatgpt_signin_fixture import assert_signin, signin_env  # noqa: E402
 from codex_ws_mock import CodexMock  # noqa: E402
 
 GRAFF = Path(sys.argv[1] if len(sys.argv) > 1 else REPO / "zig-out/bin/graff").resolve()
@@ -152,21 +154,12 @@ def setup(route, state, tmp, port, extra_env=None):
     env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY") and not k.startswith(("GRAFF_", "CODEX_", "HARNESS_"))}
     env.update(HOME=str(home), NO_COLOR="1", GRAFF_FLEET="off", GRAFF_NO_TELEMETRY="1", GRAFF_LEARN_AUTO="off",
                GRAFF_BEHAVIOR_UPLOAD="off", GRAFF_MCP_CONFIG=str(tmp / "mcp.json"))
+    env.update(signin_env(home, port, access_token="mock"))
     if route == "codex":
-        codex_home = home / "codex"
-        codex_home.mkdir()
-        (codex_home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "mock", "account_id": "acct"}}))
-        env.update(CODEX_HOME=str(codex_home), GRAFF_CODEX_WS="off",
-                   GRAFF_CODEX_URL=f"http://127.0.0.1:{port}/backend-api/codex/responses")
-        model = "codex/gpt-5.5"
+        # The alias, over SSE: the same sign-in, as a saved `codex` pin names it.
+        env.update(GRAFF_CODEX_WS="off")
+        model = "codex/gpt-6.1-sol"
     else:
-        creds = home / ".graff" / "credentials"
-        creds.mkdir(parents=True, mode=0o700)
-        record = creds / "chatgpt-new.json"
-        record.write_text(json.dumps({"access_token": "mock", "scopes": ["chatgpt.tokens.use.direct"],
-                                      "expires_at": int(time.time()) + 86_400}))
-        record.chmod(0o600)
-        env.update(GRAFF_CHATGPT_URL=f"http://127.0.0.1:{port}/v1/responses")
         model = "chatgpt-new/gpt-6.1-sol"
     env.update(extra_env or {})
     return cwd, env, model
@@ -224,6 +217,8 @@ def run(route, state, tmp):
         assert not any(threshold(q.body) == 1000 for q in after), f"{route}/{state}: reload forced a compaction"
         assert len(after) == 1, f"{route}/{state}: {len(after)} requests after reload"
         for q in mock.recorded_requests():
+            assert_signin(q, "mock")
+            assert q.transport == ("sse" if route == "codex" else "ws"), (route, q.ordinal, q.transport)
             assert q.body.get("store") is False, (route, q.ordinal, q.body.get("store"))
             for item in q.body.get("input") or []:
                 if isinstance(item, dict) and item.get("type") == "compaction":

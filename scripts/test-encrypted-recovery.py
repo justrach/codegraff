@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+from chatgpt_signin_fixture import assert_signin, signin_env
 from codex_ws_mock import CodexMock, turn_events
 
 
@@ -36,18 +37,12 @@ def seed(root, with_checkpoint):
             "before": before, "window": window,
         }))
         (folder / (blob + ".json")).chmod(0o600)
-    auth = root / "codex-home"
-    auth.mkdir()
-    (auth / "auth.json").write_text(json.dumps({"tokens": {
-        "access_token": "local-regression-token", "account_id": "local-fixture",
-    }}))
     settings = root / ".harness"
     settings.mkdir()
     (settings / "settings.json").write_text(json.dumps({
         "ai_title": False, "session_recap": False,
     }))
     (root / "mcp.json").write_text('{"mcpServers":{}}')
-    return auth
 
 
 def run(binary, with_checkpoint, create_checkpoint=False):
@@ -68,7 +63,7 @@ def run(binary, with_checkpoint, create_checkpoint=False):
 
     with tempfile.TemporaryDirectory(prefix="graff-encrypted-recovery-") as tmp:
         root = Path(tmp)
-        auth = seed(root, with_checkpoint and not create_checkpoint)
+        seed(root, with_checkpoint and not create_checkpoint)
         if create_checkpoint:
             session_file = root / ".graff/sessions/recovery.session.json"
             session = json.loads(session_file.read_text())
@@ -78,12 +73,14 @@ def run(binary, with_checkpoint, create_checkpoint=False):
         port = mock.start()
         env = {k: v for k, v in os.environ.items()
                if not k.endswith("_API_KEY") and not k.startswith(("GRAFF_", "CODEX_"))}
-        env.update(HOME=tmp, CODEX_HOME=str(auth), CODEGRAFF_API_KEY="local-fixture",
-                   GRAFF_CODEX_URL=f"http://127.0.0.1:{port}/backend-api/codex/responses",
+        # The saved session and --model both say codex: the ChatGPT sign-in's
+        # alias (ADR 0400). The model is named so the resumed turn stays on the
+        # session's model and sends its saved compaction item as is.
+        env.update(HOME=tmp, CODEGRAFF_API_KEY="local-fixture", **signin_env(tmp, port),
                    GRAFF_CODEX_WS="off", GRAFF_NO_TELEMETRY="1", GRAFF_FLEET="off",
                    GRAFF_MCP_CONFIG=str(root / "mcp.json"), GRAFF_NO_CODEDB_GUARD="1")
         try:
-            args = [binary, "--model", "codex", "--resume", "recovery", "--json", "--no-telemetry"]
+            args = [binary, "--model", "codex/gpt-6-astra", "--resume", "recovery", "--json", "--no-telemetry"]
             prompt = "Continue the exact retained conversation."
             controls = None
             if create_checkpoint:
@@ -95,6 +92,8 @@ def run(binary, with_checkpoint, create_checkpoint=False):
         finally:
             mock.stop()
         requests = mock.recorded_requests()
+        for request in requests:
+            assert_signin(request)
         if with_checkpoint:
             assert result.returncode == 0, result.stderr + result.stdout
             assert "recovered-exact-history" in result.stdout, result.stdout
