@@ -121,6 +121,7 @@ pub const ToolCtx = struct {
     provider: Provider,
     parent_tool_call_id: []const u8 = "",
     call_seq: u32 = std.math.maxInt(u32), // #1866: this call's position in its tool batch; orders the images the batch stages
+    image_sink: ?*@import("image_inbox.zig").Sink = null, // per-agent tool image destination; null falls back to registry.pending_images
     jev_effort_pending: ?*@import("jev_effort_state.zig").Pending = null,
     subagent_provider: ?Provider = null,
     subagent_cross_provider: bool = false,
