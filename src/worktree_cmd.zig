@@ -325,6 +325,9 @@ fn runTo(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u8, out
     if (std.mem.eql(u8, action, "prune")) {
         // `unused` is the explicit stale-checkout sweep (#1118). Bare prune
         // still only drops registrations unless an age window is named.
+        // ADR 0401: build output inside idle trees, never the trees.
+        for (args[1..]) |a| if (std.mem.eql(u8, std.mem.trimStart(u8, a, "-"), "caches"))
+            return @import("worktree_cache_auto.zig").command(gpa, io, arena, out, args[1..]);
         if (args.len > 1 and std.mem.eql(u8, args[1], "unused")) {
             const n = @import("worktree_reap.zig").orphans(gpa, io, arena, ".");
             const m = @import("worktree_reap.zig").mergedPulls(gpa, io, arena, ".");
@@ -339,7 +342,7 @@ fn runTo(gpa: Allocator, io: Io, arena: Allocator, args: []const []const u8, out
     try out.print("✗ unknown worktree command '{s}' — " ++ actions_usage ++ "\n", .{action});
 }
 
-const actions_usage = "use: graff worktree list | create <name> [base] | run <name> | update <name> | land <name> | archive <name> | merge <name> | remove <name> --discard | gc | prune [older-than <days>]";
+const actions_usage = "use: graff worktree list | create <name> [base] | run <name> | update <name> | land <name> | archive <name> | merge <name> | remove <name> --discard | gc | prune [older-than <days>] | prune --caches [--older-than <days>] [--dry-run]";
 
 test "land source gate preserves untracked staged and unstaged work and fails closed" {
     const gpa = std.testing.allocator;
@@ -384,6 +387,11 @@ test "land source gate preserves untracked staged and unstaged work and fails cl
 test { // split-out module: unreferenced, its tests silently never run
     _ = worktree_prune;
     _ = @import("worktree_reap.zig");
+    _ = @import("worktree_cache_auto.zig"); // ADR 0401
+    _ = @import("worktree_cache_sweep.zig");
+    _ = @import("worktree_cache_walk.zig");
+    _ = @import("zig_cache_share.zig");
+    _ = @import("worktree_cache_tests.zig");
 }
 
 test "exitCode: refusals and usage fail, kept is a no-op, success is zero" {

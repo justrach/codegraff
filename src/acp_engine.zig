@@ -356,6 +356,7 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         // must already see their tools. Runtime connection failures stay soft.
         if (d.workspace) |env| acp_workspace.adopt(env, arena, req.params) catch |err|
             return respondError(w, req, -32602, acp_workspace.errorText(err));
+        if (d.workspace) |env| @import("worktree_cache_auto.zig").startIfArmed(env.io); // ADR 0401: cwd settled
         if (v2.on()) {
             const options = configOptions(d, arena) catch |err| return respondError(w, req, err_internal, @errorName(err));
             const commands = try @import("acp_t3.zig").commands(arena, proto.slashCommands());

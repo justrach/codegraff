@@ -344,7 +344,11 @@ fn ownerActive(owner: worktree_lease.Owner, identity: []const u8, probe: @import
 /// Unlike the startup warning, deletion treats a legacy live PID as occupied.
 /// Read without pruning the registry; an unreadable registry cannot prove safety.
 fn registeredOwner(io: Io, arena: Allocator, identity: []const u8) bool {
-    const home = @import("job_registry.zig").home;
+    return registeredOwnerIn(io, arena, @import("job_registry.zig").home, identity);
+}
+
+/// `registeredOwner` against an explicit home (ADR 0401's cache sweep, tests).
+pub fn registeredOwnerIn(io: Io, arena: Allocator, home: []const u8, identity: []const u8) bool {
     if (home.len == 0) return true;
     const registry = std.fs.path.join(arena, &.{ home, @import("presence.zig").registry_subdir }) catch return true;
     var dir = Io.Dir.cwd().openDir(io, registry, .{ .iterate = true }) catch |err| return err != error.FileNotFound;

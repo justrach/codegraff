@@ -127,6 +127,8 @@ pub fn setupWorktreeAndBanner(
     // worktree-<name> from the remote base and enters it; reuses it if it exists.
     const task_workspace = @import("task_workspace.zig");
     _ = @import("worktree_reap.zig").orphansAtBoot(gpa, io, arena, ".");
+    // ADR 0401: decide here, sweep in the background once the session is ready.
+    @import("worktree_cache_auto.zig").arm(.{ .oneshot = flags.oneshot_prompt != null, .json = main_mod.json_mode and !@import("mcp_boot.zig").isAcp(flags.positionals.items), .toggle = environ_map.get("GRAFF_CACHE_SWEEP"), .days = environ_map.get("GRAFF_CACHE_SWEEP_DAYS") });
     if (flags.worktree_flag) |wt| {
         // POSIX-only: the chdir below goes through libc's `chdir`, which Windows
         // builds don't link. -w is a parallel-agent dev workflow (mac/linux); on

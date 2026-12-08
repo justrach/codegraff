@@ -206,7 +206,7 @@ pub fn run(gpa: Allocator, io: Io, arena: Allocator, from_sub: bool, action: []c
         const n = @import("worktree_reap.zig").orphans(gpa, io, arena, ".");
         const m = @import("worktree_reap.zig").mergedPulls(gpa, io, arena, ".");
         return .{
-            .text = tryText(arena, "cleared {d} idle session tree(s) and {d} merged-PR tree(s). Dirty and unique-commit trees stayed.", .{ n, m }),
+            .text = tryText(arena, "cleared {d} idle session tree(s) and {d} merged-PR tree(s). Dirty and unique-commit trees stayed.{s}", .{ n, m, @import("worktree_cache_auto.zig").gcText(gpa, io, arena) }),
             .is_error = false,
         };
     }
