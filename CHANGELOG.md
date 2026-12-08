@@ -10,6 +10,24 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.98
+
+### Subagents and parallel agents
+
+- Images a tool stages (a `read_file` image or an MCP image result) are delivered to the agent whose tool call produced them; parallel subagents no longer take each other's (#2019). The `read_file` description states the current image limits.
+- When agents sharing a plan hit its quota cap, the parked credential is promoted once and every other agent moves onto it and retries, instead of failing with the quota error (#1975, ADR 0386).
+- Five data races on state shared between agent threads are fixed: the folded-tool loaded set, Retry-After (now per agent), the read-miss tracker, the serve session sequence number, and an ACP steer arriving as a turn ends (#1977).
+- Three races found under ThreadSanitizer are fixed: the ACP inbox end-of-input flag, the MCP schema sequence, and the subagent ledger fingerprint (#1974).
+
+### Line REPL
+
+- Stdout has one writer in the interactive line REPL: tool pulses, MCP progress lines, the steering echo and `/debug` output are queued and written at a row start, so they no longer land inside the streamed answer or corrupt the writer (#1978, ADR 0388).
+
+### Build and tests
+
+- `src/checked.zig` adds checked handles and value-owning locks for new shared state, with opt-in `-Dguard-tests` and `-Dsanitize-thread` test modes (#1965, ADR 0385). Both are off in CI.
+- `zig build graff-tsan -Dsanitize-thread` installs a ThreadSanitizer build of the CLI for the offline integration scripts (#1974). The default binary is unchanged.
+
 ## v0.302.74.97
 
 ### Plan mode
