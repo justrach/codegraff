@@ -262,11 +262,12 @@ pub fn gcText(gpa: Allocator, io: Io, arena: Allocator) []const u8 {
 }
 
 test "shouldArm: interactive REPL and ACP only, and the opt-out wins" {
-    try std.testing.expect(shouldArm(.{ .oneshot = false, .json = false }));
+    const on = builtin.os.tag != .windows; // never armed on Windows
+    try std.testing.expectEqual(on, shouldArm(.{ .oneshot = false, .json = false }));
     try std.testing.expect(!shouldArm(.{ .oneshot = true, .json = false }));
     try std.testing.expect(!shouldArm(.{ .oneshot = false, .json = true }));
     try std.testing.expect(!shouldArm(.{ .oneshot = false, .json = false, .toggle = "off" }));
-    try std.testing.expect(shouldArm(.{ .oneshot = false, .json = false, .toggle = "on" }));
+    try std.testing.expectEqual(on, shouldArm(.{ .oneshot = false, .json = false, .toggle = "on" }));
 }
 
 test "windowFromEnv: three days unless a valid number of days is set" {
