@@ -41,6 +41,8 @@ pub const ExecResult = struct {
     /// Set only when a delegated MCP task reported context/usage metadata
     /// (run_task_meta.zig). Arena-owned like `text`.
     run_task: ?@import("engine_events.zig").RunTaskMeta = null,
+    /// Private image snapshots staged by this call (acp_tool_images.zig).
+    images: []const @import("engine_events.zig").ToolImageMeta = &.{},
 };
 
 pub const AnswerRequest = struct {

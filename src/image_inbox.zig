@@ -138,6 +138,21 @@ pub const Sink = struct {
         defer self.mutex.unlock(io);
         return self.inbox.isEmpty();
     }
+
+    /// Non-destructive copy of every image queued by batch call `seq`,
+    /// preserving arrival order so tool-result streaming can snapshot and
+    /// forward them without disturbing the later model-turn drain.
+    pub fn snapshotForSeqLocked(self: *Sink, io: std.Io, seq: u32, out: *[cap]PendingImage) []const PendingImage {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        var n: usize = 0;
+        for (0..self.inbox.len) |i| {
+            if (self.inbox.seqs[i] != seq) continue;
+            out[n] = self.inbox.items[i];
+            n += 1;
+        }
+        return out[0..n];
+    }
 };
 
 /// The tool error for an image the inbox would not take. It names the limit

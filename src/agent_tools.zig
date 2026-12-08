@@ -175,6 +175,18 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
             results[i] = try self.handleMeta(calls[i]);
         }
     };
+    // Snapshot any tool-staged images into private views before presenting
+    // results so --json and ACP clients can display them immediately.
+    if ((self.out != null or self.sink != null) and !self.tool_images.isEmptyLocked(self.io)) {
+        const ti = @import("acp_tool_images.zig");
+        const home = ti.homeDir(self.registry);
+        if (home.len > 0) {
+            for (results, 0..) |*r, idx| {
+                if (r.is_error or r.images.len > 0) continue;
+                r.images = ti.persistForCall(self.io, self.gpa, self.historyAlloc(), home, &self.tool_images, @intCast(idx));
+            }
+        }
+    }
     // Show a compact ✓/✗ + preview for each non-meta call (no-op for subs).
     for (calls, results) |call, r| self.sayToolResult(call, r);
     try @import("tool_repeat.zig").observe(self, calls, results); // #1706, after display: the notice is for the model
@@ -435,6 +447,7 @@ pub fn sayToolResult(self: *Agent, call: ToolCall, r: ExecResult) void {
         .meta = isMetaName(name),
         .ask_user = std.mem.eql(u8, name, "ask_user"),
         .run_task = r.run_task,
+        .images = r.images,
     };
     const sink = engine_sink.forAgent(self);
     sink.emit(self.io, .{ .tool_result = ev });

@@ -32,7 +32,7 @@ pub const input_schema =
     \\{"type":"object","properties":{"code":{"type":"string","description":"Python 3 source code to run in the persistent session REPL."},"timeout_ms":{"type":["integer","null"],"description":"Optional per-call timeout in milliseconds (1000..300000, default 75000)."},"reset":{"type":["boolean","null"],"description":"Clear all REPL globals before running code (code may be empty when reset is true)."}},"required":["code"],"additionalProperties":false}
 ;
 
-pub const desc = "Execute Python 3 code in a persistent stateful session REPL rooted at the workspace directory. Globals, imports, helper functions, in-memory datasets or models, and working-directory changes persist across calls until reset or session end; stdout/stderr are captured, and a trailing expression's repr() is returned and bound to `_`.";
+pub const desc = "Execute Python 3 code in a persistent stateful session REPL rooted at the workspace directory. Globals, imports, helper functions, in-memory datasets or models, and working-directory changes persist across calls until reset or session end; stdout/stderr are captured, a trailing expression's repr() is returned and bound to `_`, and `view_image(path, label=None)` attaches a local PNG/JPEG/GIF/WebP file for vision inspection on the next turn.";
 
 pub const spec: schema.ToolSpec = .{
     .name = tool_name,
@@ -319,8 +319,40 @@ pub fn execute(ctx: ToolCtx, call_name: []const u8, input: Value) !ToolOutput {
     }
     const ok = if (parsed.object.get("ok")) |v| v == .bool and v.bool else false;
     const text = if (parsed.object.get("output")) |v| (if (v == .string) v.string else "") else "";
-    const out_copy = try ctx.gpa.dupe(u8, text);
     returned = true;
     putWorker(ctx.io, worker);
-    return .{ .text = out_copy, .is_error = !ok };
+    return attachQueuedImages(ctx, parsed.object.get("images"), text, ok);
+}
+
+fn attachQueuedImages(ctx: ToolCtx, maybe_images: ?Value, text: []const u8, ok: bool) !ToolOutput {
+    const arr = switch (maybe_images orelse .null) {
+        .array => |a| a,
+        else => return .{ .text = try ctx.gpa.dupe(u8, text), .is_error = !ok },
+    };
+    if (arr.items.len == 0) return .{ .text = try ctx.gpa.dupe(u8, text), .is_error = !ok };
+    var aw: Io.Writer.Allocating = .init(ctx.gpa);
+    errdefer aw.deinit();
+    try aw.writer.writeAll(text);
+    var any_err = !ok;
+    const read_image = @import("read_image.zig");
+    for (arr.items) |item| {
+        if (item != .object) continue;
+        const abs_path = if (item.object.get("path")) |p| (if (p == .string) p.string else continue) else continue;
+        const label = if (item.object.get("label")) |l| (if (l == .string and l.string.len > 0) l.string else abs_path) else abs_path;
+        const stat = Io.Dir.cwd().statFile(ctx.io, abs_path, .{}) catch {
+            try aw.writer.print("\nImage could not be attached: {s} could not be read.", .{label});
+            any_err = true;
+            continue;
+        };
+        const staged = (try read_image.stage(ctx.gpa, ctx.io, ctx, abs_path, label, stat.size)) orelse {
+            try aw.writer.print("\nImage could not be attached: {s} could not be read.", .{label});
+            any_err = true;
+            continue;
+        };
+        defer ctx.gpa.free(staged.text);
+        if (staged.is_error) any_err = true;
+        if (aw.writer.buffered().len > 0) try aw.writer.writeByte('\n');
+        try aw.writer.writeAll(staged.text);
+    }
+    return .{ .text = try aw.toOwnedSlice(), .is_error = any_err };
 }

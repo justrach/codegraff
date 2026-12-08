@@ -353,3 +353,68 @@ test "unharnessed_mode: precedence, single-tool catalog isolation, live toggle, 
     try std.testing.expect(try acp_unharnessed.set(&live, "off"));
     try std.testing.expect(!unharnessed.enabled());
 }
+
+test "python_repl: view_image stages PNG into Agent.tool_images, survives reset, and streams over ACP" {
+    const io = std.testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    if (python_repl.findPython(io, a) == null) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tiny_png = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0aIDATx\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00IEND\xae\x42\x60\x82";
+    try tmp.dir.writeFile(io, .{ .sub_path = "shot.png", .data = tiny_png });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const ws = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+
+    var reg = @import("mcp.zig").Registry.empty(std.testing.allocator, io);
+    defer reg.deinit();
+    reg.home = ws;
+    var sink: @import("image_inbox.zig").Sink = .{};
+    var pending: @import("jev_effort_state.zig").Pending = .{};
+    var ctx = makeCtx(std.testing.allocator, io, &pending, ws);
+    ctx.registry = &reg;
+    ctx.image_sink = &sink;
+    ctx.call_seq = 0;
+    defer python_repl.stopAll(io);
+
+    const r1 = try runPy(ctx, a, "python", "{\"code\":\"view_image('shot.png', 'Before: hero')\"}");
+    defer std.testing.allocator.free(r1.text);
+    try std.testing.expect(!r1.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, r1.text, "attached to the next model request") != null);
+    try std.testing.expect(!sink.isEmptyLocked(io));
+
+    // Persist snapshot & stream through ACP EventSink.
+    const ti = @import("acp_tool_images.zig");
+    const persisted = ti.persistForCall(io, std.testing.allocator, a, ws, &sink, 0);
+    try std.testing.expectEqual(@as(usize, 1), persisted.len);
+    try std.testing.expectEqualStrings("Before: hero", persisted[0].label);
+
+    const ev_json = try std.json.Stringify.valueAlloc(a, .{
+        .type = "tool_result",
+        .id = "py-1",
+        .name = "python",
+        .is_error = false,
+        .text = r1.text,
+        .images = persisted,
+    }, .{});
+    const parsed_ev = try std.json.parseFromSliceLeaky(Value, a, ev_json, .{});
+    var acp_buf: [8192]u8 = undefined;
+    var acp_w: Io.Writer = .fixed(&acp_buf);
+    var id_buf: [64]u8 = @splat(0);
+    var next_tool: u32 = 0;
+    _ = try @import("acp_stream.zig").translateTrackedIo(&acp_w, "s1", parsed_ev, &id_buf, &next_tool, null, io);
+    const acp_out = acp_w.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, acp_out, "\"type\":\"image\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, acp_out, "\"graff/images\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, acp_out, "Before: hero") != null);
+
+    // view_image survives a REPL namespace reset.
+    var drain_buf: [@import("image_inbox.zig").cap]@import("vision.zig").PendingImage = undefined;
+    _ = sink.drainLocked(io, true, &drain_buf);
+    const r2 = try runPy(ctx, a, "python", "{\"code\":\"view_image('shot.png')\",\"reset\":true}");
+    defer std.testing.allocator.free(r2.text);
+    try std.testing.expect(!r2.is_error);
+    try std.testing.expect(!sink.isEmptyLocked(io));
+}

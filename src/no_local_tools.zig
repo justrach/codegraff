@@ -64,6 +64,7 @@ pub const gated_aliases = [_][]const u8{
     "bash_kill",
     "python_repl",
     "python",
+    "web_qa",
 };
 
 /// A name test only, independent of whether the gate is on, so the comptime
