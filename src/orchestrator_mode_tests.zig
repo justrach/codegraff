@@ -192,6 +192,31 @@ test "shouldPlanAuto skips Q&A and trivial edits, triggers on multi-file tasks, 
     try std.testing.expect(!orchestrator.shouldPlanAuto(&root, multi));
 }
 
+test "a one-shot that names its model keeps the root seat in auto mode (#2011)" {
+    const saved = SavedState.save();
+    defer saved.restore();
+    const saved_pin = orchestrator.seat_pinned;
+    defer orchestrator.seat_pinned = saved_pin;
+    orchestrator.cli_set = false;
+    orchestrator.env_set = false;
+
+    orchestrator.pinSeat(true, true);
+    try std.testing.expect(orchestrator.autoKeepsSeat());
+    // A REPL session with --model, or a one-shot on the default model, still plans.
+    orchestrator.pinSeat(true, false);
+    try std.testing.expect(!orchestrator.autoKeepsSeat());
+    orchestrator.pinSeat(false, true);
+    try std.testing.expect(!orchestrator.autoKeepsSeat());
+
+    // An explicit --orchestrator or GRAFF_ORCHESTRATOR decides instead.
+    orchestrator.pinSeat(true, true);
+    orchestrator.setFromCli(.auto);
+    try std.testing.expect(!orchestrator.autoKeepsSeat());
+    orchestrator.cli_set = false;
+    orchestrator.env_set = true;
+    try std.testing.expect(!orchestrator.autoKeepsSeat());
+}
+
 test "meta-tools append only while handoff_active and enforce phase + solo batch rules" {
     const saved = SavedState.save();
     defer saved.restore();

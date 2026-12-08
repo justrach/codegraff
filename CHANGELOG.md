@@ -10,6 +10,20 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.97
+
+### Plan mode
+
+- In plan mode and the orchestrator's planning phase, a foreground shell command the read-only list does not recognise runs under the read-only sandbox instead of being refused (#2016, fixes #2009, ADR 0399). It has no network and can write only in one private scratch directory, which is also its `TMPDIR`. On macOS it also cannot signal outside processes, send Apple events, or launch `open`, `launchctl` or `osascript`. Background commands are still refused, and without a sandbox the list remains the gate.
+
+### Orchestrator
+
+- A one-shot run that names its model with `--model` keeps the root on that model: the automatic plan step and handoff to the executor are skipped (#2017, fixes #2011, ADR 0398). An explicit `--orchestrator` flag or environment setting still takes precedence.
+
+### Models
+
+- `nanoattention/qwen4-35b-a3b` is a built-in local model with a 32,768-token default context that `GRAFF_CONTEXT` can raise to match the local server (#2015).
+
 ## v0.302.74.96
 
 ### Tools

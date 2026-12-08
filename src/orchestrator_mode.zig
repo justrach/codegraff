@@ -81,6 +81,20 @@ pub var g_executor_seat: bool = false;
 /// by the turn's outcome record after the hand-off state is torn down.
 pub var g_handoff_unexecuted: bool = false;
 
+/// A one-shot named its model with `--model`: auto mode keeps the root on that
+/// seat instead of planning and handing off to a cheaper one (#2011). An
+/// explicit `--orchestrator` or `GRAFF_ORCHESTRATOR` still decides.
+pub var seat_pinned: bool = false;
+
+pub fn pinSeat(model_named: bool, one_shot: bool) void {
+    seat_pinned = model_named and one_shot;
+}
+
+/// Auto mode leaves this turn on the root seat because the user chose it.
+pub fn autoKeepsSeat() bool {
+    return seat_pinned and !cli_set and !env_set;
+}
+
 pub fn setFromCli(mode: Mode) void {
     g_mode = mode;
     cli_set = true;
