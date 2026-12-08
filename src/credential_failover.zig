@@ -18,6 +18,12 @@
 //! rest of the session and says so. It never silently drifts back: re-testing
 //! an exhausted plan mid-run would spend real money discovering that it is
 //! still exhausted, and the user needs to know their billing changed anyway.
+//!
+//! ONE PROMOTION, EVERY AGENT FOLLOWS IT. A parent and its subagents share the
+//! plan, so they hit its cap together. The first promotes; every other agent
+//! whose plan request then hits the cap moves onto the credential that is now
+//! active (handOver) rather than failing. An agent already on that credential
+//! is not handed it again, so a spent fallback fails as before (ADR 0386).
 
 const std = @import("std");
 
@@ -39,6 +45,9 @@ const Table = struct {
     value: [n_providers]?[]const u8 = @splat(null),
     source: [n_providers]Keys.CredentialSource = @splat(.none),
     promoted: [n_providers]bool = @splat(false),
+    /// Promotions so far, for the life of the process (a re-park after a fresh
+    /// sign-in can allow another).
+    promotions: [n_providers]u32 = @splat(0),
 
     fn park(t: *Table, i: usize, value: []const u8, source: Keys.CredentialSource) void {
         t.value[i] = value;
@@ -100,14 +109,37 @@ pub const Promotion = struct { key: []const u8, source: Keys.CredentialSource };
 /// null when there is nothing parked or the handoff already happened, so the
 /// caller falls through to its normal error path rather than looping.
 pub fn promote(provider_id: []const u8) ?Promotion {
+    const h = handOver(provider_id, null) orelse return null;
+    return if (h.first) h.promotion else null;
+}
+
+pub fn promotionCount(provider_id: []const u8) u32 {
+    const i = indexOf(provider_id) orelse return 0;
+    const t = g_table.lock();
+    defer t.release();
+    return t.get().promotions[i];
+}
+
+/// `first` is true for the one caller that made the promotion.
+pub const Handover = struct { promotion: Promotion, first: bool };
+
+/// The credential an agent whose plan hit its cap should retry on: the parked
+/// one, promoted now if no other agent has promoted it yet, or the one already
+/// promoted. Null when nothing is parked, or when `current` (the agent's key)
+/// already is that credential, so a spent fallback is never handed out again.
+pub fn handOver(provider_id: []const u8, current: ?[]const u8) ?Handover {
     const i = indexOf(provider_id) orelse return null;
     const g = g_table.lock();
     defer g.release();
     const t = g.get();
-    if (t.promoted[i]) return null;
     const key = t.value[i] orelse return null;
-    t.promoted[i] = true;
-    return .{ .key = key, .source = t.source[i] };
+    if (current) |c| if (std.mem.eql(u8, key, c)) return null;
+    const first = !t.promoted[i];
+    if (first) {
+        t.promoted[i] = true;
+        t.promotions[i] += 1;
+    }
+    return .{ .promotion = .{ .key = key, .source = t.source[i] }, .first = first };
 }
 
 /// Seat `spec` on its PLAN when one exists, parking whatever metered
@@ -169,6 +201,7 @@ pub fn loadMissingAndPlans(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Al
 
 test {
     _ = @import("session_load_plan_tests.zig"); // #1556
+    _ = @import("credential_failover_siblings_tests.zig");
 }
 
 /// Test-only: the table is process-global, like the key store it mirrors.

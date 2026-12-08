@@ -49,15 +49,31 @@ pub const Withdrawn = struct { qualified_name: []const u8, server: []const u8, r
 
 const restart_hint = "Inspect /mcp; `/mcp reconnect <server>` starts it again without a new session, then reload its tool schemas.";
 
+/// Where a call's staged images go (#2019). With a `sink` they go to that
+/// agent's inbox at `seq`, and the shared `Registry.results` inbox is not
+/// touched; without one they go to the shared inbox as before.
+pub const CallTarget = struct {
+    seq: u32 = @import("image_inbox.zig").unsequenced,
+    sink: ?*@import("image_inbox.zig").Sink = null,
+    supports_vision: ?bool = null,
+};
+
 /// Holds only the called server's call lock, for the whole round trip
 /// (ADR 0387). Never replay a possibly executed call.
 pub fn call(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, seq: u32, turn: ?*@import("nanocua_turn.zig").Turn) !CallResult {
+    return callFor(reg, out_alloc, qualified, input, turn, .{ .seq = seq });
+}
+
+/// `call` that stages any returned MCP images into `target.sink` with the
+/// explicit `target.seq` and `target.supports_vision`, instead of the shared
+/// registry inbox. Same locking as `call`.
+pub fn callFor(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, turn: ?*@import("nanocua_turn.zig").Turn, target: CallTarget) !CallResult {
     if (@import("hard_policy_gate.zig").exec(.{ .gpa = out_alloc, .io = reg.io, .client = undefined, .provider = undefined, .registry = reg, .from_sub = false, .approvals = null, .tracer = null }, .{ .id = "policy", .name = qualified, .input = input })) |blocked|
         return .{ .text = blocked.text, .is_error = true };
-    const target = lockTarget(reg, qualified) orelse return notRegistered(reg, out_alloc, qualified);
-    defer target.held.release(reg.io);
-    const server = target.held.server;
-    return invoke(reg, out_alloc, qualified, target.tool, server, input, seq, turn) catch |err| switch (err) {
+    const locked = lockTarget(reg, qualified) orelse return notRegistered(reg, out_alloc, qualified);
+    defer locked.held.release(reg.io);
+    const server = locked.held.server;
+    return invoke(reg, out_alloc, qualified, locked.tool, server, input, turn, target) catch |err| switch (err) {
         error.McpClosed, error.ReadFailed, error.WriteFailed, error.BrokenPipe, error.ConnectionResetByPeer => blk: {
             if (try @import("mcp_restart.zig").closeForRestart(reg, out_alloc, server, @errorName(err))) |text| break :blk .{ .text = text, .is_error = true };
             try @import("mcp_registry_state.zig").withdraw(reg, server, qualified, @errorName(err));
@@ -180,7 +196,7 @@ pub fn unavailableLoad(reg: *Registry, a: Allocator, input: Value) ?[]const u8 {
 }
 
 /// `registered` is `tool`'s server, its call lock held by the caller.
-fn invoke(reg: *Registry, out_alloc: Allocator, qualified: []const u8, tool: Tool, registered: *Server, input: Value, seq: u32, turn: ?*@import("nanocua_turn.zig").Turn) !CallResult {
+fn invoke(reg: *Registry, out_alloc: Allocator, qualified: []const u8, tool: Tool, registered: *Server, input: Value, turn: ?*@import("nanocua_turn.zig").Turn, target: CallTarget) !CallResult {
     const server = if (registered.nanocua_command) |command| scoped: {
         const scope = turn orelse return .{
             .text = try out_alloc.dupe(u8, "Bundled NanoCUA tools require an active Graff turn."),
@@ -272,21 +288,34 @@ fn invoke(reg: *Registry, out_alloc: Allocator, qualified: []const u8, tool: Too
         @import("mcp_apps.zig").snapshot(reg.io, response_alloc, reg.home, server, uri, input, result_val) catch null
     else
         null;
-    const results = reg.results.lock(reg.io); // in-memory only: staged images, the app path
-    defer results.release(reg.io);
     if (tool.ui_resource_uri != null) {
         if (app_path) |p| {
-            results.get().last_app_path = try reg.arena().dupe(u8, p);
+            const dup = try reg.arena().dupe(u8, p);
+            {
+                const results = reg.results.lock(reg.io); // in-memory only: the app path
+                defer results.release(reg.io);
+                results.get().last_app_path = dup;
+            }
             try ow.writer.print("[MCP app]({s}) — saved interactive result; /mcp apps opens it in a browser.\n", .{p});
         } else try ow.writer.writeAll("[MCP app view unavailable; ordinary tool output follows.]\n");
     }
-    const structured_range = try renderResult(&ow.writer, result, .{
-        .arena = reg.arena(),
-        .inbox = &results.get().pending_images,
-        .seq = seq,
-        .label = qualified,
-        .supports_vision = results.get().vision_capable,
-    }, response_alloc);
+    var stage: @import("mcp_content.zig").Stage = .{ .arena = reg.arena(), .sink = target.sink, .io = reg.io, .seq = target.seq, .label = qualified, .supports_vision = false };
+    const structured_range = if (target.sink != null) per_agent: {
+        // #2019: the agent's own inbox (its own leaf lock); the shared
+        // staged results are neither read for images nor written.
+        stage.supports_vision = target.supports_vision orelse vision: {
+            const results = reg.results.lock(reg.io);
+            defer results.release(reg.io);
+            break :vision results.get().vision_capable;
+        };
+        break :per_agent try renderResult(&ow.writer, result, stage, response_alloc);
+    } else shared: {
+        const results = reg.results.lock(reg.io); // in-memory only: staged images
+        defer results.release(reg.io);
+        stage.inbox = &results.get().pending_images;
+        stage.supports_vision = target.supports_vision orelse results.get().vision_capable;
+        break :shared try renderResult(&ow.writer, result, stage, response_alloc);
+    };
     const text = try ow.toOwnedSlice();
     return .{ .text = text, .is_error = is_error, .run_task = run_task, .structured_text = if (structured_range) |range| text[range.start..range.end] else null };
 }

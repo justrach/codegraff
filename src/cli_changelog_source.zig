@@ -6,6 +6,23 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.98
+    \\  • Parallel subagents each get their own tool images; they no longer take each other's screenshots (#2019).
+    \\  • Agents sharing a plan all move to the fallback credential when the plan hits its cap (#1975).
+    \\  • Line REPL: tool and progress notices no longer land inside the streamed answer (#1978).
+    \\  • Eight data races between agent threads fixed (#1977, #1974).
+    \\
+    \\0.302.74.97
+    \\  • Plan mode runs shell commands it does not recognise under the read-only sandbox instead of refusing them (#2016).
+    \\  • A one-shot with --model stays on that model; no automatic plan step or handoff (#2017).
+    \\  • nanoattention/qwen4-35b-a3b is a built-in local model (#2015).
+    \\
+    \\0.302.74.96
+    \\  • read_file opens screenshots saved to a temp directory, so agents and subagents can look at what they rendered (#2013).
+    \\  • Claude Agent: an image from a tool batch arrives even when another call in the batch failed (#2013).
+    \\  • A ChatGPT sign-in is used for bare model ids an OpenAI key also serves; chatgpt/<model> names the plan (#1990).
+    \\  • /effort accepts off and minimal (#2008).
+    \\
     \\0.302.74.95
     \\  • Plan mode accepts read-only git -C <dir> status, diff, log and show; a directory outside the project still needs read approval (#2002).
     \\  • A hand-off whose executor replies without calling a tool is no longer recorded as executed and verified (#2001).

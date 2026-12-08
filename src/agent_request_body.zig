@@ -23,7 +23,8 @@ pub fn responsesOutputLimit(self: *const Agent) u32 {
 }
 
 pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: bool, stream_usage: bool) ![]u8 {
-    if (self.reasoning == .none and !@import("effort_route.zig").mimoRoute(self.provider.id, self.provider.model)) return error.ReasoningOffUnsupported;
+    const effective_reasoning = self.length_effort_override orelse self.reasoning;
+    if (effective_reasoning == .none and !@import("effort_route.zig").supportsOff(self.provider.id, self.provider.model)) return error.ReasoningOffUnsupported;
     // #695: an EMPTY catalog string means "omit tools" — `""` serialized the malformed `"tools":,` that 400s every provider (0.0.280).
     const tools: ?[]const u8 = if (tools_in) |t| (if (t.len == 0) null else try @import("hard_policy_catalog.zig").filterAgent(self, self.scratchAlloc(), t, self.provider.id, self.registry)) else null;
     var aw: Io.Writer.Allocating = .init(self.gpa);
@@ -44,7 +45,7 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
             const claude = @import("claude_wire.zig"); // ADR 0219
             const is_claude = claude.isClaudeApi(self.provider.id, self.provider.model);
             try s.objectField("max_tokens");
-            try s.write(if (is_claude) claude.maxTokens(self.provider.model, self.reasoning, max_tokens) else max_tokens);
+            try s.write(if (is_claude) claude.maxTokens(self.provider.model, effective_reasoning, max_tokens) else max_tokens);
             if (stream) {
                 try s.objectField("stream");
                 try s.write(true);
@@ -61,7 +62,7 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
                         try s.objectField("thinking");
                         // kimi-code default: keep:"all" on every thinking request (#323; k3 accepts it — verified live).
                         try s.print("{s}", .{"{\"type\":\"enabled\",\"keep\":\"all\"}"});
-                        if (pricing.kimiThinkingEffort(self.provider.model, @tagName(self.reasoning))) |effort| {
+                        if (pricing.kimiThinkingEffort(self.provider.model, @tagName(effective_reasoning))) |effort| {
                             try s.objectField("output_config");
                             try s.beginObject();
                             try s.objectField("effort");
@@ -108,7 +109,7 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
             }
             // Effort rides output_config, in one object with a structured-output
             // format when there is one.
-            const effort: ?[]const u8 = if (is_claude and !self.effort_rejected and claude.takesEffort(self.provider.model)) claude.effortFor(self.provider.model, self.reasoning, self.call_kind) else null;
+            const effort: ?[]const u8 = if (is_claude and !self.effort_rejected and claude.takesEffort(self.provider.model)) claude.effortFor(self.provider.model, effective_reasoning, self.call_kind) else null;
             var effort_written = false;
             if (tools) |t| {
                 try s.objectField("tools");
@@ -200,7 +201,7 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
                 // kimi-code default: keep:"all" on every thinking request (#323).
                 try s.objectField("keep");
                 try s.write("all");
-                if (pricing.kimiThinkingEffort(self.provider.model, @tagName(self.reasoning))) |effort| {
+                if (pricing.kimiThinkingEffort(self.provider.model, @tagName(effective_reasoning))) |effort| {
                     try s.objectField("effort");
                     try s.write(effort);
                 }
@@ -213,7 +214,8 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
             var session_key: [96]u8 = undefined; // #1284: OpenRouter's sticky session + Anthropic breakpoint
             try @import("openrouter_cache.zig").write(&s, self.provider.id, self.provider.model, http_headers.requestCacheKey(self.io, self.label, self, self.provider, &session_key), @import("cache_ttl.zig").control(self));
             // Provider-specific thinking controls and reasoning effort.
-            try @import("zai_wire.zig").writeChatExtras(&s, self.provider.id, self.provider.model, self.sendReasoningEffort(), @import("effort_route.zig").wireEffort(self.provider.id, self.provider.model, @tagName(self.reasoning)));
+            const chat_compact = self.compaction_request and !self.server_compaction_request and !@import("compact_mix.zig").synthSessionEffort();
+            try @import("zai_wire.zig").writeChatExtras(&s, self.provider.id, self.provider.model, self.sendReasoningEffort(), @import("effort_route.zig").chatCompactionOrWireEffort(self.provider.id, self.provider.model, @tagName(effective_reasoning), chat_compact));
             // --output-schema: structured outputs (xAI docs' response_format).
             // A provider that rejected json_schema (#543, deepseek) degrades
             // dsh-style: the tools-off formatting turn carries the schema as a

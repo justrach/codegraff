@@ -77,7 +77,7 @@ test "#867 session save load preserves the loaded catalog and clears legacy sele
     try std.testing.expectEqualStrings(before, root.toolsJson());
     try tmp.dir.writeFile(io, .{ .sub_path = ".graff/sessions/catalog-legacy-867.session.json", .data = "{\"provider\":\"anthropic\",\"model\":\"sonnet\",\"messages\":[]}" });
     try session.loadSession(&root, &keys, arena, "catalog-legacy-867");
-    try std.testing.expectEqual(@as(usize, 0), native.loadedNames().len);
+    try std.testing.expectEqual(@as(usize, 0), native.snapshot().len);
     try std.testing.expectEqual(@import("rlm_spec.zig").available.load(.monotonic), native.listed());
     try std.testing.expect(!gate.isLoaded(tools[0].qualified_name));
     try std.testing.expect(!gate.isLoaded(tools[1].qualified_name));
@@ -128,7 +128,7 @@ test "#867 malformed catalog state resets selections and validates saved names" 
         root.tools_anthropic = "stale";
         const saved = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{});
         try restore(&root, saved.object);
-        try std.testing.expectEqual(@as(usize, 0), native.loadedNames().len);
+        try std.testing.expectEqual(@as(usize, 0), native.snapshot().len);
         try std.testing.expectEqual(@import("rlm_spec.zig").available.load(.monotonic), native.listed());
         try std.testing.expectEqualStrings("", root.tools_anthropic);
         try std.testing.expect(!gate.isLoaded("mcp__missing__tool"));
@@ -136,8 +136,8 @@ test "#867 malformed catalog state resets selections and validates saved names" 
     }
     const saved = try std.json.parseFromSliceLeaky(std.json.Value, arena, "{\"loaded_tools\":{\"native\":[\"webfetch\",7,\"webfetch\",\"unknown-tool\"]}}", .{});
     try restore(&root, saved.object);
-    try std.testing.expectEqual(@as(usize, 1), native.loadedNames().len);
-    try std.testing.expectEqualStrings("webfetch", native.loadedNames()[0]);
+    try std.testing.expectEqual(@as(usize, 1), native.snapshot().len);
+    try std.testing.expectEqualStrings("webfetch", native.snapshot().names_buf[0]);
     const mcp_saved = try std.json.parseFromSliceLeaky(std.json.Value, arena,
         \\{"loaded_tools":{"mcp":["mcp__missing__tool",null,"mcp__fixture__current","mcp__fixture__current"],"schemas":{"mcp__fixture__current":{"saved_schema_867_must_not_render":true}}}}
     , .{});
@@ -157,9 +157,10 @@ fn connected(root: *const Agent) []const Tool {
 pub fn mixFingerprint(root: *const Agent, f: anytype) void {
     const mcp_tools = connected(root); // one catalog snapshot (ADR 0387)
     f.flag(native.listed());
-    for (native.loadedNames()) |name| {
+    const natives = native.snapshot();
+    for (natives.names(), natives.seqs[0..natives.len]) |name, seq| {
         f.text(name);
-        f.num(native.loadSeq(name).?);
+        f.num(seq);
     }
     for (mcp_tools) |tool| {
         if (gate.loadSeq(tool.qualified_name)) |seq| {
@@ -173,8 +174,9 @@ pub fn write(root: *const Agent, s: *std.json.Stringify) !void {
     const mcp_tools = connected(root); // one catalog snapshot (ADR 0387)
     try s.objectField("loaded_tools");
     try s.beginObject();
+    const natives = native.snapshot();
     try s.objectField("native");
-    try s.write(native.loadedNames());
+    try s.write(natives.names());
     try s.objectField("rlm_showcased");
     try s.write(native.listed());
     try s.objectField("mcp");
@@ -202,8 +204,7 @@ pub fn write(root: *const Agent, s: *std.json.Stringify) !void {
     while (true) {
         var next: ?[]const u8 = null;
         var best: usize = std.math.maxInt(usize);
-        for (native.loadedNames()) |name| {
-            const seq = native.loadSeq(name).?;
+        for (natives.names(), natives.seqs[0..natives.len]) |name, seq| {
             if (seq > previous and seq < best) {
                 next = name;
                 best = seq;

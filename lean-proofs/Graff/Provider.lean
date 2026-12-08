@@ -74,7 +74,7 @@ def specs : List Row :=
   , { id := "chatgpt-new", kind := .responses, auth := .bearer,  login := .chatgptBrowser, catalog := .openai, subLogin := true }
   , { id := "codex",      kind := .responses, auth := .bearer,  login := .codexDevice, catalog := .codex, subLogin := true }
   , { id := "claude-agent", kind := .anthropic, auth := .bearer, login := .claudeCli, subLogin := true, takesEffort := true }
-  , { id := "nanoattention", kind := .openai, auth := .bearer, catalog := .openai }
+  , { id := "nanoattention", kind := .openai, auth := .bearer, catalog := .openai, takesEffort := true }
   ]
 
 def ids : List String := specs.map (·.id)

@@ -61,7 +61,7 @@ pub fn suggest(word: []const u8) ?[]const u8 {
 }
 
 pub const commands = [_]Item{
-    .{ .name = "/model", .usage = "/model [<provider>] <name>", .desc = "switch model/provider, fuzzy match (e.g. \"sonnet\", \"opus\"); name a provider to pin the seat" },
+    .{ .name = "/model", .usage = "/model [<provider>] <name>", .desc = "switch model/provider, fuzzy match (e.g. \"sonnet\", \"opus\"); pin with chatgpt/ (ChatGPT plan) or openai/ (API key)" },
     .{ .name = "/models", .usage = "/models [health]", .desc = "list known models: context window, compaction point, provider and what that seat costs (plan/credits/api/local); health shows live state" },
     .{ .name = "/refresh", .usage = "/refresh [models]", .desc = "refresh live model catalogs for all signed-in providers without restarting" },
     .{ .name = "/clear", .desc = "wipe the conversation and start fresh" },

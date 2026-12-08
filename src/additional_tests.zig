@@ -11,6 +11,8 @@ test {
     _ = @import("agent_server_compact_route_tests.zig");
     _ = @import("compaction_quiet_delivery_tests.zig");
     _ = @import("serve_answer.zig");
+    _ = @import("serve_seq.zig"); // a session's tape seq, advanced and polled from different threads
+    _ = @import("http_retry_after.zig"); // #retry-after: per-agent Retry-After
     _ = @import("compact_at.zig");
     _ = @import("client_tags.zig");
     _ = @import("provider_codegraff_tests.zig");

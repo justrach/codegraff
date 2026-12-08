@@ -114,9 +114,13 @@ pub fn consumePromptImages(arena: Allocator, root: *Agent, text: []const u8) !Va
 pub const attached_note = "Attached image.";
 
 pub fn collectRegistry(root: *Agent) void {
-    const reg = root.registry orelse return;
+    const supports_vision = vision.visionCapable(root.provider);
     var buf: [image_inbox.cap]PendingImage = undefined;
-    for (image_inbox.handoff(reg, vision.visionCapable(root.provider), &buf)) |img| stage(root, img);
+    for (root.tool_images.drainLocked(root.io, supports_vision, &buf)) |img| stage(root, img);
+    const reg = root.registry orelse return;
+    if (!root.sub) {
+        for (image_inbox.handoff(reg, supports_vision, &buf)) |img| stage(root, img);
+    }
 }
 
 pub fn flushPending(root: *Agent) !void {
@@ -478,4 +482,44 @@ test "command-staged /image survives an empty composer sync (#702)" {
     _ = retainReferenced(&root, "no chips here");
     try std.testing.expectEqual(@as(u8, 1), root.pending_image_len);
     try std.testing.expectEqualStrings("CMD", root.pending_images[0].b64);
+}
+
+test "collectRegistry drains per-agent tool_images without subagents stealing parent or sibling shots" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var reg = @import("mcp.zig").Registry.empty(a, io);
+    defer reg.deinit();
+    _ = reg.results.unprotected.pending_images.push(.{ .media_type = "image/png", .b64 = "ROOT-LEGACY", .label = "root.png" });
+
+    var sub_a = testAgent(a);
+    sub_a.sub = true;
+    sub_a.registry = &reg;
+    sub_a.provider.kind = .anthropic;
+    sub_a.provider.model = "claude-opus-4-6";
+    _ = sub_a.tool_images.pushLocked(io, .{ .media_type = "image/png", .b64 = "SUB-A", .label = "a.png" }, 0);
+
+    var sub_b = testAgent(a);
+    sub_b.sub = true;
+    sub_b.registry = &reg;
+    sub_b.provider.kind = .anthropic;
+    sub_b.provider.model = "claude-opus-4-6";
+    _ = sub_b.tool_images.pushLocked(io, .{ .media_type = "image/png", .b64 = "SUB-B", .label = "b.png" }, 0);
+
+    collectRegistry(&sub_a);
+    try std.testing.expectEqual(@as(u8, 1), sub_a.pending_image_len);
+    try std.testing.expectEqualStrings("SUB-A", sub_a.pending_images[0].b64);
+    try std.testing.expect(!reg.results.unprotected.pending_images.isEmpty());
+
+    collectRegistry(&sub_b);
+    try std.testing.expectEqual(@as(u8, 1), sub_b.pending_image_len);
+    try std.testing.expectEqualStrings("SUB-B", sub_b.pending_images[0].b64);
+
+    var root = testAgent(a);
+    root.sub = false;
+    root.registry = &reg;
+    root.provider.kind = .anthropic;
+    root.provider.model = "claude-opus-4-6";
+    collectRegistry(&root);
+    try std.testing.expectEqual(@as(u8, 1), root.pending_image_len);
+    try std.testing.expectEqualStrings("ROOT-LEGACY", root.pending_images[0].b64);
 }

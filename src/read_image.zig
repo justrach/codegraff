@@ -129,18 +129,34 @@ fn stageWith(gpa: Allocator, io: Io, ctx: ToolCtx, resolved: []const u8, path: [
     const b64 = try gpa.alloc(u8, enc.calcSize(data.len));
     defer gpa.free(b64);
     _ = enc.encode(b64, data);
-    const results = reg.results.lock(reg.io); // in-memory only; never held across a call (ADR 0387)
-    defer results.release(reg.io);
-    // #1866: every read in a batch is queued, up to the inbox's limits. One
-    // that does not fit is an error the model can act on, not a quiet note.
-    const verdict = results.get().pending_images.admit(b64.len);
-    if (verdict != .queued) return .{ .text = try inbox.refusal(gpa, actual_path, verdict), .is_error = true };
-    const arena = reg.arena();
-    _ = results.get().pending_images.pushAt(.{
-        .media_type = try arena.dupe(u8, sent_type),
-        .b64 = try arena.dupe(u8, b64),
-        .label = try arena.dupe(u8, actual_path),
-    }, ctx.call_seq);
+    if (ctx.image_sink) |sink| {
+        // #2019: the calling agent's own inbox. The registry arena is
+        // thread-safe and frees nothing before deinit (ADR 0387), so the
+        // copies need no registry lock; the sink's own leaf lock orders them.
+        const pre = sink.admitLocked(io, b64.len);
+        if (pre != .queued) return .{ .text = try inbox.refusal(gpa, actual_path, pre), .is_error = true };
+        const arena = reg.arena();
+        const staged: vision.PendingImage = .{
+            .media_type = try arena.dupe(u8, sent_type),
+            .b64 = try arena.dupe(u8, b64),
+            .label = try arena.dupe(u8, actual_path),
+        };
+        const verdict = sink.pushLocked(io, staged, ctx.call_seq);
+        if (verdict != .queued) return .{ .text = try inbox.refusal(gpa, actual_path, verdict), .is_error = true };
+    } else {
+        const results = reg.results.lock(reg.io); // in-memory only; never held across a call (ADR 0387)
+        defer results.release(reg.io);
+        // #1866: every read in a batch is queued, up to the inbox's limits. One
+        // that does not fit is an error the model can act on, not a quiet note.
+        const verdict = results.get().pending_images.admit(b64.len);
+        if (verdict != .queued) return .{ .text = try inbox.refusal(gpa, actual_path, verdict), .is_error = true };
+        const arena = reg.arena();
+        _ = results.get().pending_images.pushAt(.{
+            .media_type = try arena.dupe(u8, sent_type),
+            .b64 = try arena.dupe(u8, b64),
+            .label = try arena.dupe(u8, actual_path),
+        }, ctx.call_seq);
+    }
     switch (turn) {
         .as_is => {},
         .turned => if (!fit.temp) return .{
@@ -179,6 +195,7 @@ test "#1926 native image read rejects PNG with missing IHDR checksum without que
     const file_path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/corrupt.png", .{tmp.sub_path});
     defer a.free(file_path);
     var ctx: ToolCtx = undefined;
+    ctx.image_sink = null;
     ctx.registry = &reg;
     ctx.agent_cwd = null;
     ctx.call_seq = 0;
@@ -216,6 +233,7 @@ test "native image read stages pixels and tool checkpoint sends them without a u
         .registry = &reg,
     };
     var ctx: ToolCtx = undefined;
+    ctx.image_sink = &root.tool_images;
     ctx.registry = &reg;
     ctx.agent_cwd = null;
     ctx.call_seq = 0;
@@ -223,9 +241,9 @@ test "native image read stages pixels and tool checkpoint sends them without a u
     const out = (try stage(a, io, ctx, file_path, "image.PNG", bytes.len)).?;
     defer a.free(out.text);
     try std.testing.expect(!out.is_error);
-    try std.testing.expect(!reg.results.unprotected.pending_images.isEmpty());
+    try std.testing.expect(!root.tool_images.isEmptyLocked(io));
     try @import("turn_checkpoint.zig").afterToolBatch(&root);
-    try std.testing.expect(reg.results.unprotected.pending_images.isEmpty());
+    try std.testing.expect(root.tool_images.isEmptyLocked(io));
     try std.testing.expectEqual(@as(usize, 1), root.messages.items.len);
     const content = root.messages.items[0].object.get("content").?.array.items;
     try std.testing.expectEqualStrings("input_image", content[1].object.get("type").?.string);
@@ -233,7 +251,7 @@ test "native image read stages pixels and tool checkpoint sends them without a u
     const empty = (try stage(a, io, ctx, file_path, "image.PNG", 0)).?;
     defer a.free(empty.text);
     try std.testing.expect(empty.is_error);
-    try std.testing.expect(reg.results.unprotected.pending_images.isEmpty());
+    try std.testing.expect(root.tool_images.isEmptyLocked(io));
 }
 
 test "#1866: two image reads in one tool batch both reach the next model request, named in order" {
@@ -261,6 +279,7 @@ test "#1866: two image reads in one tool batch both reach the next model request
         .registry = &reg,
     };
     var ctx: ToolCtx = undefined;
+    ctx.image_sink = &root.tool_images;
     ctx.registry = &reg;
     ctx.agent_cwd = null;
     ctx.call_seq = 0;
@@ -276,9 +295,9 @@ test "#1866: two image reads in one tool batch both reach the next model request
         try std.testing.expect(!out.is_error);
         try std.testing.expect(std.mem.indexOf(u8, out.text, "attached to the next model request") != null);
     }
-    try std.testing.expectEqual(@as(usize, 2), reg.results.unprotected.pending_images.len);
+    try std.testing.expectEqual(@as(usize, 2), root.tool_images.inbox.len);
     try @import("turn_checkpoint.zig").afterToolBatch(&root);
-    try std.testing.expect(reg.results.unprotected.pending_images.isEmpty());
+    try std.testing.expect(root.tool_images.isEmptyLocked(io));
     try std.testing.expectEqual(@as(usize, 1), root.messages.items.len);
     const content = root.messages.items[0].object.get("content").?.array.items;
     try std.testing.expectEqual(@as(usize, 3), content.len); // the caption, then both images
@@ -288,14 +307,14 @@ test "#1866: two image reads in one tool batch both reach the next model request
     try std.testing.expect(!std.mem.eql(u8, content[1].object.get("image_url").?.string, content[2].object.get("image_url").?.string));
 
     // A full inbox refuses the next read as an error that names the way out.
-    for (0..inbox.cap) |_| _ = reg.results.unprotected.pending_images.push(.{ .media_type = "image/png", .b64 = "x", .label = "x" });
+    for (0..inbox.cap) |_| _ = root.tool_images.pushLocked(io, .{ .media_type = "image/png", .b64 = "x", .label = "x" }, inbox.unsequenced);
     const path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/before.png", .{tmp.sub_path});
     defer a.free(path);
     const refused = (try stage(a, io, ctx, path, "before.png", tiny_png.len)).?;
     defer a.free(refused.text);
     try std.testing.expect(refused.is_error);
     try std.testing.expect(std.mem.indexOf(u8, refused.text, "Read it again in a later tool call") != null);
-    try std.testing.expectEqual(@as(usize, inbox.cap), reg.results.unprotected.pending_images.len);
+    try std.testing.expectEqual(@as(usize, inbox.cap), root.tool_images.inbox.len);
 }
 
 test "#1737: after workspace use, an image in the new tree attaches; one outside both trees is refused" {
@@ -339,6 +358,7 @@ test "#1737: after workspace use, an image in the new tree attaches; one outside
     var reg = @import("mcp.zig").Registry.empty(a, io);
     defer reg.deinit();
     var ctx: ToolCtx = undefined;
+    ctx.image_sink = null;
     ctx.registry = &reg;
     ctx.agent_cwd = null;
     ctx.call_seq = 0;
@@ -388,6 +408,7 @@ test "#1272: an oversize image is downscaled or refused, never queued as-is" {
     const file_path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/big.png", .{tmp.sub_path});
     defer a.free(file_path);
     var ctx: ToolCtx = undefined;
+    ctx.image_sink = null;
     ctx.registry = &reg;
     ctx.agent_cwd = null;
     ctx.call_seq = 0;
@@ -418,6 +439,7 @@ test "#1762: read_image types a WebP named .png by its bytes, and refuses non-ra
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var ctx: ToolCtx = undefined;
+    ctx.image_sink = null;
     ctx.registry = &reg;
     ctx.agent_cwd = null;
     ctx.call_seq = 0;
@@ -467,6 +489,7 @@ test "read_image: a photo stored sideways is sent upright, or the model is told 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var ctx: ToolCtx = undefined;
+    ctx.image_sink = null;
     ctx.registry = &reg;
     ctx.agent_cwd = null;
     ctx.call_seq = 0;
@@ -490,4 +513,47 @@ test "read_image: a photo stored sideways is sent upright, or the model is told 
     try std.testing.expect(!stuck.is_error);
     try std.testing.expect(std.mem.indexOf(u8, stuck.text, "rotate it 90° clockwise") != null);
     try std.testing.expect(!reg.results.unprotected.pending_images.isEmpty());
+}
+
+test "per-agent image_sink isolates parallel sibling reads sharing one mcp.Registry" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var reg = @import("mcp.zig").Registry.empty(a, io);
+    defer reg.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = tiny_png });
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.png", .data = tiny_png });
+    const pa = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/a.png", .{tmp.sub_path});
+    defer a.free(pa);
+    const pb = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/b.png", .{tmp.sub_path});
+    defer a.free(pb);
+
+    var sink_a: inbox.Sink = .{};
+    var sink_b: inbox.Sink = .{};
+    var ctx_a: ToolCtx = undefined;
+    ctx_a.registry = &reg;
+    ctx_a.image_sink = &sink_a;
+    ctx_a.agent_cwd = null;
+    ctx_a.call_seq = 0;
+    ctx_a.provider = .{ .id = "test", .kind = .responses, .auth = .bearer, .url = "", .api_key = "", .model = "gpt-5", .context = 100000 };
+    var ctx_b = ctx_a;
+    ctx_b.image_sink = &sink_b;
+
+    const out_a = (try stage(a, io, ctx_a, pa, "a.png", tiny_png.len)).?;
+    defer a.free(out_a.text);
+    const out_b = (try stage(a, io, ctx_b, pb, "b.png", tiny_png.len)).?;
+    defer a.free(out_b.text);
+    try std.testing.expect(!out_a.is_error and !out_b.is_error);
+    try std.testing.expect(reg.results.unprotected.pending_images.isEmpty());
+
+    var buf_a: [inbox.cap]vision.PendingImage = undefined;
+    const got_a = sink_a.drainLocked(io, true, &buf_a);
+    try std.testing.expectEqual(@as(usize, 1), got_a.len);
+    try std.testing.expectEqualStrings("a.png", got_a[0].label);
+
+    var buf_b: [inbox.cap]vision.PendingImage = undefined;
+    const got_b = sink_b.drainLocked(io, true, &buf_b);
+    try std.testing.expectEqual(@as(usize, 1), got_b.len);
+    try std.testing.expectEqualStrings("b.png", got_b[0].label);
 }

@@ -469,7 +469,14 @@ pub const Registry = struct {
     /// `call` from position `seq` of a tool batch: an image the result
     /// carries is delivered in that call's place (#1866).
     pub fn callAt(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, seq: u32, turn: ?*@import("nanocua_turn.zig").Turn) !@import("mcp_call.zig").CallResult {
-        return @import("mcp_call.zig").call(reg, out_alloc, qualified, input, seq, turn);
+        return reg.callAtFor(out_alloc, qualified, input, seq, turn, null, null);
+    }
+
+    /// Per-agent variant of `callAt` (#2019): MCP image blocks go to `sink`
+    /// at `seq`, judged by `supports_vision`, and the shared staged results
+    /// are left alone. Holds only the target server's call lock (ADR 0387).
+    pub fn callAtFor(reg: *Registry, out_alloc: Allocator, qualified: []const u8, input: Value, seq: u32, turn: ?*@import("nanocua_turn.zig").Turn, sink: ?*@import("image_inbox.zig").Sink, supports_vision: ?bool) !@import("mcp_call.zig").CallResult {
+        return @import("mcp_call.zig").callFor(reg, out_alloc, qualified, input, turn, .{ .seq = seq, .sink = sink, .supports_vision = supports_vision });
     }
 };
 

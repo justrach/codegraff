@@ -290,7 +290,11 @@ test "plan_mode allows stdout pdftotext, quoted rg alternation, read-only gh, an
     for ([_][]const u8{ "pdftotext lecture.pdf out.txt", "gh issue create --title x" }) |cmd| {
         var obj: std.json.ObjectMap = .empty;
         try obj.put(a, "command", .{ .string = cmd });
-        const denied = (try gate.gateTool(&agent, .{ .id = "d1", .name = "bash", .input = .{ .object = obj } })).?;
+        // #2009: with a sandbox these are admitted and the sandbox refuses the write or the network call.
+        const denied = (try gate.gateTool(&agent, .{ .id = "d1", .name = "bash", .input = .{ .object = obj } })) orelse {
+            try std.testing.expect(@import("readonly_sandbox.zig").isAvailable());
+            continue;
+        };
         try std.testing.expect(denied.is_error);
         try std.testing.expect(std.mem.indexOf(u8, denied.text, "read-only") != null);
     }
@@ -429,8 +433,16 @@ test "plan_mode routes git -C <checkout> read queries to scoped external approva
         }
         var commit_obj: std.json.ObjectMap = .empty;
         try commit_obj.put(a, "command", .{ .string = "git -C \"/tmp/My Checkout\" commit -m wip" });
-        const write = (try gate.gateTool(&agent, .{ .id = "g5", .name = "bash", .input = .{ .object = commit_obj } })).?;
-        try std.testing.expect(std.mem.indexOf(u8, write.text, "only read-only commands run") != null);
+        // #2009: with a sandbox the command is admitted and the sandbox refuses the write; without one the gate does.
+        const write = try gate.gateTool(&agent, .{ .id = "g5", .name = "bash", .input = .{ .object = commit_obj } });
+        if (@import("readonly_sandbox.zig").isAvailable()) {
+            try std.testing.expect(write == null);
+        } else try std.testing.expect(std.mem.indexOf(u8, write.?.text, "only read-only commands run") != null);
+        var bg_obj: std.json.ObjectMap = .empty;
+        try bg_obj.put(a, "command", .{ .string = "git -C \"/tmp/My Checkout\" commit -m wip" });
+        try bg_obj.put(a, "run_in_background", .{ .bool = true });
+        const bg = (try gate.gateTool(&agent, .{ .id = "g6", .name = "bash", .input = .{ .object = bg_obj } })).?;
+        try std.testing.expect(std.mem.indexOf(u8, bg.text, "only read-only commands run") != null);
     }
     try std.testing.expectEqual(@as(usize, 2), fixture.calls);
 }

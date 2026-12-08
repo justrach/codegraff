@@ -455,7 +455,10 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
         }
     }
     const server_like = @import("job_class.zig").looksPersistent(cmd);
-    if (bg or !ctx.from_sub) {
+    const ro = @import("readonly_sandbox.zig");
+    // #2009: a plan-phase command the read-only list does not know runs under the sandbox.
+    const plan_sandboxed = !ctx.from_sub and ro.planAdmits(input);
+    if (bg or (!ctx.from_sub and !plan_sandboxed)) {
         var live = exec_bash_stream.Ctx{ .io = io };
         const job = jobs.spawnJobOpts(gpa, io, cmd, .{
             .cwd = ctx.agent_cwd,
@@ -502,10 +505,10 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
     defer prep.cleanup(gpa, io);
     const sh = prep.argv();
     // ADR 0232: a read-only child's command runs under the sandbox; with none, only the allowlist runs.
-    const ro = @import("readonly_sandbox.zig");
+    const read_only = ctx.read_only_shell or plan_sandboxed;
     var sandboxed: ro.Argv = .{};
-    const argv: []const []const u8 = if (!ctx.read_only_shell) sh else ro.build(io, ctx.agent_cwd, cmd, &sandboxed) orelse
-        if (ro.allowlisted(cmd)) sh else return .{ .text = try gpa.dupe(u8, ro.refusal), .is_error = true };
+    const argv: []const []const u8 = if (!read_only) sh else ro.buildScoped(io, ctx.agent_cwd, cmd, &sandboxed, if (plan_sandboxed) .plan else .child) orelse
+        if (ro.allowlisted(cmd)) sh else return .{ .text = try gpa.dupe(u8, if (plan_sandboxed) ro.plan_refusal else ro.refusal), .is_error = true };
     var opts = jobs.toolRunOptions(ctx.agent_cwd);
     if (ctx.subagent_feedback) |fb| opts.acp_child = fb.acp_child;
     var live = exec_bash_stream.Ctx{ .io = io };
@@ -515,7 +518,7 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
     defer gpa.free(run.stdout);
     defer gpa.free(run.stderr);
     var out = try formatCapped(gpa, cmd, run);
-    if (ctx.read_only_shell) if (switch (run.term) {
+    if (read_only) if (switch (run.term) {
         .exited => |code| ro.annotateSandboxDenial(gpa, out.text, code),
         else => null,
     }) |tagged| {

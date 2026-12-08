@@ -10,11 +10,16 @@ const Allocator = std.mem.Allocator;
 
 const vision = @import("vision.zig");
 
-/// Where a staged image goes and what the active model can do with it. The
-/// registry owns the inbox; only the batch handoff can reach the agent.
+/// Where a staged image goes and what the active model can do with it.
+/// Prefer `sink` (per-agent inbox) when set so parallel subagents sharing one
+/// registry never steal or race on each other's images. `inbox` is the shared
+/// registry inbox, used only when there is no `sink`; its caller holds
+/// `Registry.results` (ADR 0387). A call with a sink never touches it.
 pub const Stage = struct {
     arena: Allocator,
-    inbox: *@import("image_inbox.zig").Inbox,
+    inbox: ?*@import("image_inbox.zig").Inbox = null,
+    sink: ?*@import("image_inbox.zig").Sink = null,
+    io: ?Io = null,
     /// The staging call's position in its tool batch.
     seq: u32 = @import("image_inbox.zig").unsequenced,
     label: []const u8,
@@ -62,10 +67,14 @@ pub fn renderContent(w: *Io.Writer, content: Value, stage: Stage) !void {
         if (vision.mcpImageBlock(block)) |img| {
             var fate: vision.McpImageFate = if (!stage.supports_vision)
                 .no_vision
-            else if (stage.inbox.admit(img.b64.len) != .queued) .queue_full else .staged;
+            else if (stage.sink) |sink|
+                (if (sink.admitLocked(stage.io.?, img.b64.len) != .queued) .queue_full else .staged)
+            else if (stage.inbox.?.admit(img.b64.len) != .queued) .queue_full else .staged;
             if (fate == .staged) {
                 if (img.stage(stage.arena, stage.label)) |staged| {
-                    _ = stage.inbox.pushAt(staged, stage.seq);
+                    if (stage.sink) |sink| {
+                        if (sink.pushLocked(stage.io.?, staged, stage.seq) != .queued) fate = .queue_full;
+                    } else _ = stage.inbox.?.pushAt(staged, stage.seq);
                 } else |_| fate = .queue_full;
             }
             if (w.buffered().len > 0) try w.writeByte('\n');

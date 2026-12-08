@@ -113,7 +113,7 @@ pub const provider_specs = [_]ProviderSpec{
     // fallback and supply windows for models the gateway omits.
     .{ .id = "fireworks", .display_name = "fireworks", .kind = .openai, .auth = .bearer, .url = "https://api.fireworks.ai/inference/v1/chat/completions", .env_key = "FIREWORKS_API_KEY", .default_model = "accounts/fireworks/models/deepseek-v4-pro", .catalog = .openai, .models_url = "https://api.fireworks.ai/v1/accounts/fireworks/models?filter=supports_serverless%3Dtrue&pageSize=200" },
     // Native Flint uses an externally installed local runtime; no cloud fallback.
-    .{ .id = "nanoattention", .display_name = "Native Flint (nanoattention)", .kind = .openai, .auth = .bearer, .url = nanoattention.default_chat_url, .env_key = "NANOATTENTION_API_KEY", .default_model = "flint", .catalog = .openai, .models_url = nanoattention.default_models_url },
+    .{ .id = "nanoattention", .display_name = "Native Flint (nanoattention)", .kind = .openai, .auth = .bearer, .url = nanoattention.default_chat_url, .env_key = "NANOATTENTION_API_KEY", .default_model = "flint", .catalog = .openai, .models_url = nanoattention.default_models_url, .takes_effort = true },
     // mlx: a local model served by mlx-lm (`mlx_lm.server`) on Apple Silicon —
     // OpenAI-compatible, no real key (MLX_API_KEY=local just clears graff's boot gate).
     .{ .id = "mlx", .display_name = "mlx", .kind = .openai, .auth = .bearer, .url = "http://127.0.0.1:8080/v1/chat/completions", .env_key = "MLX_API_KEY", .default_model = "mlx-community/Qwen3.6-27B-OptiQ-4bit" },
@@ -126,8 +126,9 @@ pub const provider_specs = [_]ProviderSpec{
     // chatgpt-new: the person's ChatGPT plan through OpenAI's sign-in for
     // open-source apps (ADR 0221). The key is the OAuth access token saved by
     // `graff login chatgpt`, sent to the public Responses endpoint. Before
-    // codex on purpose: it is the primary ChatGPT route (ADR 0229), so a bare
-    // model name and the startup default pick it when both are signed in.
+    // codex on purpose: it is the primary ChatGPT route (ADR 0229). A signed-in
+    // plan also outranks a stored OpenAI API key for the same bare model id
+    // (ADR 0396); `chatgpt/` is that route, `openai/` stays the API key.
     .{ .id = "chatgpt-new", .display_name = "ChatGPT plan (new sign-in)", .kind = .responses, .auth = .bearer, .url = "https://api.openai.com/v1/responses", .env_key = "CHATGPT_NEW_DISABLED", .default_model = "gpt-6.1-sol", .login = .chatgpt_browser, .sub_login = true, .catalog = .openai, .models_url = "https://api.openai.com/v1/models?client_version=0.170.0" },
     // codex: ChatGPT login via the Responses API. Its "key" isn't an env var
     // — it's the OAuth access token read from CODEX_HOME/auth.json at startup
@@ -153,9 +154,17 @@ pub fn specAt(index: usize) ?ProviderSpec {
     return null;
 }
 
+/// `chatgpt` is a model-prefix alias for the ChatGPT subscription route
+/// (`chatgpt-new`). Login names like `openai` stay login-only: `openai/`
+/// remains the API-key route (ADR 0396).
+pub fn canonicalId(id: []const u8) []const u8 {
+    return if (std.ascii.eqlIgnoreCase(id, "chatgpt")) "chatgpt-new" else id;
+}
+
 pub fn specFor(id: []const u8) ?ProviderSpec {
-    for (provider_specs) |spec| if (std.mem.eql(u8, spec.id, id)) return spec;
-    if (additional_router) |spec| if (std.mem.eql(u8, spec.id, id)) return spec;
+    const canon = canonicalId(id);
+    for (provider_specs) |spec| if (std.mem.eql(u8, spec.id, canon)) return spec;
+    if (additional_router) |spec| if (std.mem.eql(u8, spec.id, canon)) return spec;
     return null;
 }
 
@@ -350,32 +359,35 @@ pub const Keys = struct {
     codex_account: []const u8 = "", // ChatGPT account id for the codex provider
 
     pub fn get(keys: Keys, provider_id: []const u8) ?[]const u8 {
+        const id = canonicalId(provider_id);
         for (provider_specs, keys.values) |spec, value| {
-            if (std.mem.eql(u8, spec.id, provider_id)) return value;
+            if (std.mem.eql(u8, spec.id, id)) return value;
         }
         if (additional_router) |spec|
-            if (std.mem.eql(u8, spec.id, provider_id)) return keys.router_value;
+            if (std.mem.eql(u8, spec.id, id)) return keys.router_value;
         return null;
     }
 
     pub fn source(keys: Keys, provider_id: []const u8) CredentialSource {
+        const id = canonicalId(provider_id);
         for (provider_specs, keys.sources) |spec, source_value| {
-            if (std.mem.eql(u8, spec.id, provider_id)) return source_value;
+            if (std.mem.eql(u8, spec.id, id)) return source_value;
         }
         if (additional_router) |spec|
-            if (std.mem.eql(u8, spec.id, provider_id)) return keys.router_source;
+            if (std.mem.eql(u8, spec.id, id)) return keys.router_source;
         return .none;
     }
 
     pub fn set(keys: *Keys, provider_id: []const u8, value: []const u8, source_value: CredentialSource) bool {
+        const id = canonicalId(provider_id);
         for (provider_specs, &keys.values, &keys.sources) |spec, *slot, *source_slot| {
-            if (!std.mem.eql(u8, spec.id, provider_id)) continue;
+            if (!std.mem.eql(u8, spec.id, id)) continue;
             slot.* = value;
             source_slot.* = source_value;
             return true;
         }
         if (additional_router) |spec| {
-            if (std.mem.eql(u8, spec.id, provider_id)) {
+            if (std.mem.eql(u8, spec.id, id)) {
                 keys.router_value = value;
                 keys.router_source = source_value;
                 return true;
@@ -410,6 +422,18 @@ pub const Keys = struct {
         return std.mem.eql(u8, provider_id, "codegraff");
     }
 
+    /// chatgpt-new precedes codex (ADR 0229). Only a `.login` seat counts as
+    /// signed in; a stored OpenAI key is never treated as a ChatGPT plan.
+    fn chatgptPlanSeat(keys: Keys, model: []const u8) ?Provider {
+        for ([_][]const u8{ "chatgpt-new", "codex" }) |pid| {
+            if (keys.source(pid) != .login) continue;
+            const key = keys.get(pid) orelse continue;
+            if (!pricing.providerModelInTable(pid, model)) continue;
+            return keys.build(specFor(pid).?, key, model);
+        }
+        return null;
+    }
+
     /// Route a model to a provider: first active catalog row whose provider has
     /// a key wins (spec order breaks ties). Unknown claude* models go to
     /// Anthropic; any other unknown model goes to the codegraff gateway.
@@ -430,6 +454,11 @@ pub const Keys = struct {
         if (keys.get("kimi")) |kimi_key| if (pricing.kimiFamilyModel(model)) |native| {
             return keys.build(specFor("kimi") orelse return error.MissingKey, kimi_key, native);
         };
+        // A signed-in ChatGPT plan outranks a stored OpenAI API key for the
+        // same bare model id (ADR 0396). openai sits earlier in spec order, so
+        // without this the API-key route would win. Explicit `openai/` still
+        // goes through providerById and keeps the key.
+        if (keys.chatgptPlanSeat(model)) |p| return p;
         for ([_]u8{ 0, 1, 2 }) |phase| {
             for (0..specCount()) |i| {
                 const spec = specAt(i).?;
@@ -495,81 +524,6 @@ pub const Keys = struct {
     }
 };
 
-test "Provider.compactAt: auto-compacts at 80% of the context window (long-horizon trigger)" {
-    const big = Provider{ .id = "x", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "m", .context = 1_000_000 };
-    try std.testing.expectEqual(@as(u64, 800_000), big.compactAt());
-    const small = Provider{ .id = "x", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "m", .context = 200_000 };
-    try std.testing.expectEqual(@as(u64, 160_000), small.compactAt());
-    const zero = Provider{ .id = "x", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "m", .context = 0 };
-    try std.testing.expectEqual(@as(u64, 0), zero.compactAt());
-}
-
-test "Provider.nearContextLimit: destructive recovery starts at 95% without overflow math" {
-    const p: Provider = .{ .id = "x", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "x", .context = 100_000 };
-    try std.testing.expect(!p.nearContextLimit(94_999));
-    try std.testing.expect(p.nearContextLimit(95_000));
-    try std.testing.expect(p.nearContextLimit(std.math.maxInt(u64)));
-    var unknown = p;
-    unknown.context = 0;
-    try std.testing.expect(!unknown.nearContextLimit(std.math.maxInt(u64)));
-}
-
-test "Keys.providerFor: known model, claude/gateway fallbacks, missing key" {
-    const all = Keys{ .values = @splat("k") };
-    const none = Keys{ .values = @splat(null) };
-    try std.testing.expectEqualStrings("anthropic", (try all.providerFor("claude-does-not-exist")).id);
-    try std.testing.expectEqualStrings("codegraff", (try all.providerFor("totally-made-up-model")).id);
-    try std.testing.expectEqualStrings("gpt-5.5", (try all.providerFor("gpt-5.5")).model);
-    try std.testing.expectError(error.MissingKey, none.providerFor("claude-opus-4-8"));
-}
-
-test "Keys.defaultProvider: first keyed provider on its default model" {
-    const all = Keys{ .values = @splat("k") };
-    const p = try all.defaultProvider();
-    try std.testing.expectEqualStrings("anthropic", p.id); // anthropic leads provider_specs
-    try std.testing.expectEqualStrings("claude-opus-5-5", p.model);
-    const none = Keys{ .values = @splat(null) };
-    try std.testing.expectError(error.MissingKey, none.defaultProvider());
-}
-
-test "workspace router behaves like an additional provider" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const saved_router = additional_router;
-    const saved_models = pricing.active_model_table;
-    defer {
-        additional_router = saved_router;
-        pricing.active_model_table = saved_models;
-    }
-    additional_router = .{
-        .id = "myrouter",
-        .display_name = "My Router",
-        .kind = .openai,
-        .auth = .bearer,
-        .url = "https://router.example.com/v1/chat/completions",
-        .env_key = "MYROUTER_API_KEY",
-        .default_model = "example/model",
-        .catalog = .openai,
-        .models_url = "https://router.example.com/v1/models",
-    };
-    const rows = [_]pricing.ModelInfo{
-        .{ .provider = "myrouter", .name = "example/model", .context = 200_000 },
-    };
-    try std.testing.expect(pricing.activateProviderModels(arena_state.allocator(), "myrouter", &rows));
-
-    var keys: Keys = .{ .values = @splat(null) };
-    try std.testing.expect(keys.set("myrouter", "token", .session));
-    try std.testing.expectEqualStrings("token", keys.get("myrouter").?);
-    try std.testing.expectEqual(Keys.CredentialSource.session, keys.source("myrouter"));
-    const explicit = try keys.providerById("myrouter", "example/model");
-    try std.testing.expectEqualStrings("https://router.example.com/v1/chat/completions", explicit.url);
-    try std.testing.expectEqualStrings("myrouter", (try keys.providerFor("example/model")).id);
-    try std.testing.expectEqualStrings("myrouter", (try keys.defaultProvider()).id);
-    var ids: [provider_specs.len + 1][]const u8 = undefined;
-    const serving = catalogProvidersFor(&ids, "example/model");
-    try std.testing.expectEqualStrings("myrouter", serving[0]);
-}
-
 test "contextWindowFor (#203): GRAFF_CONTEXT overrides only an unknown/local model" {
     g_context_override = 8192;
     defer g_context_override = null;
@@ -578,23 +532,4 @@ test "contextWindowFor (#203): GRAFF_CONTEXT overrides only an unknown/local mod
     // a known, catalogued model keeps its real window even with the override set
     try std.testing.expect(pricing.isKnownModel("anthropic", "claude-opus-4-8"));
     try std.testing.expect(contextWindowFor("anthropic", "claude-opus-4-8") != 8192);
-}
-
-test "codegraff Claude builds as the native Messages wire, bearer auth" {
-    const keys: Keys = .{ .values = @splat("k") };
-    const spec = specFor("codegraff").?;
-    const p = keys.build(spec, "k", "claude-opus-5-5");
-    try std.testing.expectEqual(Provider.Kind.anthropic, p.kind);
-    try std.testing.expectEqual(Provider.Auth.bearer, p.auth);
-    try std.testing.expectEqualStrings(@import("provider_codegraff.zig").messages_url, p.url);
-    try std.testing.expectEqualStrings("claude-opus-5-5", p.model);
-    // GPT on the gateway keeps Responses; a non-native alias keeps chat.
-    const g = keys.build(spec, "k", "gpt-6-sol");
-    try std.testing.expectEqual(Provider.Kind.responses, g.kind);
-    const m = keys.build(spec, "k", "mimo-v2.6-pro");
-    try std.testing.expectEqual(Provider.Kind.openai, m.kind);
-    // withModel inherits the same mapping for a /model switch onto Claude.
-    const switched = g.withModel("claude-sonnet-5-5");
-    try std.testing.expectEqual(Provider.Kind.anthropic, switched.kind);
-    try std.testing.expectEqualStrings(@import("provider_codegraff.zig").messages_url, switched.url);
 }

@@ -74,7 +74,11 @@ server, tears it down and marks it `retired`.
 **Lock order.** `admin` and a server's `call` are never held together, in
 either order. `call` -> `catalog`; `call` -> `results`; `admin` ->
 `catalog`; `view` is taken under any of them and takes nothing. `catalog`
-and `results` take nothing. Against the existing chains
+and `results` take nothing. A call made for an agent with its own image
+inbox (`image_inbox.Sink`, #2019) stages into that sink under `call` instead
+of taking `results`: `call` -> sink, and the sink's mutex is a leaf. The
+registry arena needs no lock: it is thread-safe and frees nothing before
+`deinit`. Against the existing chains
 (`g_agent_jobs -> activity.mu -> transport`, `g_gui_mu -> ACP output_lock ->
 transport`, `g_jobs.mutex -> g_gui_mu`, `steer_input_state -> steerLock`)
 the only edge is the one the old lock already had: progress notices emitted

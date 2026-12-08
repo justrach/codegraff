@@ -48,6 +48,7 @@ fn toolCtx(self: *Agent) tools_mod.ToolCtx {
         .subagent_provider = self.subagent_provider,
         .subagent_cross_provider = self.subagent_cross_provider,
         .registry = if (self.sub) null else self.registry,
+        .image_sink = &self.tool_images,
         .from_sub = self.sub,
         .interactive_children = !self.sub and @import("subagent_interactive.zig").enabled.load(.acquire),
         .session_name = self.session_name,

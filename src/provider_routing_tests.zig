@@ -41,3 +41,30 @@ test "providerFor (#294): a catalogued model with no keyed provider fails instea
     try std.testing.expectEqualStrings("codegraff", (try no_codex.providerFor("totally-made-up-model")).id);
     try std.testing.expectEqualStrings("anthropic", (try no_codex.providerFor("claude-does-not-exist")).id);
 }
+
+test "providerFor: a ChatGPT sign-in outranks a stored OpenAI key for the same bare id" {
+    var both: Keys = .{ .values = @splat(null) };
+    try std.testing.expect(both.set("chatgpt-new", "plan-token", .login));
+    try std.testing.expect(both.set("openai", "sk-rejected", .stored));
+    const signed_in = try both.providerFor("gpt-6.2-sol");
+    try std.testing.expectEqualStrings("chatgpt-new", signed_in.id);
+    try std.testing.expectEqual(Keys.CredentialSource.login, signed_in.source);
+
+    var api_only: Keys = .{ .values = @splat(null) };
+    try std.testing.expect(api_only.set("openai", "sk-rejected", .stored));
+    const no_plan = try api_only.providerFor("gpt-6.2-sol");
+    try std.testing.expectEqualStrings("openai", no_plan.id);
+    try std.testing.expectEqual(Keys.CredentialSource.stored, no_plan.source);
+
+    var keyed_not_signed: Keys = .{ .values = @splat(null) };
+    try std.testing.expect(keyed_not_signed.set("chatgpt-new", "leftover", .stored));
+    try std.testing.expect(keyed_not_signed.set("openai", "sk", .stored));
+    try std.testing.expectEqualStrings("openai", (try keyed_not_signed.providerFor("gpt-6.2-sol")).id);
+
+    var codex_plan: Keys = .{ .values = @splat(null) };
+    try std.testing.expect(codex_plan.set("codex", "codex-token", .login));
+    try std.testing.expect(codex_plan.set("openai", "sk", .stored));
+    try std.testing.expectEqualStrings("codex", (try codex_plan.providerFor("gpt-6.2-sol")).id);
+
+    try std.testing.expectEqualStrings("openai", (try both.providerById("openai", "gpt-6.2-sol")).id);
+}

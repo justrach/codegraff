@@ -519,7 +519,7 @@ pub fn forSpawnIn(base: Provider, obj: std.json.ObjectMap, sub_ok: bool, cell: C
         break :blk resolveIn(base, pin, cell);
     };
     if (pin.effort) |e| {
-        if (e == .none and !@import("effort_route.zig").mimoRoute((out.provider orelse base).id, (out.provider orelse base).model)) {
+        if (e == .none and !@import("effort_route.zig").supportsOff((out.provider orelse base).id, (out.provider orelse base).model)) {
             out.effort_outcome = .unsupported_effort;
         } else {
             out.effort = e;

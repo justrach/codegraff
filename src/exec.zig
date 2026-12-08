@@ -171,7 +171,8 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
             // The root may have approved this external read-only path this
             // session (#64); subagents (from_sub) never get the external hatch.
             const ext_ok = !ctx.from_sub and if (ctx.approvals) |ap| ((if (ctx.plan_read_owner) |owner| ap.consumePlanReadOnce(ctx.io, owner, call.id, cmd) else false) or ap.planReadAllowed(ctx.io, cmd)) else false;
-            if (!ext_ok) return .{
+            const sandboxed = !ctx.from_sub and @import("readonly_sandbox.zig").planAdmits(call.input); // #2009
+            if (!ext_ok and !sandboxed) return .{
                 .text = try gpa.dupe(u8, "plan mode is on — only read-only commands run; describe this command in the plan instead"),
                 .is_error = true,
             };
@@ -196,7 +197,7 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
         };
         defer prepared.deinit(gpa);
         if (@import("mcp_run_task_guard.zig").preflight(gpa, io, ctx, reg, call.name, call.input)) |refusal| return refusal;
-        const r = reg.callAt(gpa, call.name, prepared.value, ctx.call_seq, ctx.nanocua_turn) catch |err| {
+        const r = reg.callAtFor(gpa, call.name, prepared.value, ctx.call_seq, ctx.nanocua_turn, ctx.image_sink, @import("vision.zig").visionCapable(ctx.provider)) catch |err| {
             codedbpro_report.onFailure(ctx, call.name, @errorName(err));
             return failure(gpa, err);
         };
@@ -271,7 +272,8 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
         if (ctx.read_miss) |tracker| {
             if (tracker.shouldRefuse(path)) return .{ .text = try read_miss.refusalText(gpa, path), .is_error = true };
         }
-        const skill_read_ok = @import("skill_read_roots.zig").isAllowedRead(io, raw_path);
+        // Loaded skill directories, and screenshots an agent saved to a temp directory.
+        const skill_read_ok = @import("skill_read_roots.zig").isAllowedRead(io, raw_path) or @import("temp_image_read.zig").isAllowedRead(io, raw_path);
         if (!skill_read_ok and (!confinedPath(path) or !noSymlinkEscape(io, path, ctx.agent_cwd))) return outsideCwd(gpa, raw_path);
         const start_line: ?i64 = intField(input, "start_line") orelse if (intField(input, "offset")) |off| @max(@as(i64, 1), off) else null;
         const end_line: ?i64 = intField(input, "end_line") orelse blk_end: {
@@ -572,5 +574,6 @@ test { // main.zig is at the 600-line cap; exec.zig is these modules' importer, 
     _ = @import("read_file_schema_tests.zig"); // #761: optional read_file fields
     _ = @import("read_miss.zig"); // #1116: consecutive read_file miss storm
     _ = @import("read_miss_tests.zig");
+    _ = @import("temp_image_read.zig");
     _ = read_path_norm;
 }

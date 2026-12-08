@@ -475,3 +475,34 @@ test "claude-agent: a held call's result and a new prompt never share one delta"
     try std.testing.expect(!history.hasPrompt(steer.array.items));
     try std.testing.expect((try history.delta(a, steer.array.items)).?.results.len == 1);
 }
+
+test "claude-agent delta: batch images ride with a result that is not an error" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // One batch: an image read that worked, then a read that was refused.
+    const msgs = try parse(a,
+        \\[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read_file","input":{}},{"type":"tool_use","id":"t2","name":"read_file","input":{}}]},
+        \\ {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"[image: image/png]"},{"type":"tool_result","tool_use_id":"t2","content":"refused","is_error":true},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]
+    );
+    const d = (try history.delta(a, msgs.array.items)).?;
+    try std.testing.expectEqual(@as(usize, 2), d.results.len);
+    try std.testing.expectEqual(@as(usize, 1), d.extra_images.len);
+    try std.testing.expectEqual(@as(usize, 0), history.imageCarrier(d.results));
+
+    // Every call failed: the last result still carries them.
+    const failed = try parse(a,
+        \\[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read_file","input":{}}]},
+        \\ {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"refused","is_error":true},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]
+    );
+    const df = (try history.delta(a, failed.array.items)).?;
+    try std.testing.expectEqual(@as(usize, 0), history.imageCarrier(df.results));
+
+    // No error in the batch: unchanged, the last result carries them.
+    const ok = try parse(a,
+        \\[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read_file","input":{}},{"type":"tool_use","id":"t2","name":"read_file","input":{}}]},
+        \\ {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a"},{"type":"tool_result","tool_use_id":"t2","content":"b"}]}]
+    );
+    const dk = (try history.delta(a, ok.array.items)).?;
+    try std.testing.expectEqual(@as(usize, 1), history.imageCarrier(dk.results));
+}

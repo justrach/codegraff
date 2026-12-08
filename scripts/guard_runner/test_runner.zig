@@ -25,7 +25,7 @@ const GuardAllocator = @import("guard.zig").GuardAllocator;
 pub const std_options: std.Options = .{ .logFn = log };
 
 var guard: GuardAllocator = .init;
-var log_err_count: usize = 0;
+var log_err_count: std.atomic.Value(usize) = .init(0);
 
 /// Frames recorded per allocation with `--leak-traces`, the same as
 /// `std.heap.SafeAllocator`'s Debug default.
@@ -97,10 +97,11 @@ pub fn main(init: std.process.Init.Minimal) void {
         }
     }
 
+    const logged = log_err_count.load(.monotonic);
     std.debug.print("{d} passed; {d} skipped; {d} failed; {d} leaked; {d} errors logged.\n", .{
-        ok, skipped, failed, leaked, log_err_count,
+        ok, skipped, failed, leaked, logged,
     });
-    if (failed != 0 or leaked != 0 or log_err_count != 0) std.process.exit(1);
+    if (failed != 0 or leaked != 0 or logged != 0) std.process.exit(1);
 }
 
 pub fn log(
@@ -109,7 +110,7 @@ pub fn log(
     comptime format: []const u8,
     args: anytype,
 ) void {
-    if (@backingInt(level) <= @backingInt(std.log.Level.err)) log_err_count +|= 1;
+    if (@backingInt(level) <= @backingInt(std.log.Level.err)) _ = log_err_count.fetchAdd(1, .monotonic);
     if (@backingInt(level) <= @backingInt(testing.log_level)) {
         std.debug.print("[" ++ @tagName(scope) ++ "] (" ++ @tagName(level) ++ "): " ++ format ++ "\n", args);
     }

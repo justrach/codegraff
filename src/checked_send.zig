@@ -32,13 +32,13 @@ pub const Kind = enum { handle, region, region_handle, borrow_guard, mutex, rwlo
 /// unsynchronized access to memory this thread can still reach.
 pub fn isSend(comptime T: type) bool {
     @setEvalBranchQuota(100_000);
-    return comptime sendIssue(T, "value", &.{}) == null;
+    return comptime sendIssue(T, "value", &.{}, &.{}) == null;
 }
 
 /// Why `T` is not `isSend`, or null.
 pub fn problem(comptime T: type) ?[]const u8 {
     @setEvalBranchQuota(100_000);
-    return comptime sendIssue(T, "value", &.{});
+    return comptime sendIssue(T, "value", &.{}, &.{});
 }
 
 /// True when many threads may use one `T` through a mutable pointer at once.
@@ -81,7 +81,7 @@ fn checkArgs(comptime F: type, comptime Args: type) void {
     for (fields, 0..) |field, i| {
         const T = if (i < params.len) params[i] orelse field else field;
         const path = std.fmt.comptimePrint("args[{d}]", .{i});
-        if (sendIssue(T, path, &.{})) |issue| @compileError("checked.spawn: " ++ issue);
+        if (sendIssue(T, path, &.{}, &.{})) |issue| @compileError("checked.spawn: " ++ issue);
     }
 }
 
@@ -129,10 +129,11 @@ fn contents(comptime path: []const u8, comptime kind: Kind) []const u8 {
     };
 }
 
-fn sendIssue(comptime T: type, comptime path: []const u8, comptime seen: []const type) ?[]const u8 {
-    // Recursive types are judged by their other fields.
-    if (seenBefore(T, seen)) return null;
-    const next = seen ++ [_]type{T};
+fn sendIssue(comptime T: type, comptime path: []const u8, comptime seen_send: []const type, comptime seen_sync: []const type) ?[]const u8 {
+    // Recursive types are judged by their other fields. The sync stack is
+    // separate: a type already seen while checking Send is not synchronized.
+    if (seenBefore(T, seen_send)) return null;
+    const next = seen_send ++ [_]type{T};
     if (localIssue(T, path)) |issue| return issue;
     if (isContainer(T)) {
         if (@hasDecl(T, "checked_send"))
@@ -140,7 +141,7 @@ fn sendIssue(comptime T: type, comptime path: []const u8, comptime seen: []const
         if (isAtomic(T)) return null;
     }
     if (kindOf(T)) |kind| return switch (kind) {
-        .handle, .region_handle, .mutex, .rwlock, .arc => sendIssue(T.Child, contents(path, kind), next),
+        .handle, .region_handle, .mutex, .rwlock, .arc => sendIssue(T.Child, contents(path, kind), next, seen_sync),
         .region => null,
         .borrow_guard, .lock_guard => named(path, T) ++
             ", a guard: guards hold raw pointers into data borrowed or locked on this thread. Borrow or lock again in the receiving thread",
@@ -148,20 +149,20 @@ fn sendIssue(comptime T: type, comptime path: []const u8, comptime seen: []const
     switch (@typeInfo(T)) {
         .type, .void, .bool, .noreturn, .int, .float, .comptime_float, .comptime_int => return null,
         .undefined, .null, .enum_literal, .error_set, .@"enum", .@"fn" => return null,
-        .optional => |o| return sendIssue(o.child, path ++ ".?", next),
-        .array => |a| return sendIssue(a.child, path ++ "[_]", next),
-        .vector => |v| return sendIssue(v.child, path ++ "[_]", next),
-        .error_union => |e| return sendIssue(e.payload, path, next),
+        .optional => |o| return sendIssue(o.child, path ++ ".?", next, seen_sync),
+        .array => |a| return sendIssue(a.child, path ++ "[_]", next, seen_sync),
+        .vector => |v| return sendIssue(v.child, path ++ "[_]", next, seen_sync),
+        .error_union => |e| return sendIssue(e.payload, path, next, seen_sync),
         .@"struct" => |s| {
             for (s.field_names, s.field_types, s.field_attrs) |name, F, attrs| {
                 if (attrs.@"comptime") continue;
-                if (sendIssue(F, path ++ "." ++ name, next)) |issue| return issue;
+                if (sendIssue(F, path ++ "." ++ name, next, seen_sync)) |issue| return issue;
             }
             return null;
         },
         .@"union" => |u| {
             for (u.field_names, u.field_types) |name, F| {
-                if (sendIssue(F, path ++ "." ++ name, next)) |issue| return issue;
+                if (sendIssue(F, path ++ "." ++ name, next, seen_sync)) |issue| return issue;
             }
             return null;
         },
@@ -170,8 +171,8 @@ fn sendIssue(comptime T: type, comptime path: []const u8, comptime seen: []const
             if (p.child == anyopaque)
                 return named(path, T) ++ ", which points to data the check cannot see. Wrap it in checked.AssumeSend if it is safe to share";
             const inner = if (p.size == .one) path ++ ".*" else path ++ "[_]";
-            if (p.attrs.@"const") return sendIssue(p.child, inner, next);
-            const issue = syncIssue(p.child, inner, next) orelse return null;
+            if (p.attrs.@"const") return sendIssue(p.child, inner, next, seen_sync);
+            const issue = syncIssue(p.child, inner, seen_sync) orelse return null;
             if (issue.complete) return issue.text;
             return named(path, T) ++ ", a mutable " ++ (if (p.size == .slice) "slice of" else "pointer to") ++
                 " data that is not synchronized (" ++ issue.text ++
@@ -197,7 +198,7 @@ fn syncIssue(comptime T: type, comptime path: []const u8, comptime seen: []const
         if (isAtomic(T)) return null;
     }
     if (kindOf(T)) |kind| return switch (kind) {
-        .mutex, .rwlock => if (sendIssue(T.Child, contents(path, kind), next)) |issue| .{ .text = issue, .complete = true } else null,
+        .mutex, .rwlock => if (sendIssue(T.Child, contents(path, kind), &.{}, next)) |issue| .{ .text = issue, .complete = true } else null,
         else => .{ .text = named(path, T) },
     };
     switch (@typeInfo(T)) {
@@ -226,6 +227,15 @@ test "plain values and const pointers are sendable" {
     try testing.expect(isSend(*const fn () void));
     try testing.expect(isSend(error{Oops}!u8));
     try testing.expect(isSend(*std.atomic.Value(u32)));
+}
+
+test "a recursive mutable pointer is not sendable" {
+    const Node = struct { value: u32, next: ?*@This() };
+    const ConstNode = struct { value: u32, next: ?*const @This() };
+    try testing.expect(!isSend(Node));
+    try testing.expect(!isSync(Node));
+    try testing.expect(isSend(ConstNode));
+    try testing.expect(!isSend(*Node));
 }
 
 test "mutable pointers to plain data are not" {

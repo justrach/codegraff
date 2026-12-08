@@ -203,12 +203,16 @@ fn launchHost(ctx: ToolCtx, arena: Allocator, calls: []const spec_ptc.Call, clai
     if (calls.len == 0) return;
     const futs = try arena.alloc(Io.Future(ToolOutput), calls.len);
     const keys = try arena.alloc([]const u8, calls.len);
+    const outs = try arena.alloc(ToolOutput, calls.len);
     for (calls, futs, keys) |c, *fut, *key| {
         key.* = try c.key(arena);
         fut.* = ctx.io.async(runHost, .{ ctx, c });
     }
-    for (futs, keys, calls) |*fut, key, c| {
-        const out = fut.await(ctx.io);
+    // A wave's reads were admitted together (Batch.classify), so their
+    // outcomes are recorded after the whole wave joins, as the catalog path
+    // does: a sibling's miss must not refuse a read that is still running.
+    for (futs, outs) |*fut, *out| out.* = fut.await(ctx.io);
+    for (outs, keys, calls) |out, key, c| {
         if (ctx.read_miss) |tracker| tracker.noteOutput(c.name, pathValue(arena, c.args_json), out.text, out.is_error);
         try claimed.put(key, out);
     }

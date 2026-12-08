@@ -10,6 +10,65 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.98
+
+### Subagents and parallel agents
+
+- Images a tool stages (a `read_file` image or an MCP image result) are delivered to the agent whose tool call produced them; parallel subagents no longer take each other's (#2019). The `read_file` description states the current image limits.
+- When agents sharing a plan hit its quota cap, the parked credential is promoted once and every other agent moves onto it and retries, instead of failing with the quota error (#1975, ADR 0386).
+- Five data races on state shared between agent threads are fixed: the folded-tool loaded set, Retry-After (now per agent), the read-miss tracker, the serve session sequence number, and an ACP steer arriving as a turn ends (#1977).
+- Three races found under ThreadSanitizer are fixed: the ACP inbox end-of-input flag, the MCP schema sequence, and the subagent ledger fingerprint (#1974).
+
+### Line REPL
+
+- Stdout has one writer in the interactive line REPL: tool pulses, MCP progress lines, the steering echo and `/debug` output are queued and written at a row start, so they no longer land inside the streamed answer or corrupt the writer (#1978, ADR 0388).
+
+### Build and tests
+
+- `src/checked.zig` adds checked handles and value-owning locks for new shared state, with opt-in `-Dguard-tests` and `-Dsanitize-thread` test modes (#1965, ADR 0385). Both are off in CI.
+- `zig build graff-tsan -Dsanitize-thread` installs a ThreadSanitizer build of the CLI for the offline integration scripts (#1974). The default binary is unchanged.
+
+## v0.302.74.97
+
+### Plan mode
+
+- In plan mode and the orchestrator's planning phase, a foreground shell command the read-only list does not recognise runs under the read-only sandbox instead of being refused (#2016, fixes #2009, ADR 0399). It has no network and can write only in one private scratch directory, which is also its `TMPDIR`. On macOS it also cannot signal outside processes, send Apple events, or launch `open`, `launchctl` or `osascript`. Background commands are still refused, and without a sandbox the list remains the gate.
+
+### Orchestrator
+
+- A one-shot run that names its model with `--model` keeps the root on that model: the automatic plan step and handoff to the executor are skipped (#2017, fixes #2011, ADR 0398). An explicit `--orchestrator` flag or environment setting still takes precedence.
+
+### Models
+
+- `nanoattention/qwen4-35b-a3b` is a built-in local model with a 32,768-token default context that `GRAFF_CONTEXT` can raise to match the local server (#2015).
+
+## v0.302.74.96
+
+### Tools
+
+- `read_file` opens image files in the system temp directories, read-only, so an agent can look at a screenshot it saved with the shell (#2013, fixes #2010, ADR 0397). The path and its canonical target must both be inside a temp directory; other reads and all writes outside the working directory stay refused.
+- The out-of-directory refusal names a step a confined agent can take: copy the file under the working directory and read it there (#2013).
+
+### Claude Agent
+
+- An image returned in a tool batch reaches the model when another call in the batch failed (#2013, fixes #2012). The batch's images ride with the last result that is not an error.
+
+### Sign-in and models
+
+- `chatgpt/<model>` names the ChatGPT plan, and a bare model id served by both that plan and an OpenAI API key uses a ChatGPT sign-in when there is one (#1990, ADR 0396). `openai/` stays the API-key route.
+
+### Effort
+
+- `/effort` accepts `off` and `minimal` and lists `none` (#2008).
+- A reply cut off inside reasoning retries at a lower effort for that turn, and the session's effort returns after a normal reply; repeated cutoffs keep the lower effort for the rest of the turn (#2007).
+- Compaction summaries on the chat wire use low effort, or none where the route supports it (#2007).
+- `nanoattention` takes a reasoning effort, including off (#2007).
+
+### SDK and docs
+
+- The TypeScript and Python clients export `Graff` and its related classes; the `Harness` names remain as deprecated aliases (#2004).
+- Docs point at the CodeGraff app, and the leftover desktop debug script is gone (#2004, #2006).
+
 ## v0.302.74.95
 
 ### Plan mode

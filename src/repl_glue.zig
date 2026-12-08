@@ -408,12 +408,12 @@ pub fn resetSteerPartial() void {
     steer_input_state.scan = .{};
     main_mod.g_steer_echoed = false;
     main_mod.g_steer_visible.store(false, .release);
+    @import("console.zig").rawBytes("", .off); // the spinner stops hopping once this lands
 }
 
-/// Writes steering echo to the stdout writer (the same buffered writer the
-/// streaming text uses, already flushed before escPressed runs, so ordering
-/// stays correct) and flushes so the user sees queued keystrokes live.
-/// Serialized with spinner frames so a hop-up redraw cannot land mid-echo (#845).
+/// Queues steering echo for the terminal (console.zig, ADR 0388): the scanner
+/// never writes or waits on stdout, and the console serializes echo with
+/// spinner frames, so a hop-up redraw cannot land mid-echo (#845).
 pub fn steerEcho(bytes: []const u8) void {
     steerLock();
     defer steerUnlock();
@@ -421,10 +421,7 @@ pub fn steerEcho(bytes: []const u8) void {
 }
 
 pub fn steerEchoUnlocked(bytes: []const u8) void {
-    if (main_mod.g_out) |w| {
-        w.writeAll(bytes) catch {};
-        w.flush() catch {};
-    }
+    @import("console.zig").rawBytes(bytes, .keep);
 }
 
 /// Persist the thinking controls (/effort, /fast) to .harness/settings.json,
@@ -507,7 +504,7 @@ pub fn loadThinkingSettings(io: Io, arena: Allocator, root: *Agent) void {
     if (v.object.get("session_recap")) |rv| {
         if (rv == .bool) root.ai_recap = rv.bool;
     }
-    if (root.reasoning == .none and !@import("effort_route.zig").mimoRoute(root.provider.id, root.provider.model)) {
+    if (root.reasoning == .none and !@import("effort_route.zig").supportsOff(root.provider.id, root.provider.model)) {
         root.reasoning = .medium;
         root.startup_effort_notice = "Saved reasoning Off is unsupported by this model; reset to Medium.";
         std.log.warn("{s}", .{root.startup_effort_notice.?});
