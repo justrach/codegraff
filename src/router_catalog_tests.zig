@@ -463,7 +463,7 @@ test "router discovery replaces only its provider slice" {
     try std.testing.expect(pricing.providerModelInTable("codegraff", "kimi-k3"));
     try std.testing.expect(!pricing.providerModelInTable("codegraff", "claude-opus-4.8"));
     try std.testing.expect(pricing.providerModelInTable("anthropic", "claude-opus-4-8"));
-    try std.testing.expect(pricing.providerModelInTable("codex", "gpt-6-sol"));
+    try std.testing.expect(pricing.providerModelInTable("chatgpt-new", "gpt-6-sol"));
 }
 
 test "startup catalog loads detach a cold cache and batch only what --model needs" {
@@ -542,9 +542,9 @@ test "xAI defaults to the Responses wire; GRAFF_XAI_WIRE=chat opts out (#502)" {
     const moved = resp.withModel("grok-4.6");
     try std.testing.expectEqual(Provider.Kind.responses, moved.kind);
     try std.testing.expectEqualStrings(provider.xai_responses_url, moved.url);
-    // codex keeps in-stream compaction — never the explicit endpoint.
-    const codex = try all.providerById("codex", "gpt-6-sol");
-    try std.testing.expect(codex.serverCompactUrl() == null);
+    // The ChatGPT plan keeps in-stream compaction — never the explicit endpoint.
+    const plan = try all.providerById("chatgpt-new", "gpt-6-sol");
+    try std.testing.expect(plan.serverCompactUrl() == null);
     // every other provider is untouched by the knob: openai keeps its native
     // Responses wire (default since v0.0.250) and its own endpoint.
     const oai = try all.providerById("openai", "gpt-6-sol");
@@ -560,5 +560,8 @@ test "GRAFF_CHATGPT_URL keeps chatgpt-new discovery on the override origin" {
     try std.testing.expectEqualStrings(spec.models_url, modelsUrl(spec));
     provider.g_chatgpt_url_override = "http://127.0.0.1:4321/v1/responses";
     try std.testing.expectEqualStrings("http://127.0.0.1:4321/v1/models", modelsUrl(spec));
-    try std.testing.expectEqualStrings(provider.specFor("codex").?.models_url, modelsUrl(provider.specFor("codex").?));
+    // The old `codex` name is the same sign-in, so it follows the override too (ADR 0400)…
+    try std.testing.expectEqualStrings("http://127.0.0.1:4321/v1/models", modelsUrl(provider.specFor("codex").?));
+    // …while the OpenAI API-key route on the same host never does.
+    try std.testing.expect(std.mem.indexOf(u8, modelsUrl(provider.specFor("openai").?), "127.0.0.1") == null);
 }

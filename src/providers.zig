@@ -132,17 +132,8 @@ pub fn applyFallbackProvider(root: *Agent, arena: Allocator, p: Provider) ![]con
 }
 
 fn triedProvider(ids: []const []const u8, id: []const u8) bool {
-    for (ids) |candidate| if (std.mem.eql(u8, candidate, id)) return true;
+    for (ids) |candidate| if (std.mem.eql(u8, provider_mod.canonicalId(candidate), provider_mod.canonicalId(id))) return true;
     return false;
-}
-
-fn sameChatgptPlanFallback(keys: Keys, failed_id: []const u8, failed_model: []const u8, tried: []const []const u8) ?Provider {
-    const peer = if (std.mem.eql(u8, failed_id, "chatgpt-new")) "codex" else if (std.mem.eql(u8, failed_id, "codex")) "chatgpt-new" else return null;
-    if (triedProvider(tried, peer)) return null;
-    const spec = provider_mod.specFor(peer) orelse return null;
-    const key = keys.get(peer) orelse return null;
-    const model = if (pricing.providerModelInTable(peer, failed_model)) failed_model else pricing.providerDefaultModel(spec.id, spec.default_model);
-    return keys.build(spec, key, model);
 }
 
 /// Walk configured providers in stable priority order, beginning after the
@@ -160,6 +151,8 @@ pub fn nextFallbackProvider(keys: Keys, after_id: []const u8, tried: []const []c
         const key = keys.get(spec.id) orelse continue;
         if (triedProvider(tried, spec.id)) continue;
         if (!fallback_config.contains(allow, spec.id)) continue;
+        // A signed-in ChatGPT plan is tried before the OpenAI API key (ADR 0400).
+        if (keys.planBeforeKey(spec.id)) |plan| if (!triedProvider(tried, plan.id) and fallback_config.contains(allow, plan.id)) return plan;
         return keys.build(spec, key, pricing.providerDefaultModel(spec.id, spec.default_model));
     }
     return null;
@@ -272,8 +265,7 @@ pub fn runSinglePhaseWithFallback(root: *Agent, keys: *Keys, arena: Allocator, o
             // The failure path is already paying for exhaustive credentials;
             // hydrate deferred account catalogs before choosing a fallback.
             ensureModelQueryCatalogs(root, keys.*, "");
-            const fallback = sameChatgptPlanFallback(keys.*, failed_id, failed_model, attempted[0..attempted_len]) orelse
-                nextFallbackProvider(keys.*, failed_id, attempted[0..attempted_len], root.fallback_allow) orelse return err;
+            const fallback = nextFallbackProvider(keys.*, failed_id, attempted[0..attempted_len], root.fallback_allow) orelse return err;
             attempted[attempted_len] = fallback.id;
             attempted_len += 1;
             const note = try applyFallbackProvider(root, arena, fallback);
@@ -483,6 +475,13 @@ test "nextFallbackProvider: rotates after the failed provider and skips missing 
     try std.testing.expect(nextFallbackProvider(sparse, "openai", &exhausted, &allow_all) == null);
     const allow_codegraff = [_][]const u8{"codegraff"};
     try std.testing.expectEqualStrings("codegraff", nextFallbackProvider(sparse, "codex", &tried_codex, &allow_codegraff).?.id);
-    const tried_chatgpt = [_][]const u8{"chatgpt-new"};
-    try std.testing.expectEqualStrings("codex", sameChatgptPlanFallback(all, "chatgpt-new", "gpt-6.1-sol", &tried_chatgpt).?.id);
+    // ADR 0400: a signed-in ChatGPT plan is tried before the OpenAI key, once.
+    var both = Keys{ .values = @splat(null) };
+    _ = both.set("openai", "k", .environment);
+    _ = both.set("chatgpt-new", "t", .login);
+    try std.testing.expectEqualStrings("chatgpt-new", nextFallbackProvider(both, "anthropic", &.{}, &allow_all).?.id);
+    const tried_plan = [_][]const u8{"codex"}; // the old name counts as the plan
+    try std.testing.expectEqualStrings("openai", nextFallbackProvider(both, "anthropic", &tried_plan, &allow_all).?.id);
+    _ = both.set("chatgpt-new", "t", .environment); // a key in that slot that is not a sign-in does not outrank
+    try std.testing.expectEqualStrings("openai", nextFallbackProvider(both, "anthropic", &.{}, &allow_all).?.id);
 }

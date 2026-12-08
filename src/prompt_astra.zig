@@ -145,7 +145,7 @@ test "GPT6 emitted requests keep one stable guidance block and refresh on model 
     var state = std.heap.ArenaAllocator.init(testing.allocator);
     defer state.deinit();
     const a = state.allocator();
-    for ([_][]const u8{ "openai", "codex", "codegraff" }) |provider| {
+    for ([_][]const u8{ "openai", "chatgpt-new", "codegraff" }) |provider| {
         var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, provider, .responses, "gpt-6-astra");
         agent.reasoning = .medium;
         for ([_][]const u8{ "gpt-6-astra", "gpt-6-sol", "openai/gpt-6-sol", "gpt-6-sol-2026-09-22", "gpt-6.1-sol", "openai/gpt-6.1-sol", "gpt-6.2-sol", "openai/gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.2-astra-2026-11-20", "gpt-6.3-sol", "gpt-6.2-luna", "mimo-v2.6-flash", "gpt-5.6-terra", "grok-4.6", "grok-4.7", "gpt-6-solish", "gpt-6-luna", "gpt-6-astra" }) |model| {
@@ -161,12 +161,9 @@ test "GPT6 emitted requests keep one stable guidance block and refresh on model 
             } else {
                 try testing.expect(std.mem.indexOf(u8, instructions, "Explicit user instructions outrank skill guidelines") == null);
             }
-            // ADR 0226: on codex the default medium is the catalog's level (low for gpt-6.1-sol and gpt-6.2-*).
             // ADR 0235: MiMo on the gateway thinks only at high, so the default is none.
             const effort: []const u8 = if (std.mem.eql(u8, model, "mimo-v2.6-flash"))
                 (if (std.mem.eql(u8, provider, "codegraff")) "none" else "low")
-            else if (std.mem.eql(u8, provider, "codex") and (std.mem.eql(u8, model, "gpt-6.1-sol") or std.mem.eql(u8, model, "gpt-6.2-sol") or std.mem.eql(u8, model, "gpt-6.2-astra")))
-                "low"
             else
                 "medium";
             try testing.expectEqualStrings(effort, parsed.value.object.get("reasoning").?.object.get("effort").?.string);

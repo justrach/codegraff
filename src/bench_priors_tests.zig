@@ -73,7 +73,7 @@ test "builtin sheet: every install derives a codex ladder from the shipped leade
     bench.g_available = null;
     const ladders = derive(a, &builtin_entries);
     var codex: ?tier_ladder.TierLadder = null;
-    for (ladders) |l| if (std.mem.eql(u8, l.provider, "codex")) {
+    for (ladders) |l| if (std.mem.eql(u8, l.provider, "chatgpt-new")) {
         codex = l;
     };
     // sol tops capability; luna-max tops score-per-dollar (the leaderboard's
@@ -149,7 +149,7 @@ test "blend: lived scores re-weight the sheet and reshape the Pareto front (#374
     // stays pruned: sol's optimistic effective cost ~$2.23 dominates it.)
     const ladders = derive(a, blended);
     var codex: ?tier_ladder.TierLadder = null;
-    for (ladders) |l| if (std.mem.eql(u8, l.provider, "codex")) {
+    for (ladders) |l| if (std.mem.eql(u8, l.provider, "chatgpt-new")) {
         codex = l;
     };
     try std.testing.expectEqualStrings("gpt-5.6-sol", codex.?.frontier);
@@ -176,8 +176,8 @@ test "blend: an unbenched lived config joins score-only and never claims the eff
 
 test "scoreFor: the sheet ranks a provider's models for subscription routing" {
     // Luna's best config (max, 67%) outranks terra's (medium, 35%) on codex.
-    try std.testing.expect(scoreFor("codex", "gpt-5.6-luna").? > scoreFor("codex", "gpt-5.6-terra").?);
-    try std.testing.expect(scoreFor("codex", "model-nobody-benched") == null);
+    try std.testing.expect(scoreFor("chatgpt-new", "gpt-5.6-luna").? > scoreFor("chatgpt-new", "gpt-5.6-terra").?);
+    try std.testing.expect(scoreFor("chatgpt-new", "model-nobody-benched") == null);
 }
 
 test "derive: availability gate — priors describe only logged-in services" {
@@ -187,7 +187,7 @@ test "derive: availability gate — priors describe only logged-in services" {
     const saved = bench.g_available;
     defer bench.g_available = saved;
     var av: [provider_mod.provider_specs.len]bool = @splat(false);
-    for (provider_mod.provider_specs, 0..) |spec, i| av[i] = std.mem.eql(u8, spec.id, "codex");
+    for (provider_mod.provider_specs, 0..) |spec, i| av[i] = std.mem.eql(u8, spec.id, "chatgpt-new");
     bench.g_available = av;
     // The full builtin sheet, but only one service logged in → exactly one
     // ladder: the sheet never speaks for a provider the user cannot reach.
@@ -195,7 +195,7 @@ test "derive: availability gate — priors describe only logged-in services" {
     // luna alone, so gating on it would test nothing.)
     const ladders = derive(a, &builtin_entries);
     try std.testing.expectEqual(@as(usize, 1), ladders.len);
-    try std.testing.expectEqualStrings("codex", ladders[0].provider);
+    try std.testing.expectEqualStrings("chatgpt-new", ladders[0].provider);
 }
 
 test "derive: a real three-rung front keeps its mid — domination prunes, shape does not (#373)" {

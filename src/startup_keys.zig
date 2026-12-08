@@ -38,19 +38,23 @@ pub fn savedProvider(keys: provider_mod.Keys, saved: serde.SavedModel) error{ Un
 test "saved startup pair survives a transient catalog omission and reaches the request body" {
     const original = pricing.active_model_table;
     defer pricing.active_model_table = original;
-    const only_astra = [_]pricing.ModelInfo{.{ .provider = "codex", .name = "gpt-6-astra", .context = 272_000 }};
+    const only_astra = [_]pricing.ModelInfo{.{ .provider = "chatgpt-new", .name = "gpt-6-astra", .context = 272_000 }};
     pricing.active_model_table = &only_astra;
-    try std.testing.expect(!pricing.providerModelInTable("codex", "gpt-6-luna"));
+    try std.testing.expect(!pricing.providerModelInTable("chatgpt-new", "gpt-6-luna"));
 
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
-    try std.testing.expect(keys.set("codex", "test-token", .session));
-    const selected = try savedProvider(keys, .{ .pid = "codex", .model = "gpt-6-luna" });
-    try std.testing.expectEqualStrings("codex", selected.id);
+    try std.testing.expect(keys.set("chatgpt-new", "test-token", .session));
+    const selected = try savedProvider(keys, .{ .pid = "chatgpt-new", .model = "gpt-6-luna" });
+    try std.testing.expectEqualStrings("chatgpt-new", selected.id);
     try std.testing.expectEqualStrings("gpt-6-luna", selected.model);
+    // A pair saved under the old provider id reopens on the same seat (ADR 0400).
+    const old_pair = try savedProvider(keys, .{ .pid = "codex", .model = "gpt-6-luna" });
+    try std.testing.expectEqualStrings("chatgpt-new", old_pair.id);
+    try std.testing.expectEqualStrings(selected.url, old_pair.url);
 
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
-    var agent = try @import("agent_request_body_responses.zig").testAgentFor(arena_state.allocator(), "codex", .responses, "placeholder");
+    var agent = try @import("agent_request_body_responses.zig").testAgentFor(arena_state.allocator(), "chatgpt-new", .responses, "placeholder");
     agent.provider = selected;
     const body = try agent.buildBody(null, false, true, true);
     defer std.testing.allocator.free(body);
@@ -207,7 +211,7 @@ pub fn startupStoredKeyScope(model_flag: ?[]const u8, selective: bool, worker_hi
 
 pub const resolveSubagentProvider = subagent_selection.resolveSubagentProvider;
 
-test "Codex catalog loads at startup only when selection can observe it" {
+test "ChatGPT plan catalog is in startup scope only when selection can observe it" {
     try std.testing.expectEqualStrings("deepseek", explicitProvider("deepseek").?);
     try std.testing.expect(explicitProvider("deepseek-v4-pro") == null);
     try std.testing.expect(explicitProvider(null) == null);
@@ -224,26 +228,25 @@ test "Codex catalog loads at startup only when selection can observe it" {
 
     var keys: provider_mod.Keys = .{ .values = @splat(null) };
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "deepseek") or std.mem.eql(u8, spec.id, "codex")) value.* = "test";
+        if (std.mem.eql(u8, spec.id, "deepseek") or std.mem.eql(u8, spec.id, "chatgpt-new")) value.* = "test";
     }
-    keys.codex_account = "account";
 
-    try std.testing.expect(!catalog_selection.startupMayUse(keys, "codex", "deepseek", null));
-    try std.testing.expect(catalog_selection.startupMayUse(keys, "codex", "codex", null));
-    try std.testing.expect(catalog_selection.startupMayUse(keys, "codex", "future-account-rollout", null));
-    try std.testing.expect(!catalog_selection.startupMayUse(keys, "codex", null, .{ .pid = "deepseek", .model = "deepseek-v4-pro" }));
-    try std.testing.expect(!catalog_selection.startupMayUse(keys, "codex", null, null));
+    try std.testing.expect(!catalog_selection.startupMayUse(keys, "chatgpt-new", "deepseek", null));
+    try std.testing.expect(catalog_selection.startupMayUse(keys, "chatgpt-new", "chatgpt-new", null));
+    try std.testing.expect(catalog_selection.startupMayUse(keys, "chatgpt-new", "future-account-rollout", null));
+    try std.testing.expect(!catalog_selection.startupMayUse(keys, "chatgpt-new", null, .{ .pid = "deepseek", .model = "deepseek-v4-pro" }));
+    try std.testing.expect(!catalog_selection.startupMayUse(keys, "chatgpt-new", null, null));
 
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
         if (std.mem.eql(u8, spec.id, "deepseek")) value.* = null;
     }
-    try std.testing.expect(catalog_selection.startupMayUse(keys, "codex", null, null));
-    try std.testing.expect(catalog_selection.startupMayUse(keys, "codex", null, .{ .pid = "deepseek", .model = "deepseek-v4-pro" }));
+    try std.testing.expect(catalog_selection.startupMayUse(keys, "chatgpt-new", null, null));
+    try std.testing.expect(catalog_selection.startupMayUse(keys, "chatgpt-new", null, .{ .pid = "deepseek", .model = "deepseek-v4-pro" }));
 
     for (provider_mod.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "codex")) value.* = null;
+        if (std.mem.eql(u8, spec.id, "chatgpt-new")) value.* = null;
     }
-    try std.testing.expect(!catalog_selection.startupMayUse(keys, "codex", "codex", null));
+    try std.testing.expect(!catalog_selection.startupMayUse(keys, "chatgpt-new", "chatgpt-new", null));
 }
 
 test "Kimi catalog loads at startup only when selection can observe it" {
@@ -276,12 +279,12 @@ fn missingCredentials() noreturn {
     std.process.fatal(
         \\no API key found. quickest fixes:
         \\  graff login                         free codegraff key (device-code OAuth)
+        \\  graff login chatgpt                 ChatGPT plan browser sign-in (also: openai, codex)
         \\  graff login anthropic               Claude subscription browser sign-in (also: ant)
         \\  graff key set <provider> <key>      store a key (macOS Keychain, else 0600 file)
         \\  graff login console                 Anthropic Console account (its workspace's API credits)
         \\  graff login claude-agent            your own Claude Code login, through `claude` (Claude Agent)
         \\  export ANTHROPIC_API_KEY=sk-ant-…   or CODEGRAFF/DEEPSEEK/OPENAI/MINIMAX/XIAOMI/KIMI/MOONSHOT/XAI/ZAI _API_KEY
-        \\a Codex CLI login (~/.codex/auth.json) is also picked up automatically.
     , .{});
 }
 

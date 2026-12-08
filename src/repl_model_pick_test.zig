@@ -1,7 +1,7 @@
 //! Provider-aware model switching (#560).
 //!
 //! The reported bug: the TUI picker showed bare model names, so a model served
-//! by codex (a ChatGPT plan), codegraff (gateway credits) and openai (a metered
+//! by the ChatGPT plan, codegraff (gateway credits) and openai (a metered
 //! key) drew three identical rows — and picking one sent only the NAME to the
 //! engine, which re-resolved the provider by router preference. Choosing the
 //! openai row could land on codex. These tests pin the engine half of the fix.
@@ -41,11 +41,10 @@ fn keyedFor(ids: []const []const u8) Keys {
 }
 
 test "replModelPick honours the provider the row named (#560)" {
-    // gpt-5.5 really is served by codex, openai AND codegraff, which is the
-    // shape the user hit: three identical-looking rows, wildly different bills.
+    // gpt-5.5 really is served by the ChatGPT plan, openai AND codegraff, which
+    // is the shape the user hit: three identical-looking rows, wildly different bills.
     var client: std.http.Client = undefined;
-    var keys = keyedFor(&.{ "codex", "openai", "codegraff" });
-    keys.codex_account = "acct";
+    const keys = keyedFor(&.{ "chatgpt-new", "openai", "codegraff" });
     var ctx = switchCtx(&client, keys);
     const picked = repl_glue.replModelPick(&ctx, std.testing.allocator, "openai", "gpt-5.5") orelse
         return error.TestUnexpectedResult;
@@ -57,13 +56,23 @@ test "replModelPick honours the provider the row named (#560)" {
     try std.testing.expect(!ctx.fallback_active);
     try std.testing.expect(!ctx.fallback_blocked);
 
-    // The SAME name asked for on codex lands on codex — routed, not rewritten.
+    // The SAME name asked for on the plan lands on the plan — routed, not rewritten.
     var ctx2 = switchCtx(&client, keys);
-    const codex = repl_glue.replModelPick(&ctx2, std.testing.allocator, "codex", "gpt-5.5") orelse
+    const plan = repl_glue.replModelPick(&ctx2, std.testing.allocator, "chatgpt-new", "gpt-5.5") orelse
         return error.TestUnexpectedResult;
-    defer std.testing.allocator.free(codex.model);
-    try std.testing.expectEqualStrings("codex", codex.provider);
-    try std.testing.expectEqualStrings("codex", ctx2.provider.id);
+    defer std.testing.allocator.free(plan.model);
+    try std.testing.expectEqualStrings("chatgpt-new", plan.provider);
+    try std.testing.expectEqualStrings("chatgpt-new", ctx2.provider.id);
+
+    // A row that still names the old `codex` id lands on the same sign-in (ADR 0400).
+    var ctx3 = switchCtx(&client, keys);
+    const old = repl_glue.replModelPick(&ctx3, std.testing.allocator, "codex", "gpt-5.5") orelse
+        return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(old.model);
+    try std.testing.expectEqualStrings("chatgpt-new", old.provider);
+    try std.testing.expectEqualStrings("gpt-5.5", ctx3.provider.model);
+    // No baked row is filed under the old id, so the name was copied (see the lmstudio test).
+    std.testing.allocator.free(ctx3.provider.model);
 }
 
 test "a name with no provider still routes by name, as /model always did" {

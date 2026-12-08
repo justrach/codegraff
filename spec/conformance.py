@@ -315,16 +315,16 @@ def check_provider() -> int:
     ids = [r["id"] for r in PROVIDER_SPECS]
     if len(ids) != len(set(ids)):
         raise Counterexample("provider-unique", None, f"ids={ids}")
-    if len(PROVIDER_SPECS) != 27:
-        raise Counterexample("provider-count", None, f"n={len(PROVIDER_SPECS)} want=27")
+    if len(PROVIDER_SPECS) != 26:
+        raise Counterexample("provider-count", None, f"n={len(PROVIDER_SPECS)} want=26")
     responses = [r for r in PROVIDER_SPECS if r["kind"] == "responses"]
-    if [r["id"] for r in responses] != ["openai", "chatgpt-new", "codex"]:
+    if [r["id"] for r in responses] != ["openai", "chatgpt-new"]:
         raise Counterexample("responses-vendors", None, f"{responses}")
     x_key = [r for r in PROVIDER_SPECS if r["auth"] == "x_api_key"]
     if [r["id"] for r in x_key] != ["anthropic"]:
         raise Counterexample("only-anthropic-x-api-key", None, f"{x_key}")
-    if any(ws_capable(r) and r["id"] != "codex" for r in PROVIDER_SPECS):
-        raise Counterexample("ws-capable-brand", None, "a non-codex row is WS-capable")
+    if any(ws_capable(r) and r["id"] != "chatgpt-new" for r in PROVIDER_SPECS):
+        raise Counterexample("ws-capable-brand", None, "a row other than chatgpt-new is WS-capable")
     return len(PROVIDER_SPECS)
 
 

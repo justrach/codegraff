@@ -128,10 +128,9 @@ test "resolveExecutor keeps same provider/wire, descends 1 rung, and excludes bo
         want: ?[]const u8,
     };
     const cases = [_]Case{
-        .{ .id = "codex", .kind = .responses, .model = "gpt-6-astra", .want = "gpt-6-sol" },
-        .{ .id = "codex", .kind = .responses, .model = "gpt-6-sol", .want = "gpt-6-luna" },
-        .{ .id = "codex", .kind = .responses, .model = "gpt-6-luna", .want = null },
         .{ .id = "chatgpt-new", .kind = .responses, .model = "gpt-6-astra", .want = "gpt-6.1-sol" },
+        .{ .id = "chatgpt-new", .kind = .responses, .model = "gpt-6.1-sol", .want = "gpt-6-luna" },
+        .{ .id = "chatgpt-new", .kind = .responses, .model = "gpt-6-luna", .want = null },
         .{ .id = "anthropic", .kind = .anthropic, .model = "claude-opus-5-5", .want = "claude-sonnet-5-5" },
         .{ .id = "anthropic", .kind = .anthropic, .model = "claude-fable-5-2", .want = "claude-sonnet-5-5" },
         .{ .id = "anthropic", .kind = .anthropic, .model = "claude-sonnet-5-5", .want = "claude-haiku-5-5" },

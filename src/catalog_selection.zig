@@ -82,7 +82,9 @@ test "catalog selection is provider-driven rather than catalog-specific" {
     try std.testing.expectEqualStrings("chatgpt-new", explicitProvider("chatgpt/gpt-6.2-sol").?);
     try std.testing.expectEqualStrings("chatgpt-new", explicitProvider("ChatGPT/gpt-6.2-sol").?);
     try std.testing.expectEqualStrings("openai", explicitProvider("openai/gpt-6.2-sol").?);
-    try std.testing.expectEqualStrings("codex", explicitProvider("codex/gpt-6.2-sol").?);
+    // The old prefix names the sign-in route (ADR 0400).
+    try std.testing.expectEqualStrings("chatgpt-new", explicitProvider("codex/gpt-6.2-sol").?);
+    try std.testing.expect(queryMayUse("chatgpt-new", "codex/gpt-6.2-sol"));
     try std.testing.expect(queryMayUse("chatgpt-new", "chatgpt/gpt-6.2-sol"));
     try std.testing.expect(!queryMayUse("openai", "chatgpt/gpt-6.2-sol"));
 
@@ -102,13 +104,13 @@ test "startup loads the catalog of a provider workers may be seated on" {
     defer selection.g_cross_provider_consent = saved_consent;
     var keys: provider.Keys = .{ .values = @splat(null) };
     for (provider.provider_specs, &keys.values) |spec, *value| {
-        if (std.mem.eql(u8, spec.id, "codex") or std.mem.eql(u8, spec.id, "codegraff")) value.* = "test-token";
+        if (std.mem.eql(u8, spec.id, "chatgpt-new") or std.mem.eql(u8, spec.id, "codegraff")) value.* = "test-token";
     }
     selection.g_cross_provider_consent = false;
-    try std.testing.expect(!startupLoads(keys, "codegraff", "codex", null, null));
-    try std.testing.expect(startupLoads(keys, "codegraff", "codex", null, "codegraff"));
+    try std.testing.expect(!startupLoads(keys, "codegraff", "chatgpt-new", null, null));
+    try std.testing.expect(startupLoads(keys, "codegraff", "chatgpt-new", null, "codegraff"));
     selection.g_cross_provider_consent = true;
-    try std.testing.expect(startupLoads(keys, "codegraff", "codex", null, null));
+    try std.testing.expect(startupLoads(keys, "codegraff", "chatgpt-new", null, null));
     // A provider with no login is never loaded for workers.
-    try std.testing.expect(!startupLoads(keys, "openrouter", "codex", null, null));
+    try std.testing.expect(!startupLoads(keys, "openrouter", "chatgpt-new", null, null));
 }

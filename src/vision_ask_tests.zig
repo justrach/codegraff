@@ -25,7 +25,7 @@ fn deepseek() Provider {
 }
 
 fn codex() Provider {
-    return .{ .id = "codex", .kind = .responses, .auth = .bearer, .url = "", .api_key = "k", .model = "gpt-6-astra", .context = 270_000 };
+    return .{ .id = "chatgpt-new", .kind = .responses, .auth = .bearer, .url = "", .api_key = "k", .model = "gpt-6-astra", .context = 270_000 };
 }
 
 /// A Keys table with `logged_in` providers holding a token, installed as the
@@ -77,7 +77,7 @@ test "#380 re-route: an automatic seat that cannot see images moves to one that 
     const saved = bench.g_keys;
     defer bench.g_keys = saved;
     var keys: provider_mod.Keys = undefined;
-    withKeys(&keys, &.{"codex"});
+    withKeys(&keys, &.{"chatgpt-new"});
 
     // A plain inherit-the-root deepseek session (session_pinned = false) is an
     // AUTOMATIC seat: nobody chose deepseek for THIS worker.
@@ -88,7 +88,7 @@ test "#380 re-route: an automatic seat that cannot see images moves to one that 
     try std.testing.expect(!ask.pinned_blind);
     try std.testing.expectEqual(policy.Source.vision_ask, ask.source);
     // Sub-first: the logged-in flat-rate codex subscription, cheapest rung.
-    try std.testing.expectEqualStrings("codex", ask.pin.provider.?.id);
+    try std.testing.expectEqualStrings("chatgpt-new", ask.pin.provider.?.id);
     try std.testing.expectEqualStrings("gpt-6-luna", ask.pin.provider.?.model);
     try std.testing.expectEqualStrings("vision-ask", ask.source.label());
     try std.testing.expect(ask.note() != null);
@@ -115,7 +115,7 @@ test "#380 re-route: an explicit pin and a persona pin keep priority, and are fl
     const saved = bench.g_keys;
     defer bench.g_keys = saved;
     var keys: provider_mod.Keys = undefined;
-    withKeys(&keys, &.{ "codex", "deepseek" });
+    withKeys(&keys, &.{ "chatgpt-new", "deepseek" });
 
     // The call names a text-only model for a task that needs eyes. The pin is
     // HONORED (a human outranks a capability heuristic) and the run is marked
@@ -202,7 +202,7 @@ test "#380 fast fail: no vision-capable model anywhere refuses the spawn, action
 test "#380 candidate search: sub-first, then provider-local under the cost ceiling" {
     // Ladder rungs bottom-up, so a re-route descends price rather than seizing
     // the frontier model.
-    try std.testing.expectEqualStrings("gpt-6-luna", va.visionModelFor("codex").?);
+    try std.testing.expectEqualStrings("gpt-6-luna", va.visionModelFor("chatgpt-new").?);
     try std.testing.expectEqualStrings("claude-haiku-5-5", va.visionModelFor("anthropic").?);
     try std.testing.expect(va.visionModelFor("deepseek") == null); // no vision model at any rung
 
@@ -216,9 +216,9 @@ test "#380 candidate search: sub-first, then provider-local under the cost ceili
 
     // codex logged in: the flat-rate sub wins, cross-provider, exactly like
     // subagent_pin.subscriptionRung — the login IS the consent.
-    withKeys(&keys, &.{"codex"});
+    withKeys(&keys, &.{"chatgpt-new"});
     const seat = va.visionSeat(deepseek()).?;
-    try std.testing.expectEqualStrings("codex", seat.id);
+    try std.testing.expectEqualStrings("chatgpt-new", seat.id);
     try std.testing.expectEqualStrings("gpt-6-luna", seat.model);
 
     // An anthropic base with no sub logged in resolves provider-locally, and
@@ -318,7 +318,7 @@ test "#380 phase seat: a whole phase moves at once, and only an automatic one" {
     const saved = bench.g_keys;
     defer bench.g_keys = saved;
     var keys: provider_mod.Keys = undefined;
-    withKeys(&keys, &.{"codex"});
+    withKeys(&keys, &.{"chatgpt-new"});
 
     const image_tasks = [_][]const u8{ "summarize the notes", "read assets/palette.png" };
     const text_tasks = [_][]const u8{ "summarize the notes", "refactor util.zig" };
@@ -367,7 +367,7 @@ test "#380 does not disturb #292: the pin chain's own outcomes still arrive" {
     const saved = bench.g_keys;
     defer bench.g_keys = saved;
     var keys: provider_mod.Keys = undefined;
-    withKeys(&keys, &.{"codex"});
+    withKeys(&keys, &.{"chatgpt-new"});
 
     // An effort pin rides through a vision ask untouched (independent axes).
     const ask = va.forSpawn(deepseek(), obj(a, "{\"effort\":\"max\"}"), false, .{}, "read a.png");
@@ -399,7 +399,7 @@ test "#471 the #291 ladder descent is not a human pin, so a tier ask still reach
         selection.g_default_from_ladder = saved_ladder;
     }
     var keys: provider_mod.Keys = undefined;
-    withKeys(&keys, &.{"codex"});
+    withKeys(&keys, &.{"chatgpt-new"});
 
     // A DeepSeek session's tier:"small" stays on flash — luna is a drop.
     selection.g_default_from_ladder = true;

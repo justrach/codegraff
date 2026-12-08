@@ -48,7 +48,7 @@ test "model pin: space and dot separators resolve to the one catalogue id" {
         .{ .provider = "anthropic", .query = "anthropic claude opus 5.5", .want = "claude-opus-5-5" },
         .{ .provider = "claude-agent", .query = "sonnet 5.5", .want = "claude-sonnet-5-5" },
         // The other direction: a hyphenated spelling of a dotted catalogue id.
-        .{ .provider = "codex", .query = "gpt-6-1-sol", .want = "gpt-6.1-sol" },
+        .{ .provider = "chatgpt-new", .query = "gpt-6-1-sol", .want = "gpt-6.1-sol" },
     }) |case| {
         const got = selection.modelForProvider(case.provider, case.query) orelse {
             std.debug.print("modelForProvider({s}, \"{s}\") resolved to nothing\n", .{ case.provider, case.query });
@@ -58,7 +58,7 @@ test "model pin: space and dot separators resolve to the one catalogue id" {
     }
     // Spellings that already resolved keep their answers.
     try std.testing.expectEqualStrings("claude-opus-5-5", selection.modelForProvider("anthropic", "claude-opus-5-5").?);
-    try std.testing.expectEqualStrings("gpt-6.1-sol", selection.modelForProvider("codex", " 6.1-sol ").?);
+    try std.testing.expectEqualStrings("gpt-6.1-sol", selection.modelForProvider("chatgpt-new", " 6.1-sol ").?);
 }
 
 test "model pin: an ambiguous family name and an unknown name still resolve to nothing" {
@@ -68,7 +68,7 @@ test "model pin: an ambiguous family name and an unknown name still resolve to n
     for ([_][]const u8{ "opus 9.9", "not-a-real-model", "anthropic" }) |query| {
         try std.testing.expect(selection.modelForProvider("anthropic", query) == null);
     }
-    try std.testing.expect(selection.modelForProvider("codex", "gpt") == null);
+    try std.testing.expect(selection.modelForProvider("chatgpt-new", "gpt") == null);
 }
 
 test "/model and a spawn pin give the same answer for a spaced, dotted name" {
@@ -139,7 +139,7 @@ test "every ignored tier pin names the reason and the model that ran" {
     const Case = struct { base: Provider, args: []const u8, prefix: []const u8, hint: []const u8 };
     for ([_]Case{
         // unknown_tier
-        .{ .base = seat("codex", .responses, "gpt-6-astra"), .args = "{\"tier\":\"cheap\"}", .prefix = "[tier pin \"cheap\" ignored: ", .hint = "frontier, mid or small" },
+        .{ .base = seat("chatgpt-new", .responses, "gpt-6-astra"), .args = "{\"tier\":\"cheap\"}", .prefix = "[tier pin \"cheap\" ignored: ", .hint = "frontier, mid or small" },
         // no_ladder
         .{ .base = seat("groq", .openai, "openai/gpt-oss-120b"), .args = "{\"tier\":\"small\"}", .prefix = "[tier pin \"small\" ignored: ", .hint = "groq has no tier ladder" },
         // no_rung
@@ -170,7 +170,7 @@ test "a cross-provider pin without consent or login names the model that ran" {
     defer fleet.g_agent_types = saved_types;
     fleet.g_agent_types = &.{.{ .name = "scout", .desc = "", .prompt = "x", .model = "codegraff/gateway-only-scout-model" }};
     bench.g_keys = null;
-    const base = seat("codex", .responses, "gpt-6-astra");
+    const base = seat("chatgpt-new", .responses, "gpt-6-astra");
 
     selection.g_cross_provider_consent = false;
     const refused = try reportFor(gpa, a, base, "{\"agent\":\"scout\"}");

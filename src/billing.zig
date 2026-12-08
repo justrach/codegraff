@@ -168,9 +168,9 @@ test "a flat-rate login and a metered key on the same seat bill differently (#47
     try std.testing.expectEqual(Billing.sub, forSeat("kimi", "kimi-k2.7", .environment));
     try std.testing.expectEqual(Billing.sub, forSeat("kimi", "kimi-k2.7", .stored));
 
-    // codex has no usable env key (env_key is the CODEX_DISABLED sentinel), so
-    // it is only ever reached by login — but the source still gates it.
-    try std.testing.expectEqual(Billing.sub, forSeat("codex", "gpt-5.5", .login));
+    // The ChatGPT plan has no usable env key (env_key is a disable sentinel),
+    // so it is only ever reached by sign-in — but the source still gates it.
+    try std.testing.expectEqual(Billing.sub, forSeat("chatgpt-new", "gpt-5.5", .login));
 
     // Anthropic's native subscription login is distinct from its metered key;
     // the codegraff gateway's device login still draws on credits, not a plan.
@@ -219,10 +219,10 @@ test "freeAtTheMargin follows the credential, not the vendor" {
 }
 
 test "costFor: the picker's badge follows the credential, then the provider" {
-    // The user's complaint, encoded: codex is a ChatGPT plan, the codegraff
+    // The user's complaint, encoded: chatgpt-new is a ChatGPT plan, the codegraff
     // gateway spends credits, and a raw OpenAI key runs a meter — three
     // different bills that used to render as the same bare model name.
-    try std.testing.expectEqual(CostClass.plan, costFor("codex", .login));
+    try std.testing.expectEqual(CostClass.plan, costFor("chatgpt-new", .login));
     try std.testing.expectEqual(CostClass.credits, costFor("codegraff", .login));
     try std.testing.expectEqual(CostClass.credits, costFor("codegraff", .environment));
     try std.testing.expectEqual(CostClass.api, costFor("openai", .environment));
@@ -244,7 +244,7 @@ test "costFor: the picker's badge follows the credential, then the provider" {
     try std.testing.expectEqual(CostClass.local, costFor("omlx", .stored));
 
     // No credential: the row still says what signing in would buy.
-    try std.testing.expectEqual(CostClass.plan, costFor("codex", .none));
+    try std.testing.expectEqual(CostClass.plan, costFor("chatgpt-new", .none));
     try std.testing.expectEqual(CostClass.api, costFor("openai", .none));
 
     // An id nothing knows is metered, the same safe direction `forSeat` takes.
