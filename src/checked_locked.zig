@@ -92,7 +92,7 @@ pub fn Locked(comptime T: type) type {
             pub const checked_kind: send.Kind = .lock_guard;
 
             fn holds(g: Guard) bool {
-                return g.locked.epoch.load(.monotonic) == g.epoch;
+                return g.locked.epoch.load(.monotonic) == g.epoch and g.locked.holder.load(.monotonic) == thread.current();
             }
 
             /// The protected value. Do not keep the pointer past `release`
@@ -200,6 +200,27 @@ test "locked: wait releases the lock until a signal" {
     if (before.epoch != g.epoch) try testing.expectError(error.LockNotHeld, before.tryGet());
     g.release(io);
     t.join();
+}
+
+test "locked: a guard copied onto another thread cannot use the lock" {
+    if (builtin.single_threaded) return error.SkipZigTest;
+    const io = testing.io;
+    var l: Locked(u32) = .init(1);
+    const g = l.lock(io);
+    var leaked = std.atomic.Value(bool).init(false);
+    const t = try std.Thread.spawn(.{}, struct {
+        fn run(guard: Locked(u32).Guard, tio: Io, flag: *std.atomic.Value(bool)) void {
+            if (guard.tryGet()) |_| {
+                flag.store(true, .release);
+            } else |_| if (guard.tryRelease(tio)) |_| {
+                flag.store(true, .release);
+            } else |_| return;
+        }
+    }.run, .{ g, io, &leaked });
+    t.join();
+    try testing.expect(!leaked.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), g.get().*);
+    g.release(io);
 }
 
 test "locked: send checks treat it like a mutex" {

@@ -84,6 +84,8 @@ pub fn Mutex(comptime T: type) type {
 
             /// The protected value. Do not keep the pointer past `release`.
             pub fn tryGet(g: Guard) Violation!*T {
+                // The state token is shared by a copy. The holder is not.
+                if (g.mutex.holder.load(.monotonic) != thread.current()) return error.LockNotHeld;
                 if (g.mutex.state.load(.monotonic) != g.state) return error.LockNotHeld;
                 return &g.mutex.unprotected;
             }
@@ -94,6 +96,7 @@ pub fn Mutex(comptime T: type) type {
 
             pub fn tryRelease(g: Guard) Violation!void {
                 const m = g.mutex;
+                if (m.holder.load(.monotonic) != thread.current()) return error.LockNotHeld;
                 if (m.state.load(.monotonic) != g.state) return error.LockNotHeld;
                 m.holder.store(0, .monotonic);
                 if (m.state.cmpxchgStrong(g.state, g.state & ~held, .release, .monotonic) != null) return error.LockNotHeld;
@@ -111,7 +114,8 @@ pub fn RwLock(comptime T: type) type {
     return struct {
         /// High 32 bits: the phase, bumped by each write lock and by each
         /// read lock taken while there were no readers. Bit 31: a writer
-        /// holds it. Low 31 bits: how many readers hold it.
+        /// holds it. Low 31 bits: one bit per live reader. A guard releases
+        /// only its own bit, so a second release cannot drop another reader.
         state: std.atomic.Value(u64) = .init(0),
         /// The checked number (`checked_thread.current`) of the writing thread, or 0.
         writer: std.atomic.Value(u32) = .init(0),
@@ -149,10 +153,13 @@ pub fn RwLock(comptime T: type) type {
                     old = self.state.load(.monotonic);
                     continue;
                 }
-                if (old & reader_mask == reader_mask) @panic("checked: too many readers of one RwLock");
-                const new = if (old & reader_mask == 0) old + phase_one + 1 else old + 1;
+                const readers = old & reader_mask;
+                if (readers == reader_mask) @panic("checked: too many readers of one RwLock");
+                const slot: u6 = @intCast(@ctz(~readers & reader_mask));
+                const bit: u64 = @as(u64, 1) << slot;
+                const new = if (readers == 0) (old + phase_one) | bit else old | bit;
                 old = self.state.cmpxchgWeak(old, new, .acquire, .monotonic) orelse
-                    return .{ .lock = self, .phase = new >> 32 };
+                    return .{ .lock = self, .phase = new >> 32, .slot = slot };
             }
         }
 
@@ -188,11 +195,17 @@ pub fn RwLock(comptime T: type) type {
         pub const ReadGuard = struct {
             lock: *Self,
             phase: u64,
+            /// Which low bit of `state` this acquisition owns.
+            slot: u6,
 
             pub const checked_kind: send.Kind = .lock_guard;
 
+            fn bit(g: ReadGuard) u64 {
+                return @as(u64, 1) << g.slot;
+            }
+
             fn holds(g: ReadGuard, state: u64) bool {
-                return state >> 32 == g.phase and state & writer_bit == 0 and state & reader_mask != 0;
+                return state >> 32 == g.phase and state & writer_bit == 0 and state & g.bit() != 0;
             }
 
             /// The protected value, read-only. Do not keep the pointer past
@@ -206,14 +219,14 @@ pub fn RwLock(comptime T: type) type {
                 return g.tryGet() catch |err| fail(err);
             }
 
-            /// Releasing one read guard twice while other readers still hold
-            /// the lock drops one of theirs; it is caught only once the
-            /// count would go below zero.
+            /// Clears this acquisition's bit. A second release, or a copy
+            /// released after the first, is `LockNotHeld` and leaves every
+            /// other reader holding the lock.
             pub fn tryRelease(g: ReadGuard) Violation!void {
                 var old = g.lock.state.load(.monotonic);
                 while (true) {
                     if (!g.holds(old)) return error.LockNotHeld;
-                    old = g.lock.state.cmpxchgWeak(old, old - 1, .release, .monotonic) orelse return;
+                    old = g.lock.state.cmpxchgWeak(old, old & ~g.bit(), .release, .monotonic) orelse return;
                 }
             }
 
@@ -231,6 +244,7 @@ pub fn RwLock(comptime T: type) type {
 
             /// The protected value. Do not keep the pointer past `release`.
             pub fn tryGet(g: WriteGuard) Violation!*T {
+                if (g.lock.writer.load(.monotonic) != thread.current()) return error.LockNotHeld;
                 if (g.lock.state.load(.monotonic) != g.state) return error.LockNotHeld;
                 return &g.lock.unprotected;
             }
@@ -241,6 +255,7 @@ pub fn RwLock(comptime T: type) type {
 
             pub fn tryRelease(g: WriteGuard) Violation!void {
                 const l = g.lock;
+                if (l.writer.load(.monotonic) != thread.current()) return error.LockNotHeld;
                 if (l.state.load(.monotonic) != g.state) return error.LockNotHeld;
                 l.writer.store(0, .monotonic);
                 if (l.state.cmpxchgStrong(g.state, g.state & ~writer_bit, .release, .monotonic) != null) return error.LockNotHeld;
