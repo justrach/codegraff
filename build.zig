@@ -473,15 +473,14 @@ pub fn build(b: *std.Build) void {
         unit_tests.root_module.addAnonymousImport(asset.name, .{ .root_source_file = gz });
     }
 
-    // Bundled skills: SKILL.md playbooks compiled into every binary (embedded
-    // by name in src/skill_docs.zig), so a fresh install already knows how to
-    // author more skills and how to change this workspace's MCP servers.
+    // Bundled skills compiled into every binary (embedded by name in src/skill_docs.zig).
     for ([_]struct { import: []const u8, path: []const u8 }{
         .{ .import = "skill_doc_creator", .path = "assets/skills/skill-creator.md" },
         .{ .import = "skill_doc_mcp_config", .path = "assets/skills/mcp-config.md" },
         .{ .import = "skill_doc_mcp", .path = "assets/skills/mcp.md" },
         .{ .import = "skill_doc_jspace", .path = "assets/skills/jspace.md" },
         .{ .import = "skill_doc_workspace", .path = "assets/skills/workspace.md" },
+        .{ .import = "skill_doc_frontend_design", .path = "assets/skills/frontend-design.md" },
     }) |asset| {
         app_mod.addAnonymousImport(asset.import, .{ .root_source_file = b.path(asset.path) });
         unit_tests.root_module.addAnonymousImport(asset.import, .{ .root_source_file = b.path(asset.path) });
