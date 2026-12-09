@@ -1,4 +1,14 @@
 {
   "version": 1,
-  "signatures": []
+  "signatures": [
+    {
+      "login": "chriskzy",
+      "user_id": 270497165,
+      "cla_sha256": "4ce61ad0bf5e4fdabafe3b8c6e5f22b7ca2cca3b273281eefaf261933c5576e3",
+      "pr_number": 2034,
+      "comment_id": 7561361571,
+      "comment_url": "https://github.com/justrach/codegraff/pull/2034#issuecomment-7561361571",
+      "signed_at": "2026-12-09T18:20:11Z"
+    }
+  ]
 }
