@@ -418,6 +418,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0398](0398-a-one-shot-that-names-its-model-keeps-the-seat.md) | A one-shot run that names its model with `--model` stays on the root seat in Orchestrator Auto: no plan phase and no hand-off to a cheaper model. An explicit `--orchestrator` or `GRAFF_ORCHESTRATOR` decides instead. |
 | [0399](0399-plan-mode-runs-unlisted-commands-under-the-read-only-sandbox.md) | In plan mode and orchestrator Phase 1, a root foreground shell command the read-only list does not recognise runs under the read-only sandbox (no network, writes only in a private scratch directory) instead of being refused. Recognised commands and their outside-the-project approval are unchanged; without a sandbox the list remains the gate. |
 | [0400](0400-codex-is-an-alias-for-the-chatgpt-sign-in.md) | `codex` is an alias for `chatgpt-new`: prefixes, saved sessions, saved defaults, allowlists and `graff login codex` resolve to the ChatGPT sign-in. The `codex` provider row and its baked model rows are gone; the old route's code stays unreachable until a later release deletes it. With no model named, and for fallback, a signed-in plan is seated before the OpenAI API key; `openai/` still means the key (ADR 0396). |
+| [0401](0401-responses-rejections-keep-stall-history.md) | Responses terminal failures preserve bounded ordered stall/rejection outcomes and validated local request metadata in ACP detail; deterministic HTTP 4xx responses are not replayed by generic retry ladders. |
 
 ## When to write one
 

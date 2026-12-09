@@ -17,6 +17,7 @@ pub const ResponsesFailure = struct {
     /// so the retry classifiers can tell a deterministic rejection from a
     /// transient one (#748). Empty when the provider sent none.
     etype: []const u8 = "",
+    http_status: ?u16 = null,
 
     /// The text to test for an auth failure. The ChatGPT plan route's
     /// subscription_sharing_invalid_user 401 names it only in the code;
@@ -38,6 +39,19 @@ pub const ResponsesFailure = struct {
         return f.message;
     }
 };
+
+pub fn attachHttpMetadata(allocator: std.mem.Allocator, failure: ResponsesFailure, attempt: @import("responses_error_metadata.zig").Attempt) !ResponsesFailure {
+    var result = failure;
+    result.http_status = attempt.http_status;
+    if (failure.request_id) |id| {
+        if (@import("responses_error_metadata.zig").validRequestId(id)) |safe_id| {
+            result.request_id = try allocator.dupe(u8, safe_id);
+            return result;
+        }
+    }
+    result.request_id = if (attempt.requestId()) |id| try allocator.dupe(u8, id) else null;
+    return result;
+}
 
 pub const ResponsesResult = union(enum) { ok: std.json.ObjectMap, err: ResponsesFailure };
 
@@ -170,18 +184,24 @@ pub fn failureDiagnostic(allocator: std.mem.Allocator, provider: []const u8, fai
     var w: std.Io.Writer = .fixed(&buf);
     try writeDiagnosticField(&w, provider, 40);
     try w.writeAll(" api error");
-    if (failure.code) |code| {
+    if (@import("responses_error_metadata.zig").safeCode(failure.code)) |code| {
         try w.writeAll(" [");
-        try writeDiagnosticField(&w, code, 96);
+        try w.writeAll(code);
         try w.writeByte(']');
     }
+    if (@import("responses_error_metadata.zig").safeType(failure.etype)) |etype| {
+        try w.writeAll(" [type=");
+        try w.writeAll(etype);
+        try w.writeByte(']');
+    }
+    if (failure.http_status) |status| try w.print(" [HTTP {d}]", .{status});
     try w.writeAll(": ");
     try writeDiagnosticField(&w, failure.message, 384);
-    if (failure.request_id) |rid| {
+    if (failure.request_id) |raw_id| if (@import("responses_error_metadata.zig").validRequestId(raw_id)) |rid| {
         try w.writeAll(" [");
-        try writeDiagnosticField(&w, rid, 96);
+        try w.writeAll(rid);
         try w.writeByte(']');
-    }
+    };
     if (@import("compaction_window.zig").rejectedByProvider(failure.message, failure.code))
         try w.writeAll(@import("compaction_window.zig").rejection_hint);
     // A spent ChatGPT plan allowance, often mid-stream (ADR 0221).
@@ -254,7 +274,9 @@ test "failureDiagnostic retains only bounded single-line code and message" {
         .message = &long,
     });
     defer a.free(diagnostic);
-    try std.testing.expect(std.mem.startsWith(u8, diagnostic, "codex api error [invalid_request_error ignored-envelope]: bad request  "));
+    try std.testing.expect(std.mem.startsWith(u8, diagnostic, "codex api error: bad request  "));
+    try std.testing.expect(std.mem.indexOf(u8, diagnostic, "invalid_request_error") == null);
+    try std.testing.expect(std.mem.indexOf(u8, diagnostic, "ignored-envelope") == null);
     try std.testing.expect(std.mem.endsWith(u8, diagnostic, "…"));
     try std.testing.expect(diagnostic.len < 560);
     try std.testing.expect(std.mem.indexOfScalar(u8, diagnostic, '\n') == null);
