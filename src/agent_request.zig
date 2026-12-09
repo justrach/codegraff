@@ -385,14 +385,20 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
 
         // object — pull the final `response` out of it (or an error).
         if (self.provider.kind == .responses) {
-            const r = self.parseResponses(resp_body) catch {
-                // Preserve a useful last_api_error without copying an unparsed
-                // provider envelope: it may contain echoed request/auth data.
-                const diagnostic = try responses.failureDiagnostic(self.arena, self.provider.id, .{ .message = "unparseable codex response" });
-                try self.sayApiError("{s}", .{diagnostic});
+            var r = self.parseResponses(resp_body) catch {
+                // Never echo a malformed 4xx body; the wire status and safe ID are enough.
+                if (self.responses_error.http_status) |status| {
+                    const rejected: responses.ResponsesFailure = try responses.attachHttpMetadata(self.arena, .{ .message = "HTTP request rejected", .http_status = status }, self.responses_error);
+                    const diagnostic = try responses.failureDiagnostic(self.arena, self.provider.id, rejected);
+                    try @import("provider_error_copy.zig").reportResponses(self, rejected, diagnostic, 1 + stall_retries, stall_retries);
+                } else {
+                    const diagnostic = try responses.failureDiagnostic(self.arena, self.provider.id, .{ .message = "unparseable codex response" });
+                    try self.sayApiError("{s}", .{diagnostic});
+                }
                 if (self.tracer) |tr| tr.api(self.label, self.sub, self.provider.model, ms, body.len, resp_body.len, 0, 0, true);
                 return error.ApiError;
             };
+            if (r == .err) r.err = try responses.attachHttpMetadata(self.arena, r.err, self.responses_error);
             switch (r) {
                 .ok => |obj| {
                     if (!self.compaction_request) self.compact_transport_failures = 0;
@@ -418,14 +424,13 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                 .err => |failure| {
                     const msg = failure.message;
                     attempts.rejected(msg);
-                    const ws_error_frame = self.ws_api_error_pending;
-                    self.ws_api_error_pending = false;
+                    const ws_error_frame = self.responses_error.ws_error_frame;
                     const diagnostic = try responses.failureDiagnostic(self.arena, self.provider.id, failure);
                     if (@import("agent_async_tools.zig").started(self)) {
                         try quota.afterToolsStarted(self, failure.code, msg, diagnostic);
                         return error.ApiError;
                     }
-                    if (ws_error_frame) if (self.tracer) |tr| tr.note("ws_api_error", diagnostic);
+                    if (ws_error_frame) if (self.tracer) |tr| tr.note("ws_api_error", @import("responses_error_metadata.zig").safeCode(failure.code) orelse "unclassified");
                     if (try quota.handle(self, "", failure.code, msg, &auth_refreshed)) continue :rebuild;
                     if (allow_resend and codex_chain.shouldReanchorRequest(body, msg, failure.code)) {
                         self.closeCodexWs();
@@ -463,10 +468,11 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     // Codex Responses reports capacity failures through this
                     // response.failed arm too. Keep it on the same bounded
                     // overload retry path as SSE and JSON error envelopes.
-                    if (allow_resend and try policy.afterServerErrorOrParseReject(self, failure.etype, failure.code, msg, &server_retries, &gw_retry)) continue :rebuild; // #748: the class keeps invalid requests off the flake ladder
+                    const terminal_http_rejection = if (failure.http_status) |status| status >= 400 and status < 500 else false;
+                    if (allow_resend and !terminal_http_rejection and try policy.afterServerErrorOrParseReject(self, failure.etype, failure.code, msg, &server_retries, &gw_retry)) continue :rebuild; // #748: the class keeps invalid requests off the flake ladder
                     self.last_api_reauth = @import("auth_recovery.zig").forFailure(self.provider, failure.code, msg);
                     if (self.tracer) |tr| tr.api(self.label, self.sub, self.provider.model, ms, body.len, resp_body.len, 0, 0, true);
-                    try @import("provider_error_copy.zig").reportResponses(self, failure, diagnostic, 1 + server_retries + gw_retry.parse_retries);
+                    try @import("provider_error_copy.zig").reportResponses(self, failure, diagnostic, 1 + stall_retries + server_retries + gw_retry.parse_retries, stall_retries);
                     return error.ApiError;
                 },
             }

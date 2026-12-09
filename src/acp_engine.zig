@@ -203,6 +203,10 @@ fn turnError(d: *Dispatch, w: *Io.Writer, req: proto.Request, err: anyerror) !vo
         if (req.id != null) try proto.writeErrorData(w, req.id, data.rpcCode(), message, data);
         return;
     };
+    if (d.error_detail) |read| if (read(d.ctx, err)) |detail| if (detail.attempt_outcomes != null) {
+        if (req.id != null) try proto.writeErrorData(w, req.id, err_internal, message, .{ .detail = detail });
+        return;
+    };
     return respondError(w, req, err_internal, message);
 }
 

@@ -100,6 +100,9 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
         .fallback => return null,
     }
     if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
+    if (provider.kind == .responses and @import("responses_error_metadata.zig").captureHttpStatus(head.status, provider.id)) {
+        self.responses_error.captureHttp(provider.id, head.status, head.lines.?.header("x-request-id"));
+    }
     if (@import("agent_request_quota.zig").httpError(head.status)) |err| return err;
     self.retry_after_ms = head.retry_after_ms;
     if (head.status == 429) return error.RateLimited;

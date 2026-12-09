@@ -327,7 +327,7 @@ test "#1756: OpenAI cyber_policy, content_policy, and request_rejected scream on
         .message = "This content was flagged for possible cybersecurity risk. Apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access",
     };
     const diag = try @import("agent_responses.zig").failureDiagnostic(a, "chatgpt-new", failure);
-    try copy.reportResponses(&agent, failure, diag, 1);
+    try copy.reportResponses(&agent, failure, diag, 1, 0);
     try testing.expect(copy.g_session_cyber_policy);
     try testing.expectEqualStrings("cyber_policy", agent.last_api_error_detail.?.kind);
     try testing.expect(std.mem.startsWith(u8, agent.last_api_error.?, "CYBER_POLICY: OpenAI (gpt-5.4) blocked this request under OpenAI's cybersecurity policy (cyber_policy)."));
@@ -353,4 +353,57 @@ test "#1756: OpenAI cyber_policy, content_policy, and request_rejected scream on
     });
     try testing.expectEqualStrings("content_policy", pol.detail.kind);
     try testing.expect(std.mem.startsWith(u8, pol.detail.headline, "CONTENT_POLICY: OpenAI (gpt-5.4) blocked this request under its usage or content policy."));
+}
+
+test "#2032 retry rejection details preserve ordered stall history and validate request IDs" {
+    const meta = @import("responses_error_metadata.zig");
+    const outcomes = [_]meta.Outcome{ .stream_stalled, .stream_stalled, .request_rejected };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rejected = try copy.format(a, .{
+        .provider = makeProvider("chatgpt-new", "gpt-5.4"),
+        .etype = "invalid_request_error",
+        .code = "invalid_request_error",
+        .message = "Bad Request",
+        .request_id = "not/a/safe-id",
+        .http_status = 400,
+        .safe_wire_metadata = true,
+        .attempt_outcomes = &outcomes,
+    });
+    try testing.expectEqualStrings("The response stalled. The service rejected the automatic retry.", rejected.detail.headline);
+    try testing.expectEqual(@as(?u16, 400), rejected.detail.http_status);
+    try testing.expect(rejected.detail.request_id == null);
+    try testing.expectEqual(@as(usize, 3), rejected.detail.attempt_outcomes.?.len);
+    try testing.expectEqual(meta.Outcome.stream_stalled, rejected.detail.attempt_outcomes.?[0]);
+    try testing.expectEqual(meta.Outcome.stream_stalled, rejected.detail.attempt_outcomes.?[1]);
+    try testing.expectEqual(meta.Outcome.request_rejected, rejected.detail.attempt_outcomes.?[2]);
+    try testing.expect(std.mem.indexOf(u8, rejected.text, "not/a/safe-id") == null);
+
+    const ordinary = try copy.format(a, .{
+        .provider = makeProvider("chatgpt-new", "gpt-5.4"),
+        .http_status = 400,
+        .message = "Bad Request",
+        .safe_wire_metadata = true,
+        .attempt_outcomes = &.{.request_rejected},
+    });
+    try testing.expect(std.mem.indexOf(u8, ordinary.detail.headline, "response stalled") == null);
+
+    var attempt: meta.Attempt = .{};
+    attempt.captureHttp("chatgpt-new", 400, "header-fixture-id");
+    const body_id = try @import("agent_responses.zig").attachHttpMetadata(a, .{ .message = "Bad Request", .request_id = "body-fixture-id" }, attempt);
+    try testing.expectEqualStrings("body-fixture-id", body_id.request_id.?);
+    const fallback_id = try @import("agent_responses.zig").attachHttpMetadata(a, .{ .message = "Bad Request", .request_id = "bad/body" }, attempt);
+    try testing.expectEqualStrings("header-fixture-id", fallback_id.request_id.?);
+
+    const websocket = try copy.format(a, .{
+        .provider = makeProvider("chatgpt-new", "gpt-5.4"),
+        .etype = "invalid_request_error",
+        .code = "invalid_request_error",
+        .message = "Bad Request",
+        .safe_wire_metadata = true,
+        .attempt_outcomes = &.{.request_rejected},
+    });
+    try testing.expect(websocket.detail.http_status == null);
+    try testing.expect(websocket.detail.request_id == null);
 }
