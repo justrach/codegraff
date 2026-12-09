@@ -276,20 +276,25 @@ test "userMessage sends a Codex GPT-6 Sol GUI attachment as a native vision bloc
     try testing.expectEqualStrings("input_image", content[1].object.get("type").?.string);
     try testing.expect(std.mem.indexOf(u8, content[1].object.get("image_url").?.string, "data:image/") != null);
 
-    // The attachment is a vision block. ADR 0397 opens this temp-directory
-    // image with read_file; a non-image beside it stays confined (#1865).
+    // The attachment is a vision block. ADR 0397 opens an image in a system
+    // temp directory. The test scratch dir is the repo cache on CI, so the
+    // image goes in /tmp. A non-image beside it stays confined (#1865).
     if (@import("builtin").os.tag == .windows) return;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDir(testing.io, "worktree", .default_dir);
     const png = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0aIDATx\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00IEND\xae\x42\x60\x82";
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "ab12-shot.png", .data = png });
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "secret" });
+    var nonce: [8]u8 = undefined;
+    testing.io.random(&nonce);
+    const path = try std.fmt.allocPrint(a, "/tmp/graff-acp-attach-{s}.png", .{std.fmt.bytesToHex(nonce, .lower)});
+    const notes = try std.fmt.allocPrint(a, "/tmp/graff-acp-attach-{s}.txt", .{std.fmt.bytesToHex(nonce, .lower)});
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = png });
+    defer Io.Dir.cwd().deleteFile(testing.io, path) catch {};
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = notes, .data = "secret" });
+    defer Io.Dir.cwd().deleteFile(testing.io, notes) catch {};
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const parent = buf[0..try tmp.dir.realPath(testing.io, &buf)];
     const worktree = try std.fs.path.join(a, &.{ parent, "worktree" });
-    const path = try std.fs.path.join(a, &.{ parent, "ab12-shot.png" });
-    const notes = try std.fs.path.join(a, &.{ parent, "notes.txt" });
     root.agent_cwd = worktree;
     const prompt = try std.fmt.allocPrint(a, "what is this?\n\nAttached images (local files — open them to view):\n- {s}", .{path});
     const upload = (try userMessage(a, &root, prompt)).object.get("content").?.array.items;
@@ -303,6 +308,7 @@ test "userMessage sends a Codex GPT-6 Sol GUI attachment as a native vision bloc
     ctx.agent_cwd = worktree;
     ctx.registry = &reg;
     ctx.provider = root.provider;
+    try testing.expect(@import("temp_image_read.zig").isAllowedRead(testing.io, path));
     var read_args: std.json.ObjectMap = .empty;
     try read_args.put(a, "path", .{ .string = path });
     const read = @import("exec.zig").execTool(ctx, .{ .id = "external-upload", .name = "read_file", .input = .{ .object = read_args } });
