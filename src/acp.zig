@@ -276,33 +276,45 @@ test "userMessage sends a Codex GPT-6 Sol GUI attachment as a native vision bloc
     try testing.expectEqualStrings("input_image", content[1].object.get("type").?.string);
     try testing.expect(std.mem.indexOf(u8, content[1].object.get("image_url").?.string, "data:image/") != null);
 
-    // #1865: an upload outside the session worktree is authorized by the
-    // user's attachment trailer without widening read_file's confinement.
+    // The attachment is a vision block. ADR 0397 opens this temp-directory
+    // image with read_file; a non-image beside it stays confined (#1865).
     if (@import("builtin").os.tag == .windows) return;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDir(testing.io, "worktree", .default_dir);
-    const png = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x04\x00\x00\x00\xb5\x1c\x0c\x02\x00\x00\x00\x0b\x49\x44\x41\x54\x78\xda\x63\xfc\xff\x1f\x00\x03\x03\x02\x00\xef\x9a\x0f\x5b\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+    const png = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0aIDATx\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00IEND\xae\x42\x60\x82";
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "ab12-shot.png", .data = png });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "secret" });
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const parent = buf[0..try tmp.dir.realPath(testing.io, &buf)];
     const worktree = try std.fs.path.join(a, &.{ parent, "worktree" });
     const path = try std.fs.path.join(a, &.{ parent, "ab12-shot.png" });
+    const notes = try std.fs.path.join(a, &.{ parent, "notes.txt" });
     root.agent_cwd = worktree;
     const prompt = try std.fmt.allocPrint(a, "what is this?\n\nAttached images (local files — open them to view):\n- {s}", .{path});
     const upload = (try userMessage(a, &root, prompt)).object.get("content").?.array.items;
     try testing.expectEqual(@as(usize, 2), upload.len);
     try testing.expectEqualStrings("what is this?", upload[0].object.get("text").?.string);
     try testing.expectEqualStrings("input_image", upload[1].object.get("type").?.string);
+    var reg = @import("mcp.zig").Registry.empty(testing.allocator, testing.io);
+    defer reg.deinit();
     var client: std.http.Client = undefined;
     var ctx = @import("edit_verify.zig").testCtx(&client);
     ctx.agent_cwd = worktree;
+    ctx.registry = &reg;
+    ctx.provider = root.provider;
     var read_args: std.json.ObjectMap = .empty;
     try read_args.put(a, "path", .{ .string = path });
     const read = @import("exec.zig").execTool(ctx, .{ .id = "external-upload", .name = "read_file", .input = .{ .object = read_args } });
     defer testing.allocator.free(read.text);
-    try testing.expect(read.is_error);
-    try testing.expect(std.mem.indexOf(u8, read.text, "outside the working directory") != null);
+    try testing.expect(!read.is_error);
+    try testing.expect(std.mem.indexOf(u8, read.text, "[image:") != null);
+    var notes_args: std.json.ObjectMap = .empty;
+    try notes_args.put(a, "path", .{ .string = notes });
+    const refused = @import("exec.zig").execTool(ctx, .{ .id = "external-notes", .name = "read_file", .input = .{ .object = notes_args } });
+    defer testing.allocator.free(refused.text);
+    try testing.expect(refused.is_error);
+    try testing.expect(std.mem.indexOf(u8, refused.text, "outside the working directory") != null);
 }
 
 fn budgetTurn(ctx: *anyopaque, arena: Allocator, text: []const u8) anyerror![]const u8 {
