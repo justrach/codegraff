@@ -6,6 +6,12 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.100
+    \\  • Qwen4 gateway wire, effort, cache, bare routing, and `qwen4-35b-a3b` worker/orchestrator policy (ADR 0404).
+    \\  • Root prompt is sent trimmed by default (#2030); idle worktrees sweep build caches and share one Zig cache (#2026).
+    \\  • `python_repl` `view_image`, ACP tool image streaming, `web_qa`, and `/model` image preservation (#2028, #2025).
+    \\  • ACP defers `attempt_completion` while a finite turn shell job is pending; Responses keeps stall history (#2031, #2032).
+    \\
     \\0.302.74.99
     \\  • `codex` is now an alias of the ChatGPT sign-in; `codex/<model>` runs on `chatgpt-new` (#2023).
     \\  • A ChatGPT sign-in is the default over an OpenAI API key; `openai/<model>` still uses the key (#2023).

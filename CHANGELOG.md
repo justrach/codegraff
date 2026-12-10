@@ -10,6 +10,24 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.100
+
+### Providers and models
+
+- Qwen4 gateway wire, effort, cache, routing, and worker policy: deduplicate identical `reasoning` and `reasoning_content` fields on OpenAI-chat assembly and replay, trim completed prior-turn reasoning on uncached `codegraff/qwen4-coding` while keeping in-turn reasoning and cached `qwen4-35b-a3b` prefixes intact, wire Qwen4 effort levels (`none`/`low`/`medium`/`high` with `hidesMax` preventing auto-ultracode on stale `.ultra` settings), enable `additional_tools` announcements on gateway Qwen routes, and record `completion_tokens_details.reasoning_tokens` in OpenAI-chat usage traces (ADR 0404).
+- Bare `--model` queries whose baked rows belong only to unkeyed providers (such as `qwen4-35b-a3b` without local `nanoattention`) now load keyed dynamic catalogs so startup routing matches `graff route`, and `qwen4-coding` steps down to `qwen4-35b-a3b` on the worker tier ladder and orchestrator handoff (ADR 0404).
+- Keep calibrated Responses context counts across same-wire seat switches (#2035), stop chaining reduced-effort Responses turns at the session effort (#2020), and keep workspace routers named `chatgpt` or `codex` on their own endpoints (#2021).
+
+### Prompts, worktrees, and tools
+
+- Root prompts are sent trimmed by default (`GRAFF_PROMPT_TRIM=0` opts out), reducing per-request overhead while keeping full rules on subagents and recorded constraint ledgers (#2030, ADR 0403).
+- Idle graff worktrees sweep ignored build caches and share one `.zig-cache` per repo (#2026, ADR 0401).
+- Added `python_repl` `view_image`, ACP tool image streaming, `web_qa` (#2028), bundled `frontend-design` skill with image preservation across `/model` switches (#2025), and opt-in compact accessibility trees with diffs in `nanocua` (#1968, #1969).
+
+### ACP and reliability
+
+- Defer `attempt_completion` while a finite turn shell job is still running (#2031), preserve Responses stall history on rejected reconnects with ACP `data.attempts` (#2032, ADR 0402), and state clearly that preloaded MCP schemas need no extra load call (#2029).
+
 ## v0.302.74.99
 
 ### Providers
