@@ -152,8 +152,18 @@ pub fn specAt(index: usize) ?ProviderSpec {
 /// `chatgpt` and `codex` are aliases for the ChatGPT subscription route
 /// (`chatgpt-new`): a model prefix, a saved session or a saved default that
 /// names either resolves to the sign-in (ADR 0400). `openai/` remains the
-/// API-key route (ADR 0396).
+/// API-key route (ADR 0396). A workspace router that already used one of
+/// those spellings keeps its own endpoint; the alias applies only when no
+/// router owns that name.
+fn workspaceRouterId(id: []const u8) ?[]const u8 {
+    if (additional_router) |spec| {
+        if (std.ascii.eqlIgnoreCase(spec.id, id)) return spec.id;
+    }
+    return null;
+}
+
 pub fn canonicalId(id: []const u8) []const u8 {
+    if (workspaceRouterId(id)) |owned| return owned;
     return if (std.ascii.eqlIgnoreCase(id, "chatgpt") or std.ascii.eqlIgnoreCase(id, "codex")) "chatgpt-new" else id;
 }
 

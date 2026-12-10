@@ -208,3 +208,43 @@ test "chatgpt is a prefix alias for chatgpt-new; openai is not" {
     try std.testing.expectEqualStrings("chatgpt-new", seated.id);
     try std.testing.expectEqualStrings("gpt-6.2-sol", seated.model);
 }
+
+test "a workspace router named chatgpt or codex is not the plan alias" {
+    const saved = provider_mod.additional_router;
+    defer provider_mod.additional_router = saved;
+    const cases = [_]struct { id: []const u8, mixed: []const u8, upper: []const u8, other: []const u8, env: []const u8 }{
+        .{ .id = "chatgpt", .mixed = "ChatGPT", .upper = "CHATGPT", .other = "codex", .env = "CHATGPT_API_KEY" },
+        .{ .id = "codex", .mixed = "Codex", .upper = "CODEX", .other = "chatgpt", .env = "CODEX_API_KEY" },
+    };
+    for (cases) |case| {
+        const base: provider_mod.ProviderSpec = .{
+            .id = case.id,
+            .display_name = "Workspace",
+            .kind = .openai,
+            .auth = .bearer,
+            .url = "https://router.example/v1/chat/completions",
+            .env_key = case.env,
+            .default_model = "local-model",
+            .catalog = .openai,
+        };
+        for ([_][]const u8{ case.id, case.mixed }) |spelling| {
+            var spec = base;
+            spec.id = spelling;
+            provider_mod.additional_router = spec;
+            try std.testing.expectEqualStrings(spelling, provider_mod.canonicalId(case.id));
+            try std.testing.expectEqualStrings(spelling, provider_mod.canonicalId(case.mixed));
+            try std.testing.expectEqualStrings("https://router.example/v1/chat/completions", provider_mod.specFor(case.id).?.url);
+            try std.testing.expectEqualStrings("https://router.example/v1/chat/completions", provider_mod.specFor(case.upper).?.url);
+            // The other built-in spelling still aliases to the plan.
+            try std.testing.expectEqualStrings("chatgpt-new", provider_mod.canonicalId(case.other));
+            try std.testing.expectEqualStrings("chatgpt-new", provider_mod.specFor(case.other).?.id);
+            var keys: Keys = .{ .values = @splat(null) };
+            try std.testing.expect(keys.set(case.id, "router-token", .session));
+            try std.testing.expectEqualStrings("router-token", keys.get(case.mixed).?);
+            try std.testing.expect(keys.get("chatgpt-new") == null);
+            const seated = try keys.providerById(case.mixed, "local-model");
+            try std.testing.expectEqualStrings(spelling, seated.id);
+            try std.testing.expectEqualStrings("https://router.example/v1/chat/completions", seated.url);
+        }
+    }
+}
