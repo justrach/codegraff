@@ -146,6 +146,7 @@ pub fn runFrontendCommands(gpa: Allocator, io: Io, environ_map: anytype, root: *
 pub fn loadInputHistory(io: Io, gpa: Allocator, environ_map: anytype, history: *std.ArrayList([]const u8)) void {
     if (keys_cli.homeEnv(environ_map)) |home| @import("serde.zig").loadHistory(io, gpa, home, history);
     @import("startup_timing.zig").markActive(io, .history);
+    @import("worktree_cache_auto.zig").startIfArmed(io); // ADR 0401: after ready, off the boot path
 }
 
 /// One-shot print mode (`-p`/bare positional prompt): run the single prompt

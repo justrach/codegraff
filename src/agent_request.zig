@@ -88,6 +88,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
     const stale = self.toolsJson();
     const joined = if (self.registry) |reg| @import("mcp_pages.zig").beforeRequest(reg) else false; // joins deferred starts, re-lists changed servers
     if (self.registry) |reg| if (!self.sub) @import("mcp_connect_notice.zig").drain(reg, @import("engine_sink.zig").forAgent(self), self.io); // ADR 0230
+    if (!self.sub) @import("worktree_cache_auto.zig").drain(@import("engine_sink.zig").forAgent(self), self.io); // ADR 0401
     const preloaded = @import("mcp_preload.zig").namedServers(self); // ADR 0231: a named server's schemas ride this request
     const withdrawn = @import("agent_catalog.zig").refreshMcp(self);
     if (try @import("agent_catalog.zig").syncLoadedTools(self, joined or preloaded or withdrawn)) {

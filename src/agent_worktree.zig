@@ -234,6 +234,7 @@ pub fn agentWorktreeCreateAt(gpa: Allocator, io: Io, arena: Allocator, sub_id: [
     }
     if (!ranOk(add)) return error.CreateFailed;
     @import("graff_dir.zig").ensureIgnoreAt(io, cwd); // #1273: hide .graff/worktrees
+    _ = @import("zig_cache_share.zig").linkNew(gpa, io, arena, names.path); // ADR 0401: before seeding, which then skips .zig-cache
     _ = seedWarmCaches(gpa, io, arena, cwd_abs, names.path);
 
     var base: []const u8 = "";
