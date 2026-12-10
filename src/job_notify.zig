@@ -240,6 +240,15 @@ pub fn pending(io: Io) bool {
     return count > 0;
 }
 
+/// True when a completion notice for `id` is still queued in the ring and has
+/// not yet been delivered to the model (#2031).
+pub fn hasPendingId(io: Io, id: u64) bool {
+    mu.lockUncancelable(io);
+    defer mu.unlock(io);
+    for (ring[0..count]) |n| if (n.id == id) return true;
+    return false;
+}
+
 /// Drain queued notices into `buf` (step boundary: everything). Null when
 /// nothing finished.
 pub fn takeWake(io: Io, buf: []u8) ?[]const u8 {

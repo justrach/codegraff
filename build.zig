@@ -326,6 +326,7 @@ pub fn build(b: *std.Build) void {
         "scripts/test-acp-effort-config.py",
         "scripts/test-acp-agent-output-wait.py",
         "scripts/acp_responses_retry_test.py",
+        "scripts/test-acp-attempt-completion-shell.py",
         "scripts/test-acp-subagent-update.py",
         "scripts/test-acp-background-subagent.py",
     }) |script| {

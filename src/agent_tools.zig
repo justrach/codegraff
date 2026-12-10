@@ -353,6 +353,11 @@ pub fn handleMeta(self: *Agent, call: ToolCall) !ExecResult {
             if (!self.sub) engine_sink.forAgent(self).emit(self.io, .completion_deferred); // root-only notice, as ever
             return .{ .text = refusal, .is_error = true };
         }
+        if (try @import("turn_shell_gate.zig").deferIfPending(self)) |refusal| {
+            self.completion_refused = true;
+            if (!self.sub) engine_sink.forAgent(self).emit(self.io, .completion_deferred);
+            return .{ .text = refusal, .is_error = true };
+        }
         const raw = if (tools_mod.json_args.object(call.input)) |o| (tools_mod.json_args.str(o, "result") orelse "") else "";
         const cleaned = try cite_markup.dupe(self.arena, raw);
         const result = cleaned;
@@ -457,4 +462,5 @@ pub fn sayToolResult(self: *Agent, call: ToolCall, r: ExecResult) void {
 test {
     _ = @import("agent_tool_batch.zig");
     _ = @import("shared_tree_batch.zig");
+    _ = @import("turn_shell_gate.zig");
 }

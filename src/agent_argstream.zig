@@ -371,7 +371,9 @@ pub fn argLiveDelta(self: *Agent, obj: std.json.ObjectMap) void {
 /// never carried these moments (argLiveDelta gates --json off), so JsonSink
 /// stays silent.
 fn openLive(self: *Agent, name: []const u8, ix: i64) void {
-    if (argToolFor(name) == .rlm) rlm_spec.resetLive(self.gpa, self.io);
+    const tool = argToolFor(name);
+    if (tool == .rlm) rlm_spec.resetLive(self.gpa, self.io);
+    if (tool == .attempt_completion and @import("turn_shell_gate.zig").hasPending(self)) return;
     self.arg_live.open(name, ix);
 }
 

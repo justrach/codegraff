@@ -473,7 +473,12 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
         }) catch |err| return .{ .text = try spawnFailText(gpa, err), .is_error = true };
         if (bg) {
             @import("subagent_interactive.zig").request(ctx);
-            return .{ .text = try startedText(gpa, job.id, job.cmd, ssh, if (server_like) .background else .background_finite, 0, ""), .pending = true };
+            const finite_bg = !server_like and !ctx.from_sub and !run_idle.isStandaloneSleep(cmd);
+            return .{
+                .text = try startedText(gpa, job.id, job.cmd, ssh, if (server_like) .background else .background_finite, 0, ""),
+                .pending = true,
+                .pending_shell_job_id = if (finite_bg) job.id else null,
+            };
         }
         const wait_ms = rootWaitMsFor(input, ctx.interactive_children);
         const waited = jobs.waitForeground(gpa, io, job.id, wait_ms) catch |err| return .{
@@ -493,7 +498,12 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
                 if (server) jobs.markPersistent(io, r.id);
                 jobs.markParked(io, r.id); // #1486
                 @import("subagent_interactive.zig").request(ctx);
-                break :blk .{ .text = try startedText(gpa, r.id, cmd, ssh, if (server) .server else .finite, wait_ms / 1000, r.output), .pending = true };
+                const finite_bg = !server and !ctx.from_sub and !run_idle.isStandaloneSleep(cmd);
+                break :blk .{
+                    .text = try startedText(gpa, r.id, cmd, ssh, if (server) .server else .finite, wait_ms / 1000, r.output),
+                    .pending = true,
+                    .pending_shell_job_id = if (finite_bg) r.id else null,
+                };
             },
             .cancelled => |c| blk: {
                 defer jobs.reapFinished(gpa, io, c.id);
