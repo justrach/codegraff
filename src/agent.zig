@@ -172,6 +172,7 @@ pub const Agent = struct {
     startup_effort_notice: ?[]const u8 = null, // ACP presents a corrected stale effort setting after session/new
     completion_gate_armed: bool = false, // attempt_completion was refused; the promised second call closes the goal. Persists ACROSS turns (a model emits one per turn) until the checklist or goal changes (#318)
     completion_refused: bool = false, // a refused attempt_completion this turn: work the model must react to, so the run must not read the turn as zero-tool (#318)
+    pending_turn_shell_jobs: @import("turn_shell_gate.zig").TurnJobs = .{}, // #2031: finite background shell jobs awaiting completion this turn
     todos_dirty: bool = false, // todo_write ran in THIS process: a checklist restored from disk is persisted state, never evidence that the current prompt is done (#318)
     goal_flag: ?[]const u8 = null, // --goal objective verbatim: re-applied over EVERY loadSession, including /resume, so the flag's contract survives restores (#318)
     loop_deadline_ms: ?i64 = null, // the running /goal run's wall-clock deadline (goal_pacing.LoopClock); read by the subagent spawn path so a child inherits it. Run-local: never saved, cleared on stop/steer
@@ -481,10 +482,7 @@ pub const Agent = struct {
     pub const ssePayload = @import("agent_interrupt.zig").ssePayload;
     pub const sseIndex = @import("agent_interrupt.zig").sseIndex;
 
-    // Live streaming of attempt_completion/ask_user tool-argument prose (the
-    // ArgLive byte-scanner) lives in agent_argstream.zig (#123, 600-line
-    // goal). Member-aliased so self.arg_live's type + the streaming callbacks
-    // resolve unchanged regardless of physical file.
+    // Live streaming of attempt_completion/ask_user argument prose (agent_argstream.zig).
     pub const ArgTool = @import("agent_argstream.zig").ArgTool;
     pub const ArgLive = @import("agent_argstream.zig").ArgLive;
     pub const argToolFor = @import("agent_argstream.zig").argToolFor;

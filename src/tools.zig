@@ -88,6 +88,7 @@ pub const json_args = @import("json_args.zig");
 pub const ToolOutput = struct {
     text: []u8 = &.{}, // gpa-owned
     background_agent_id: ?u32 = null, // native spawn receipt; never parse a display label for a job id
+    pending_shell_job_id: ?u64 = null, // #2031: finite background shell handle awaiting completion
     is_error: bool = false,
     cancelled: bool = false, // ended by user Esc, not by failing (#266)
     pending: bool = false, // asynchronous work has no terminal result yet

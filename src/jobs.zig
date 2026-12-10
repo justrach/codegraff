@@ -467,7 +467,7 @@ pub fn jobOutput(gpa: Allocator, io: Io, id: u64, wait_ms: u64) !ToolOutput {
             const text = try aw.toOwnedSlice();
             job_ring.consumeUnread(gpa, &job.buf, &job.cursor);
             if (job.done) consumed(io, job); // the exit was just read here
-            const result: ToolOutput = .{ .text = text, .pending = !job.done, .is_error = job.done and (job.stopped_idle or job.killed or (job.exit_code orelse 1) != 0), .cancelled = job.killed };
+            const result: ToolOutput = .{ .text = text, .pending_shell_job_id = @import("turn_shell_gate.zig").pendingJobId(job), .pending = !job.done, .is_error = job.done and (job.stopped_idle or job.killed or (job.exit_code orelse 1) != 0), .cancelled = job.killed };
             g_jobs.mutex.unlock(io);
             return result;
         }

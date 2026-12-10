@@ -39,6 +39,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.last_request_ladder_spent = false;
     self.completed = null;
     self.yielded = null;
+    if (!self.sub) self.pending_turn_shell_jobs.reset();
     self.read_miss.reset();
     self.tool_repeat.reset();
     // #581: the pin latch is per user turn. Inside an orchestrator baton the
