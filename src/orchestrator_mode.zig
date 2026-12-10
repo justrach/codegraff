@@ -294,6 +294,9 @@ pub fn resolveExecutor(planner: Provider, reasoning: ReasoningEffort) ?Provider 
     if (std.mem.eql(u8, maker, "xiaomi") and pricing.modelAliasEquals(planner.model, "mimo-v2.6-pro")) {
         return acceptCandidate(planner, "mimo-v2.6-flash");
     }
+    if (std.mem.eql(u8, maker, "alibaba") and pricing.modelAliasEquals(planner.model, "qwen4-coding")) {
+        return acceptCandidate(planner, "qwen4-35b-a3b");
+    }
     return null;
 }
 

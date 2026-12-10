@@ -331,7 +331,7 @@ pub const main_system_prompt_ultra_strict = prompt_backing;
 /// condition (#326 attempt 1 gated on ultracode_mode alone and lost the
 /// catalog entirely on the /effort ultra path).
 pub fn ultracodeActive(agent: *const Agent) bool {
-    return agent.ultracode_mode or agent.reasoning == .ultra;
+    return agent.ultracode_mode or (agent.reasoning == .ultra and !@import("effort_route.zig").hidesMax(agent.provider.id, agent.provider.model));
 }
 
 /// #326: the ONLY function that may write sys_normal/sys_strict/sys_ultra/
@@ -582,6 +582,7 @@ test "setSystemPrompts (#326): a later mutation (set_agent/set_system_prompt-sty
 
 test "ultracodeActive (#326): matches the persistent-steering gate exactly, including /effort ultra without ultracode_mode" {
     var agent: Agent = undefined;
+    agent.provider = .{ .id = "openai", .kind = .responses, .auth = .bearer, .url = "", .api_key = "", .model = "gpt-6-astra", .context = 0 };
     agent.ultracode_mode = false;
     agent.reasoning = .medium;
     try std.testing.expect(!ultracodeActive(&agent));

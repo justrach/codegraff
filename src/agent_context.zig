@@ -153,6 +153,7 @@ pub fn recordUsage(self: *Agent, root: std.json.ObjectMap, req_body_len: usize) 
             const cache = @import("openai_prompt_cache.zig").readChatUsage(u);
             if (cache.cached > 0) self.last_cache_read = @intCast(cache.cached);
             self.recordCost(@max(usageInt(u, "prompt_tokens") - cache.cached - cache.written, 0), cache.cached, cache.written, usageInt(u, "completion_tokens"));
+            @import("usage_trace.zig").noteReasoning(root);
             @import("openai_prompt_cache.zig").billTwelveHour(self, cache);
         },
         .responses => {}, // codex uses recordUsageResponses on its own path.
@@ -568,6 +569,7 @@ test "recordUsageResponses: usage fallbacks never lower an authoritative meter" 
 // prove the dispatch logic itself, independent of setSystemPrompts' own tests.
 test "systemPrompt (#326): all four {ultracode, strict} combos, plus /effort ultra without ultracode_mode" {
     var agent: Agent = undefined;
+    agent.provider = .{ .id = "openai", .kind = .responses, .auth = .bearer, .url = "", .api_key = "", .model = "gpt-6-astra", .context = 0 };
     agent.review_mode = false;
     agent.sub = false;
     agent.sys_override = null;

@@ -82,13 +82,13 @@ pub fn ensureForStartup(io: Io, gpa: Allocator, arena: Allocator, home: []const 
         const key = keys.get(spec.id) orelse continue;
         if (key.len == 0) continue;
         rc.attempted[index] = true;
-        slots[index] = startSpec(io, &batch, arena, home, spec, key, keys.source(spec.id), model_flag);
+        slots[index] = startSpec(io, &batch, arena, home, spec, keys, key, keys.source(spec.id), model_flag);
     }
     if (provider.additional_router) |spec| {
         if (catalog_selection.startupLoads(keys, spec.id, model_flag, saved, worker_hint) and !rc.additional_attempted) {
             if (keys.get(spec.id)) |key| if (key.len != 0) {
                 rc.additional_attempted = true;
-                slots[provider.provider_specs.len] = startSpec(io, &batch, arena, home, spec, key, keys.source(spec.id), model_flag);
+                slots[provider.provider_specs.len] = startSpec(io, &batch, arena, home, spec, keys, key, keys.source(spec.id), model_flag);
             };
         }
     }
@@ -106,7 +106,7 @@ pub fn ensureForStartup(io: Io, gpa: Allocator, arena: Allocator, home: []const 
     };
 }
 
-fn startSpec(io: Io, batch: *catalog_bounded.Batch, arena: Allocator, home: []const u8, spec: provider.ProviderSpec, key: []const u8, source: provider.Keys.CredentialSource, model_flag: ?[]const u8) ?usize {
+fn startSpec(io: Io, batch: *catalog_bounded.Batch, arena: Allocator, home: []const u8, spec: provider.ProviderSpec, keys: provider.Keys, key: []const u8, source: provider.Keys.CredentialSource, model_flag: ?[]const u8) ?usize {
     const job: catalog_bounded.Job = .{ .router = .{ .spec = spec, .source = source } };
     // The workspace router caches under `.graff`, not home.
     const cache_home = if (rc.isAdditional(spec)) "." else home;
@@ -123,8 +123,12 @@ fn startSpec(io: Io, batch: *catalog_bounded.Batch, arena: Allocator, home: []co
         return null;
     }
     // No cache: the baked rows serve until the fetch lands, unless this
-    // boot's own `--model` cannot resolve without it.
+    // boot's own `--model` cannot resolve against any keyed baked provider.
     if (needsLiveRows(spec.id, model_flag)) return batch.spawn(job, cache_home, key);
+    const query = std.mem.trim(u8, model_flag orelse "", " \t");
+    if (query.len != 0 and provider.specFor(query) == null and catalog_selection.explicitProvider(query) == null and
+        pricing.modelInTable(query) and !catalog_selection.hasKeyedCatalogProvider(keys, query))
+        return batch.spawn(job, cache_home, key);
     landing.expect(job);
     catalog_bounded.detach(job, cache_home, key);
     return null;

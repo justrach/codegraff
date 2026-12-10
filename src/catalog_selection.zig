@@ -49,9 +49,27 @@ pub fn startupLoads(keys: provider.Keys, provider_id: []const u8, model_flag: ?[
     return @import("subagent_selection.zig").g_cross_provider_consent;
 }
 
+/// True when at least one provider currently carrying `query` in the active
+/// model table has a credential in `keys`. When every baked row for a bare
+/// model name belongs to unkeyed providers (e.g. a local server the user did
+/// not configure), keyed dynamic catalogs still need to load so their own row
+/// for the same model id can resolve, matching `graff route`.
+pub fn hasKeyedCatalogProvider(keys: provider.Keys, query: []const u8) bool {
+    for (pricing.models()) |m| {
+        if (!std.mem.eql(u8, m.name, query)) continue;
+        if (keys.get(m.provider) != null) return true;
+    }
+    return false;
+}
+
 pub fn startupMayUse(keys: provider.Keys, provider_id: []const u8, model_flag: ?[]const u8, saved: ?serde.SavedModel) bool {
     if (keys.get(provider_id) == null) return false;
-    if (model_flag) |query| return queryMayUse(provider_id, query);
+    if (model_flag) |query| {
+        if (queryMayUse(provider_id, query)) return true;
+        const trimmed = std.mem.trim(u8, query, " \t");
+        if (explicitProvider(trimmed) != null or provider.specFor(trimmed) != null) return false;
+        return pricing.modelInTable(trimmed) and !hasKeyedCatalogProvider(keys, trimmed);
+    }
     if (saved) |selection| {
         if (std.mem.eql(u8, selection.pid, provider_id)) return true;
         if (pricing.providerModelInTable(selection.pid, selection.model) and keys.get(selection.pid) != null) return false;
