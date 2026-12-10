@@ -34,7 +34,11 @@ pub fn propsFor(self: *const Agent) u64 {
     defer arena_state.deinit();
     const st = @import("service_tier.zig");
     const wire = st.wireValue(self.provider.id, self.provider.model, st.effective(self));
-    return propsFpTier(self.provider.model, @tagName(self.reasoning), wire, wireTools(self, arena_state.allocator()), self.systemPrompt());
+    // The effort on the wire, not the session effort. A length recovery can
+    // answer at `length_effort_override` and then clear it; fingerprinting the
+    // session effort would let the next turn chain onto that response.
+    const effort = self.length_effort_override orelse self.reasoning;
+    return propsFpTier(self.provider.model, @tagName(effort), wire, wireTools(self, arena_state.allocator()), self.systemPrompt());
 }
 
 /// The `tools` a request carries. Where loads ride additional_tools items

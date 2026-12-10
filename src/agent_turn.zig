@@ -28,7 +28,14 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.steer_idle_depth = 0; // steer_now backstop: each turn starts able to cut for a follow-up
     self.length_cutoffs = 0; // agent_length_cutoff.zig: rewinds this turn
     self.length_effort_override = null;
-    defer self.length_effort_override = null;
+    // A sticky recovery keeps the reduced-effort response chain until the
+    // turn ends. Clearing the override without dropping that chain would send
+    // its previous_response_id on the next turn, at the session effort.
+    defer {
+        const dropped = self.length_effort_override != null;
+        self.length_effort_override = null;
+        if (dropped) self.closeCodexWs();
+    }
     self.last_request_ladder_spent = false;
     self.completed = null;
     self.yielded = null;
