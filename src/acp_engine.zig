@@ -203,8 +203,15 @@ fn turnError(d: *Dispatch, w: *Io.Writer, req: proto.Request, err: anyerror) !vo
         if (req.id != null) try proto.writeErrorData(w, req.id, data.rpcCode(), message, data);
         return;
     };
-    if (d.error_detail) |read| if (read(d.ctx, err)) |detail| if (detail.attempt_outcomes != null) {
-        if (req.id != null) try proto.writeErrorData(w, req.id, err_internal, message, .{ .detail = detail });
+    if (d.error_detail) |read| if (read(d.ctx, err)) |detail| if (detail.attempt_outcomes) |outcomes| if (outcomes.len > 0) {
+        const AttemptOutcome = struct { outcome: @import("responses_error_metadata.zig").Outcome };
+        var attempts: [16]AttemptOutcome = undefined;
+        const n = @min(outcomes.len, attempts.len);
+        for (outcomes[0..n], 0..) |outcome, i| attempts[i] = .{ .outcome = outcome };
+        if (req.id != null) try proto.writeErrorData(w, req.id, err_internal, message, .{
+            .attempts = attempts[0..n],
+            .detail = detail,
+        });
         return;
     };
     return respondError(w, req, err_internal, message);

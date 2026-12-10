@@ -46,6 +46,7 @@ test "#2032 ACP v1 carries typed retry detail while legacy errors stay unchanged
     };
     try engine.handleLine(&typed, arena, &out.writer, "{\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"hello\"}]}}");
     try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"code\":-32603") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"attempts\":[{\"outcome\":\"stream_stalled\"},{\"outcome\":\"request_rejected\"}]") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"detail\":{\"kind\":\"invalid_request\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "\"attempt_outcomes\":[\"stream_stalled\",\"request_rejected\"]") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.writer.buffered(), "graff/reauth") == null);

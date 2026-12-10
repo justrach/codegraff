@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import selectors
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -92,22 +93,35 @@ class Acp:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1,
         )
-        self.selector = selectors.DefaultSelector()
         assert self.proc.stdout is not None and self.proc.stdin is not None
-        self.selector.register(self.proc.stdout, selectors.EVENT_READ)
+        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._reader = threading.Thread(target=self._pump_stdout, daemon=True)
+        self._reader.start()
         self.lines: list[dict[str, Any]] = []
         self.next_id = 1
-        self._send({"id": 1, "method": "initialize", "params": {
-            "protocolVersion": 2 if v2 else 1,
-            "clientCapabilities": {},
-            "clientInfo": {"name": "synthetic-responses-test", "version": "1"},
-        }})
-        self._until_id(1)
-        self._send({"id": 2, "method": "session/new", "params": {
-            "cwd": str(workspace), "mcpServers": [],
-        }})
-        created = self._until_id(2)
-        self.session_id = created["result"]["sessionId"]
+        try:
+            self._send({"id": 1, "method": "initialize", "params": {
+                "protocolVersion": 2 if v2 else 1,
+                "clientCapabilities": {},
+                "clientInfo": {"name": "synthetic-responses-test", "version": "1"},
+            }})
+            self._until_id(1)
+            self._send({"id": 2, "method": "session/new", "params": {
+                "cwd": str(workspace), "mcpServers": [],
+            }})
+            created = self._until_id(2)
+            self.session_id = created["result"]["sessionId"]
+        except BaseException:
+            self.close()
+            raise
+
+    def _pump_stdout(self) -> None:
+        assert self.proc.stdout is not None
+        try:
+            for line in self.proc.stdout:
+                self._queue.put(line)
+        finally:
+            self._queue.put(None)
 
     def _send(self, msg: dict[str, Any]) -> None:
         assert self.proc.stdin is not None
@@ -115,11 +129,10 @@ class Acp:
         self.proc.stdin.flush()
 
     def _read(self, timeout: float = 20) -> dict[str, Any]:
-        ready = self.selector.select(timeout)
-        if not ready:
+        try:
+            line = self._queue.get(timeout=timeout)
+        except queue.Empty:
             raise AssertionError("timed out waiting for ACP output")
-        assert self.proc.stdout is not None
-        line = self.proc.stdout.readline()
         if not line:
             raise AssertionError(f"ACP exited early ({self.proc.poll()})")
         msg = json.loads(line)
@@ -144,9 +157,11 @@ class Acp:
         return self._until_id(prompt_id)
 
     def close(self) -> None:
-        self.selector.close()
-        if self.proc.stdin is not None:
-            self.proc.stdin.close()
+        if self.proc.stdin is not None and not self.proc.stdin.closed:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
         try:
             self.proc.wait(timeout=8)
         except subprocess.TimeoutExpired:
@@ -156,6 +171,13 @@ class Acp:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=3)
+        self._reader.join(timeout=3)
+        for pipe in (self.proc.stdout, self.proc.stderr):
+            if pipe is not None and not pipe.closed:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
 
 def run_case(binary: str, *, mode: str) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -196,6 +218,13 @@ def detail_from(response: dict[str, Any]) -> dict[str, Any]:
     return detail
 
 
+def attempts_from(response: dict[str, Any]) -> list[dict[str, Any]]:
+    attempts = response.get("error", {}).get("data", {}).get("attempts")
+    if not isinstance(attempts, list):
+        raise AssertionError(f"missing typed ACP error attempts: {response!r}")
+    return attempts
+
+
 def main() -> None:
     binary = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "zig-out/bin/graff")
 
@@ -204,6 +233,8 @@ def main() -> None:
     outcomes = detail.get("attempt_outcomes")
     if outcomes != ["stream_stalled", "stream_stalled", "request_rejected"]:
         raise AssertionError(f"unexpected ordered retry history: {outcomes!r}")
+    if attempts_from(response) != [{"outcome": o} for o in outcomes]:
+        raise AssertionError(f"unexpected nanoharness attempts payload: {attempts_from(response)!r}")
     if detail.get("http_status") != 400 or detail.get("request_id") != REQUEST_ID:
         raise AssertionError(f"HTTP diagnostics missing from terminal retry: {detail!r}")
     if len(requests) != 4 or requests[-1].transport != "sse":
@@ -216,6 +247,8 @@ def main() -> None:
     plain_detail = detail_from(plain)
     if plain_detail.get("attempt_outcomes") != ["request_rejected"] or plain_detail.get("http_status") != 400:
         raise AssertionError(f"ordinary HTTP 400 was misclassified: {plain_detail!r}")
+    if attempts_from(plain) != [{"outcome": "request_rejected"}]:
+        raise AssertionError(f"unexpected plain HTTP attempts payload: {attempts_from(plain)!r}")
     if len(plain_requests) != 1:
         raise AssertionError(f"ordinary HTTP 400 was replayed: {plain_requests!r}")
 
@@ -223,6 +256,8 @@ def main() -> None:
     ws_detail = detail_from(ws)
     if ws_detail.get("attempt_outcomes") != ["request_rejected"]:
         raise AssertionError(f"typed WebSocket rejection was not preserved: {ws_detail!r}")
+    if attempts_from(ws) != [{"outcome": "request_rejected"}]:
+        raise AssertionError(f"unexpected WS attempts payload: {attempts_from(ws)!r}")
     if "http_status" in ws_detail and ws_detail["http_status"] is not None:
         raise AssertionError(f"WebSocket error invented an HTTP status: {ws_detail!r}")
     if len(ws_requests) != 1:
