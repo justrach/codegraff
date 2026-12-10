@@ -322,18 +322,17 @@ pub fn build(b: *std.Build) void {
     const acp_v2_relay_test = b.addSystemCommand(&.{ "python3", "scripts/test-worker-handoff.py", "--surface", "acp-v2", "--case", "shortcut", "--graff" });
     acp_v2_relay_test.addArtifactArg(exe);
     test_step.dependOn(&acp_v2_relay_test.step);
-    const acp_effort_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-effort-config.py" });
-    acp_effort_test.addArtifactArg(exe);
-    test_step.dependOn(&acp_effort_test.step);
-    const acp_agent_wait_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-agent-output-wait.py" });
-    acp_agent_wait_test.addArtifactArg(exe);
-    test_step.dependOn(&acp_agent_wait_test.step);
-    const acp_child_update_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-subagent-update.py" });
-    acp_child_update_test.addArtifactArg(exe);
-    test_step.dependOn(&acp_child_update_test.step);
-    const acp_background_child_test = b.addSystemCommand(&.{ "python3", "scripts/test-acp-background-subagent.py" });
-    acp_background_child_test.addArtifactArg(exe);
-    test_step.dependOn(&acp_background_child_test.step);
+    for ([_][]const u8{
+        "scripts/test-acp-effort-config.py",
+        "scripts/test-acp-agent-output-wait.py",
+        "scripts/acp_responses_retry_test.py",
+        "scripts/test-acp-subagent-update.py",
+        "scripts/test-acp-background-subagent.py",
+    }) |script| {
+        const step = b.addSystemCommand(&.{ "python3", script });
+        step.addArtifactArg(exe);
+        test_step.dependOn(&step.step);
+    }
     const repl_background_wait_test = b.addSystemCommand(&.{ "python3", "scripts/test-repl-background-wait.py" });
     repl_background_wait_test.addArtifactArg(exe);
     test_step.dependOn(&repl_background_wait_test.step);

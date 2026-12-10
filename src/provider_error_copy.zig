@@ -62,6 +62,7 @@ pub const Detail = struct {
     request_id: ?[]const u8 = null,
     http_status: ?u16 = null,
     attempts: usize = 1,
+    attempt_outcomes: ?[]const @import("responses_error_metadata.zig").Outcome = null,
 };
 
 pub const Formatted = struct {
@@ -79,6 +80,8 @@ pub const Input = struct {
     attempts: usize = 1,
     redact_urls: bool = false,
     technical_override: ?[]const u8 = null,
+    safe_wire_metadata: bool = false,
+    attempt_outcomes: []const @import("responses_error_metadata.zig").Outcome = &.{},
 };
 
 /// Extract `error.type` (or Google's `error.status`) from a parsed JSON root.
@@ -307,11 +310,12 @@ fn lowerAfterRetryPrefix(remedy: []const u8, has_prefix: bool, buf: []u8) []cons
 
 fn writeTechnicalEnvelope(w: *std.Io.Writer, in: Input, safe_msg: []const u8) !void {
     try w.writeAll("api error:");
-    const has_type = in.etype.len > 0 and !std.mem.eql(u8, in.etype, "error");
-    const code = if (in.code) |c| (if (c.len > 0) c else null) else null;
+    const etype = if (in.safe_wire_metadata) @import("responses_error_metadata.zig").safeType(in.etype) else if (in.etype.len > 0) in.etype else null;
+    const has_type = if (etype) |value| !std.mem.eql(u8, value, "error") else false;
+    const code = if (in.safe_wire_metadata) @import("responses_error_metadata.zig").safeCode(in.code) else if (in.code) |c| (if (c.len > 0) c else null) else null;
     if (has_type or code != null) {
         try w.writeAll(" (");
-        if (has_type) try w.writeAll(in.etype);
+        if (has_type) try w.writeAll(etype.?);
         if (has_type and code != null) try w.writeByte(' ');
         if (code) |c| try w.writeAll(c);
         try w.writeByte(')');
@@ -327,9 +331,8 @@ fn writeTechnicalEnvelope(w: *std.Io.Writer, in: Input, safe_msg: []const u8) !v
         if (in.attempts > 1) try w.print("gave up after {d} attempts", .{in.attempts});
         try w.writeByte(')');
     }
-    if (in.request_id) |rid| if (rid.len > 0) {
-        try w.print(" [{s}]", .{rid});
-    };
+    const request_id = if (in.safe_wire_metadata) (if (in.request_id) |rid| @import("responses_error_metadata.zig").validRequestId(rid) else null) else in.request_id;
+    if (request_id) |rid| try w.print(" [{s}]", .{rid});
 }
 
 pub fn format(arena: Allocator, in: Input) !Formatted {
@@ -413,8 +416,13 @@ pub fn format(arena: Allocator, in: Input) !Formatted {
             allow_retry_prefix = false;
         },
         .invalid_request => {
-            try hw.print("{s} rejected the request parameters.", .{subject});
-            base_remedy = "Try rephrasing your prompt, or switch models with /model.";
+            if (in.attempt_outcomes.len > 1 and in.attempt_outcomes[0] == .stream_stalled and in.attempt_outcomes[in.attempt_outcomes.len - 1] == .request_rejected) {
+                try hw.writeAll("The response stalled. The service rejected the automatic retry.");
+                base_remedy = "Review the technical details, or try again later.";
+            } else {
+                try hw.print("{s} rejected the request parameters.", .{subject});
+                base_remedy = "Try rephrasing your prompt, or switch models with /model.";
+            }
             allow_retry_prefix = false;
         },
         .gateway_internal => try hw.print("The request to {s} failed due to a temporary gateway error.", .{subject}),
@@ -458,11 +466,12 @@ pub fn format(arena: Allocator, in: Input) !Formatted {
             .headline = headline,
             .remedy = remedy,
             .technical = technical,
-            .etype = if (in.etype.len > 0) try arena.dupe(u8, in.etype) else null,
-            .code = if (in.code) |c| (if (c.len > 0) try arena.dupe(u8, c) else null) else null,
-            .request_id = if (in.request_id) |r| (if (r.len > 0) try arena.dupe(u8, r) else null) else null,
+            .etype = if (in.safe_wire_metadata) (if (@import("responses_error_metadata.zig").safeType(in.etype)) |v| try arena.dupe(u8, v) else null) else if (in.etype.len > 0) try arena.dupe(u8, in.etype) else null,
+            .code = if (in.safe_wire_metadata) (if (@import("responses_error_metadata.zig").safeCode(in.code)) |v| try arena.dupe(u8, v) else null) else if (in.code) |c| (if (c.len > 0) try arena.dupe(u8, c) else null) else null,
+            .request_id = if (in.safe_wire_metadata) (if (in.request_id) |r| (if (@import("responses_error_metadata.zig").validRequestId(r)) |v| try arena.dupe(u8, v) else null) else null) else if (in.request_id) |r| (if (r.len > 0) try arena.dupe(u8, r) else null) else null,
             .http_status = in.http_status,
             .attempts = in.attempts,
+            .attempt_outcomes = if (in.attempt_outcomes.len > 0) try arena.dupe(@import("responses_error_metadata.zig").Outcome, in.attempt_outcomes) else null,
         },
     };
 }
@@ -526,16 +535,8 @@ pub fn reportEnvelope(self: *@import("agent.zig").Agent, etype: []const u8, code
     try self.sayApiError("{s}", .{formatted.text});
 }
 
-pub fn reportResponses(self: *@import("agent.zig").Agent, failure: @import("agent_responses.zig").ResponsesFailure, diagnostic: []const u8, attempts: usize) !void {
-    const policy = @import("agent_request_policy.zig");
-    if (@import("compaction_window.zig").rejectedByProvider(failure.message, failure.code) or
-        policy.isPlanUsageLimit(failure.code) or
-        (std.mem.eql(u8, self.provider.id, "chatgpt-new") and policy.isAuthError(failure.authText())))
-        return self.sayApiError("{s}", .{diagnostic});
-    if (isCyberPolicy(failure.etype, failure.code, failure.message)) g_session_cyber_policy = true;
-    const formatted = try format(self.arena, .{ .provider = self.provider, .etype = failure.etype, .code = failure.code, .message = failure.message, .request_id = failure.request_id, .attempts = @max(attempts, 1), .technical_override = diagnostic });
-    self.last_api_error_detail = formatted.detail;
-    try self.sayApiError("{s}", .{formatted.text});
+pub fn reportResponses(self: *@import("agent.zig").Agent, failure: @import("agent_responses.zig").ResponsesFailure, diagnostic: []const u8, attempts: usize, stall_retries: usize) !void {
+    return @import("provider_error_responses.zig").report(self, failure, diagnostic, attempts, stall_retries);
 }
 
 pub fn reportTransportGiveUp(self: *@import("agent.zig").Agent, err: anyerror, max_attempts: usize, captured_body: []const u8, local_down_url: []const u8) !void {

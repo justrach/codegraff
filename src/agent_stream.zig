@@ -152,6 +152,17 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
     // 429/5xx before any body: a retryable throttle — request() backs
     // off and retries (surfaced in the trace as a "retry" note).
     const status_code = @backingInt(response.head.status);
+    if (self.provider.kind == .responses and @import("responses_error_metadata.zig").captureHttpStatus(status_code, self.provider.id)) {
+        var request_id: ?[]const u8 = null;
+        var headers = response.head.iterateHeaders();
+        while (headers.next()) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, "x-request-id")) {
+                request_id = header.value;
+                break;
+            }
+        }
+        self.responses_error.captureHttp(self.provider.id, status_code, request_id);
+    }
     @import("plan_usage_live.zig").noteHttpResponse(client.io, self.provider.id, self.provider.model, status_code, response);
     if (@import("agent_request_quota.zig").httpError(status_code)) |err| {
         if (req.connection) |conn| conn.closing = true;

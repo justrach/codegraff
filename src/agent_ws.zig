@@ -95,7 +95,7 @@ pub fn postLive(self: *Agent, body: []const u8) ![]u8 {
     return @import("worker_transport_timing.zig").measure(self, body, postSelected);
 }
 fn postSelected(self: *Agent, body: []const u8) ![]u8 {
-    self.ws_api_error_pending = false;
+    self.responses_error = .{};
     // #134/#132 test seam: force a one-shot stall/drop on a live turn so the
     // end-to-end "[response ended early: …]" path (never "[response interrupted
     // by user]") can be exercised without a real provider. Consumed after one use.
@@ -470,7 +470,7 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
         try full.writer.writeByte('\n');
         // Codex closes after `type:error`; return its API body instead of misclassifying the expected EOF as transport loss.
         if (signal.errorFrameAction(gpa, fbuf.items) != .none) {
-            self.ws_api_error_pending = true;
+            self.responses_error.ws_error_frame = true;
             client.dead = true; // no courtesy close write to a closing peer
             self.closeCodexWs();
             if (self.tracer) |tr| tr.note("ws", "terminal API error frame");
