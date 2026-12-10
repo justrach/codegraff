@@ -147,6 +147,11 @@ def sample_once(fx, mock, binary, name, template, timeout, extra=None, path=None
                 reply = next(json.loads(l) for _, t, l in lines if t == "out" and ready(t, l))
                 if "result" not in reply:
                     raise BenchError(f"{name}: the request returned an error: {reply.get('error')}")
+                if name.startswith("d_acp_session_"):
+                    result = reply["result"]
+                    session_id = result.get("sessionId") if isinstance(result, dict) else None
+                    if not isinstance(session_id, str) or not session_id.strip():
+                        raise BenchError(f"{name}: session/new did not return a non-empty sessionId")
         else:
             got = run_wall(argv, env, str(work), timeout, str(dest / "stderr"))
             if got["rc"] != 0:
