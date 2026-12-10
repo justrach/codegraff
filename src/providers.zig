@@ -64,6 +64,11 @@ pub fn applyProviderInner(root: *Agent, arena: Allocator, p: Provider, persist: 
     const seat_moved = !same_format or
         !std.mem.eql(u8, root.provider.id, p.id) or
         !std.mem.eql(u8, root.provider.model, p.model);
+    const pre_switch_last = root.last_context_tokens;
+    const pre_switch_est = if (same_format and p.kind == .responses and !same_selection and pre_switch_last > 0)
+        root.contextEstimate()
+    else
+        @import("agent_context.zig").ContextEstimate{ .local = 0, .effective = 0 };
     // Expand opaque compaction state from its checkpoint before translating or
     // keeping history so cross-wire switches carry the restored dialogue (#1833).
     const expanded = (same_format or root.keep_context) and seat_moved and
@@ -110,8 +115,22 @@ pub fn applyProviderInner(root: *Agent, arena: Allocator, p: Provider, persist: 
         root.ws_off = false; // a previous Codex WS fallback must not leak across switches
         root.ws_transport_failures = 0;
         root.compact_transport_failures = 0;
-        root.last_context_tokens = root.fullRequestEstimateTokens();
-        root.context_local_tokens = root.last_context_tokens;
+        const new_local = root.fullRequestEstimateTokens();
+        // #2035: a same-wire Responses seat switch (including orchestrator
+        // hand-off and planner restore) must not discard a server-calibrated
+        // count below the local estimate for raw ciphertext bytes/4.
+        const opaque_tokens = if (same_format and p.kind == .responses)
+            @import("context_tokens.zig").opaqueEstimatedTokens(.{ .array = root.messages })
+        else
+            0;
+        const carried = pre_switch_est.effective +| (new_local -| pre_switch_est.local);
+        if (same_format and p.kind == .responses and !expanded and pre_switch_last > 0 and opaque_tokens > 0 and carried < new_local) {
+            @import("agent_context.zig").replaceContextTokens(root, carried);
+        } else {
+            root.last_context_tokens = new_local;
+            root.context_local_tokens = new_local;
+        }
+        root.last_usage_includes_output = false;
         root.last_cache_read = 0;
     }
     root.fallback_active = !persist;

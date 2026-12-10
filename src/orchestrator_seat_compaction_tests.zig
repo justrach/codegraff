@@ -84,6 +84,7 @@ const Saved = struct {
 const Seen = struct {
     compact_posts: usize = 0,
     turn_posts: usize = 0,
+    no_tools_posts: usize = 0,
     directive_posts: usize = 0,
     foreign_blob: bool = false,
     max_turn_body: usize = 0,
@@ -94,6 +95,8 @@ const Seen = struct {
     /// Usage the next turn reply reports, once: the provider's own count of a
     /// window that has grown near its wall.
     usage_once: usize = 0,
+    /// When set, reports this exact input_tokens instead of body.len / 4.
+    usage_exact: ?usize = null,
 
     fn mints(self: *const Seen) usize {
         return self.round_mints[0] + self.round_mints[1];
@@ -167,6 +170,7 @@ fn serve(io: Io, server: *Io.net.Server, seen: *Seen) void {
             const threshold = directiveThreshold(body);
             // Turn requests only: the pre-compaction note is a throwaway side
             // call whose reply never enters history.
+            if (std.mem.indexOf(u8, body, "\"tool_choice\"") == null) seen.no_tools_posts += 1;
             if (threshold != null and std.mem.indexOf(u8, body, "\"tool_choice\"") != null) seen.directive_posts += 1;
             const in_stream = threshold != null and body.len / 3 >= threshold.?;
             if (in_stream) seen.round_mints[seen.round] += 1;
@@ -175,7 +179,7 @@ fn serve(io: Io, server: *Io.net.Server, seen: *Seen) void {
                 std.fmt.bufPrint(&compaction_buf, "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"compaction\",\"encrypted_content\":\"" ++ blob_prefix ++ "{s}#{d}\"}}}}\n\n", .{ model, seen.mints() }) catch return
             else
                 "";
-            const usage = @max(body.len / 4, seen.usage_once);
+            const usage = seen.usage_exact orelse @max(body.len / 4, seen.usage_once);
             seen.usage_once = 0;
             break :blk .{
                 std.fmt.bufPrint(&reply_buf,
@@ -463,4 +467,73 @@ test "#1906 control: a low-context conversation switches seats with no compactio
     try std.testing.expectEqual(@as(usize, 0), seen.mints());
     try std.testing.expectEqual(@as(u32, 0), root.history_rewrites); // no compaction, no restore
     try std.testing.expect(compaction_window.latestBlob(root.messages.items) == null);
+}
+
+test "#2035: orchestrator hand-off with heavy encrypted reasoning and low server usage does not compact" {
+    const io = std.testing.io;
+    const saved = Saved.save();
+    defer saved.restore();
+    setGlobals();
+    provider_mod.g_compact_pct_override = null; // real 80% line: 270k executor compacts at 216k
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var sd = try SessionDir.init();
+    defer sd.deinit();
+
+    var addr = try Io.net.IpAddress.parseLiteral("127.0.0.1:0");
+    var server = try Io.net.IpAddress.listen(&addr, io, .{});
+    defer server.deinit(io);
+    var seen: Seen = .{};
+    var peer = try io.concurrent(serve, .{ io, &server, &seen });
+    defer peer.await(io);
+    defer releaseAccept(io, &server);
+    var client: std.http.Client = .{ .allocator = std.testing.allocator, .io = io };
+    defer client.deinit();
+    const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/v1/responses", .{server.socket.address.getPort()});
+    var keys: Keys = .{ .values = @splat(null) };
+
+    var root = try testAgentFor(a, "chatgpt-new", .responses, "gpt-6.2-sol");
+    root.provider.url = url;
+    root.provider.context = 500_000;
+    root.client = &client;
+    root.session_name = &sd.name;
+    root.tracer = null;
+    try root.ensureRootTools(.responses);
+    const exec = orchestrator.resolveExecutor(root.provider, root.reasoning).?;
+    try std.testing.expectEqualStrings("gpt-6-luna", exec.model);
+    try std.testing.expectEqual(@as(u64, 216_000), exec.compactAt());
+
+    // ~920 KB of retained encrypted reasoning (bytes/4 > 216k), while the
+    // server previously counted this exact history at 50k tokens.
+    const ciphertext = try a.alloc(u8, 920_000);
+    @memset(ciphertext, 'R');
+    var reasoning: std.json.ObjectMap = .empty;
+    try reasoning.put(a, "type", .{ .string = "reasoning" });
+    try reasoning.put(a, "encrypted_content", .{ .string = ciphertext });
+    try root.messages.append(try named_work.responsesUserMessage(a, "earlier turn"));
+    try root.messages.append(.{ .object = reasoning });
+    try userTurn(&root, a);
+    @import("agent_context.zig").replaceContextTokens(&root, 50_000);
+    try std.testing.expect(root.fullRequestEstimateTokens() > exec.compactAt());
+    try std.testing.expectEqual(@as(u64, 50_000), root.effectiveContextTokens());
+
+    Script.reset(a, url, &seen);
+    seen.usage_exact = 51_000;
+    Script.work_bytes = .{ 256, 0 };
+    _ = try orchestrator_turn.run(&root, &keys, a, null, &Script.runPhase);
+
+    try std.testing.expectEqual(@as(usize, 2), Script.calls);
+    try std.testing.expectEqualStrings("gpt-6.2-sol", Script.models[0]);
+    try std.testing.expectEqualStrings("gpt-6-luna", Script.models[1]);
+    try std.testing.expectEqualStrings("gpt-6.2-sol", root.provider.model);
+    // No client compaction on Phase 2 entry (no tools-off summary request),
+    // and restoring the planner seat keeps the ~51k server count.
+    try std.testing.expectEqual(@as(u32, 0), Script.exec_rewrites[0]);
+    try std.testing.expectEqual(@as(u32, 0), root.history_rewrites);
+    try std.testing.expect(seen.turn_posts >= 1);
+    try std.testing.expectEqual(@as(usize, 0), seen.no_tools_posts);
+    try std.testing.expectEqual(@as(usize, 0), seen.compact_posts);
+    try std.testing.expectEqual(@as(usize, 0), seen.mints());
+    try std.testing.expect(root.effectiveContextTokens() < 70_000);
 }
