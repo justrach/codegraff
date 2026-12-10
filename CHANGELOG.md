@@ -10,6 +10,13 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.101
+
+### Providers and subagents
+
+- Keep `codegraff/qwen4-coding` deferred tool loads (`load_tool_schemas`) in the wire `tools` array so `todo_write`, `subagent`, and other deferred tools are immediately callable, while keeping `additional_tools` message announcements enabled on cached gateway Qwen seats (`qwen4-35b-a3b`) to preserve their KV prefix cache (ADR 0404).
+- Keep Codegraff Qwen4 tier-routed subagents local on the `qwen4-coding` → `qwen4-35b-a3b` ladder instead of routing `tier: small` children onto another signed-in subscription seat (ADR 0404).
+
 ## v0.302.74.100
 
 ### Providers and models
