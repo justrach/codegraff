@@ -123,6 +123,7 @@ pub fn cheaperSeat(frontier: []const u8, rung: []const u8) bool {
     if (std.mem.eql(u8, frontier, rung)) return true;
     const fp = pricing.priceFor(frontier) orelse return true;
     const rp = pricing.priceFor(rung) orelse return true;
+    if (fp.in + fp.out == 0) return true;
     return rp.in + rp.out < fp.in + fp.out;
 }
 
@@ -177,6 +178,16 @@ pub fn forProvider(provider_id: []const u8) ?TierLadder {
 /// Preserve DeepSeek sessions; otherwise prefer the current MiMo pair only
 /// when both names are actually present on this provider's live catalog.
 pub fn forModel(provider_id: []const u8, model: []const u8) ?TierLadder {
+    if (@import("qwen_wire.zig").isQwen4Family(model)) {
+        var coding: ?[]const u8 = null;
+        var fast: ?[]const u8 = null;
+        for (pricing.models()) |entry| {
+            if (!std.mem.eql(u8, entry.provider, provider_id)) continue;
+            if (pricing.modelAliasEquals(entry.name, "qwen4-coding")) coding = entry.name;
+            if (pricing.modelAliasEquals(entry.name, "qwen4-35b-a3b")) fast = entry.name;
+        }
+        if (coding != null and fast != null) return .{ .provider = provider_id, .frontier = coding.?, .small = fast.? };
+    }
     if (!std.mem.startsWith(u8, model, "deepseek")) {
         var pro: ?[]const u8 = null;
         var flash: ?[]const u8 = null;

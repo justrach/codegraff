@@ -399,13 +399,19 @@ pub fn writeOpenAIMessageNormalized(s: *std.json.Stringify, m: Value) !void {
         if (m.object.get("reasoning")) |rv| (if (rv == .string and rv.string.len > 0) rv.string else null) else null
     else
         null;
-    if (!(is_assistant_tool_call and null_content) and missing_rc == null) return @import("session_wake.zig").writeWire(s, m);
+    const dup_reasoning = is_assistant and blk: {
+        const rc = m.object.get("reasoning_content") orelse break :blk false;
+        const rv = m.object.get("reasoning") orelse break :blk false;
+        break :blk rc == .string and rv == .string and std.mem.eql(u8, rc.string, rv.string);
+    };
+    if (!(is_assistant_tool_call and null_content) and missing_rc == null and !dup_reasoning) return @import("session_wake.zig").writeWire(s, m);
 
     try s.beginObject();
     var it = m.object.iterator();
     var wrote_content = false;
     while (it.next()) |kv| {
         if (std.mem.eql(u8, kv.key_ptr.*, @import("session_wake.zig").origin_key)) continue;
+        if (dup_reasoning and std.mem.eql(u8, kv.key_ptr.*, "reasoning")) continue;
         try s.objectField(kv.key_ptr.*);
         if (is_assistant_tool_call and null_content and std.mem.eql(u8, kv.key_ptr.*, "content")) {
             try s.write("");

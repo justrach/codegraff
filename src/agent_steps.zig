@@ -395,13 +395,16 @@ pub fn assembleOpenAI(self: *Agent, body: []const u8) !?std.json.ObjectMap {
     try message.put(result_arena, "content", if (content.items.len > 0) Value{ .string = content.items } else .null);
     if (reasoning_content.items.len > 0) {
         try message.put(result_arena, "reasoning_content", .{ .string = reasoning_content.items });
+        if (reasoning.items.len > 0 and !std.mem.eql(u8, reasoning.items, reasoning_content.items)) {
+            try message.put(result_arena, "reasoning", .{ .string = reasoning.items });
+        }
     } else if (reasoning.items.len > 0) {
         // #1881: OpenAI-compatible servers whose chat templates inspect
         // `message.reasoning_content` drop `<think>...</think>` on replay and
         // invalidate the KV prefix cache if only `reasoning` was stored.
         try message.put(result_arena, "reasoning_content", .{ .string = reasoning.items });
+        try message.put(result_arena, "reasoning", .{ .string = reasoning.items });
     }
-    if (reasoning.items.len > 0) try message.put(result_arena, "reasoning", .{ .string = reasoning.items });
     if (calls.items.items.len > 0) {
         var tcs = std.json.Array.init(result_arena);
         for (calls.items.items) |c| {

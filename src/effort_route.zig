@@ -83,12 +83,14 @@ pub fn nanoattentionRoute(provider_id: []const u8) bool {
 
 /// Routes whose wire contract explicitly supports disabling reasoning (`none`/`off`).
 pub fn supportsOff(provider_id: []const u8, model: []const u8) bool {
-    return mimoRoute(provider_id, model) or nanoattentionRoute(provider_id);
+    return mimoRoute(provider_id, model) or nanoattentionRoute(provider_id) or
+        @import("qwen_wire.zig").codegraffQwen4Route(provider_id, model);
 }
 
 /// Hide Max/Ultra in the picker when the current seat cannot take them.
 pub fn hidesMax(provider_id: []const u8, model: []const u8) bool {
-    return std.mem.eql(u8, provider_id, "xai") or grokFamily(model);
+    return std.mem.eql(u8, provider_id, "xai") or grokFamily(model) or
+        @import("qwen_wire.zig").codegraffQwen4Route(provider_id, model);
 }
 
 fn openaiFamily(provider_id: []const u8, model: []const u8) bool {
@@ -101,6 +103,7 @@ fn openaiFamily(provider_id: []const u8, model: []const u8) bool {
 pub fn levels(provider_id: []const u8, model: []const u8) []const []const u8 {
     if (mimoRoute(provider_id, model)) return &.{ "none", "high" };
     if (nanoattentionRoute(provider_id)) return &.{ "none", "low", "high", "xhigh" };
+    if (@import("qwen_wire.zig").codegraffQwen4Route(provider_id, model)) return @import("qwen_wire.zig").effort_levels;
     if (hidesMax(provider_id, model)) return &.{ "low", "medium", "high", "xhigh" };
     if (openaiFamily(provider_id, model)) return &.{ "low", "medium", "high", "xhigh", "ultra" };
     return &.{ "low", "medium", "high", "xhigh", "max", "ultra" };
@@ -123,6 +126,7 @@ pub fn normalize(provider_id: []const u8, model: []const u8, requested: []const 
         if (std.mem.eql(u8, requested, "xhigh") or std.mem.eql(u8, requested, "max") or std.mem.eql(u8, requested, "ultra")) return "xhigh";
         return requested;
     }
+    if (@import("qwen_wire.zig").codegraffQwen4Route(provider_id, model)) return @import("qwen_wire.zig").normalizeEffort(requested);
     if (std.mem.eql(u8, requested, "none")) return ""; // unsupported elsewhere
     if (!hidesMax(provider_id, model) and openaiFamily(provider_id, model) and std.mem.eql(u8, requested, "max")) return "ultra";
     return requested;
@@ -170,6 +174,7 @@ pub fn wireEffort(provider_id: []const u8, model: []const u8, requested: []const
         if (std.mem.eql(u8, requested, "xhigh") or std.mem.eql(u8, requested, "max") or std.mem.eql(u8, requested, "ultra")) return "xhigh";
         return "low";
     }
+    if (@import("qwen_wire.zig").codegraffQwen4Route(provider_id, model)) return @import("qwen_wire.zig").wireEffort(model, requested);
     if (std.mem.eql(u8, requested, "medium")) if (codexCatalog(provider_id, model)) |info| if (info.default_effort) |d| return d;
     if (std.mem.eql(u8, requested, "medium") and omitsDefaultFlashEffort(model)) return "low";
     if (grokFamily(model)) {

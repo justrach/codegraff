@@ -188,7 +188,7 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
             try s.endObject();
             if (repo_context.statefulChat(self)) try repo_context.writeOpening(&s);
             if (repo.context.len != 0) try repo_context.writeChatMessage(&s, self.scratchAlloc(), repo.context);
-            for (self.messages.items) |m| try writeOpenAIMessageNormalized(&s, m);
+            try @import("qwen_wire.zig").writeOpenAIMessages(&s, self.provider.id, self.provider.model, self.messages.items);
             try s.endArray();
             // The live Kimi catalog declares thinking support and allowed
             // efforts per model. Native Kimi places this proprietary object at

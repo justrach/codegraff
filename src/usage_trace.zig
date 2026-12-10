@@ -44,16 +44,25 @@ const Usage = struct {
 
 threadlocal var pending: ?Usage = null;
 
-/// After recordUsageResponses: the reasoning share of this response's output,
-/// so the trace separates thinking from what the model wrote.
+/// After recordUsage/recordUsageResponses: the reasoning share of this
+/// response's output, so the trace separates thinking from visible prose on
+/// both Responses (`output_tokens_details`) and Chat (`completion_tokens_details`
+/// or top-level `reasoning_tokens`).
 pub fn noteReasoning(response: std.json.ObjectMap) void {
     if (pending == null) return;
     const usage = response.get("usage") orelse return;
     if (usage != .object) return;
-    const details = usage.object.get("output_tokens_details") orelse return;
-    if (details != .object) return;
-    const n = details.object.get("reasoning_tokens") orelse return;
-    if (n == .integer and n.integer >= 0) pending.?.reasoning = n.integer;
+    for ([_][]const u8{ "output_tokens_details", "completion_tokens_details" }) |field| {
+        if (usage.object.get(field)) |details| if (details == .object) {
+            if (details.object.get("reasoning_tokens")) |n| if (n == .integer and n.integer >= 0) {
+                pending.?.reasoning = n.integer;
+                return;
+            };
+        };
+    }
+    if (usage.object.get("reasoning_tokens")) |n| if (n == .integer and n.integer >= 0) {
+        pending.?.reasoning = n.integer;
+    };
 }
 
 /// From recordCost: remember this response's usage for the next `api` line.
