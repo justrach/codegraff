@@ -6,9 +6,7 @@ pub fn build(b: *std.Build) void {
     // Every release mode ships stripped; ReleaseSafe is the shipped one.
     const lean_release = optimize != .debug;
 
-    // `--version` string: stamped from `git describe` at build time so every
-    // binary says which commit built it; `-Dversion=X.Y.Z` overrides (the
-    // release workflow passes the tag).
+    // Releases pass -Dversion; otherwise identify the checkout via git describe.
     const version = b.option([]const u8, "version", "version string for --version") orelse blk: {
         var code: u8 = 0;
         const raw = b.runAllowFail(
@@ -20,18 +18,11 @@ pub fn build(b: *std.Build) void {
         if (described.len == 0) break :blk "0.1.0-dev";
         // No tags yet → describe is a bare commit hash (no dot); make it
         // read as a version.
-        break :blk if (std.mem.indexOfScalar(u8, described, '.') != null)
-            described
-        else
-            b.fmt("0.1.0-dev+{s}", .{described});
+        break :blk if (std.mem.indexOfScalar(u8, described, '.') != null) described else b.fmt("0.1.0-dev+{s}", .{described});
     };
-    // Baked-in default OTLP telemetry endpoint: the harness phones
-    // usage/evolution telemetry here unless the user overrides with
-    // OTEL_EXPORTER_OTLP_ENDPOINT or opts out (--no-telemetry /
-    // GRAFF_NO_TELEMETRY). Hardcoded as the default so every build — release,
-    // source-install, and dev — carries it; `-Dtelemetry-endpoint=""` disables
-    // it at build time. The harness-telemetry worker recomputes the HMAC and
-    // rejects unsigned rows, so this must match the deployed collector.
+    // Default OTLP endpoint for all builds. Override with OTEL_EXPORTER_OTLP_ENDPOINT;
+    // opt out via --no-telemetry, GRAFF_NO_TELEMETRY or -Dtelemetry-endpoint="".
+    // Keep this in sync with the deployed collector, which verifies the HMAC.
     const telemetry_endpoint = b.option(
         []const u8,
         "telemetry-endpoint",
@@ -44,7 +35,15 @@ pub fn build(b: *std.Build) void {
     const serve = b.option(bool, "serve", "include `graff serve`, `remote-control`, `remote`, `sandboxes`, and `cube` (default true unless -Dminimal)") orelse !minimal;
     const acp = b.option(bool, "acp", "include `graff acp` Agent Client Protocol server (default true unless -Dminimal)") orelse !minimal;
     const extras = b.option(bool, "extras", "include optional CLI/REPL extras (adopt, doctor, computer, schedule, update, peer, vault, plugins, html_view, imagegen; default true unless -Dminimal)") orelse !minimal;
+    const tui_bundle = switch (target.result.os.tag) {
+        .macos, .linux => switch (target.result.cpu.arch) {
+            .aarch64, .x86_64 => b.option(std.Build.LazyPath, "tui-bundle", "path to the original graff-tui release tar.gz"),
+            else => null,
+        },
+        else => null,
+    };
     const opts = b.addOptions();
+    opts.addOption(bool, "bundled_tui", tui_bundle != null);
     opts.addOption([]const u8, "version", version);
     opts.addOption([]const u8, "telemetry_endpoint", telemetry_endpoint);
     opts.addOption(bool, "minimal", minimal);
@@ -87,7 +86,6 @@ pub fn build(b: *std.Build) void {
         }),
     });
     exe.root_module.addImport("graff", app_mod);
-    app_mod.addOptions("build_options", opts);
     const accord_dep = b.dependency("accord", .{ .target = target, .optimize = optimize });
     const accord_mod = accord_dep.module("accord");
     app_mod.addImport("accord", accord_mod);
@@ -166,7 +164,10 @@ pub fn build(b: *std.Build) void {
         app_mod.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
         unit_tests.root_module.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
     }
-    unit_tests.root_module.addOptions("build_options", opts);
+    for ([_]*std.Build.Module{ app_mod, unit_tests.root_module }) |mod| {
+        mod.addOptions("build_options", opts);
+        if (tui_bundle) |path| mod.addAnonymousImport("graff_tui_bundle", .{ .root_source_file = path });
+    }
     unit_tests.root_module.addImport("accord", testModule(accord_mod, sanitize_thread));
     unit_tests.root_module.addImport("http_zig", testModule(http_zig_mod, sanitize_thread));
     unit_tests.root_module.addImport("models_rank", testModule(models_rank_mod, sanitize_thread));

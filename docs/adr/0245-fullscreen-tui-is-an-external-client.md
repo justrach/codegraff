@@ -1,6 +1,8 @@
 # 0245. Fullscreen TUI is an external client
 
-Status: accepted 2026-10-02
+Status: accepted 2026-10-02. The installed-only lookup policy is superseded by
+[ADR 0405](0405-cli-releases-bundle-the-nanoui-tui.md); the separate client and
+line REPL decisions still apply.
 
 Supersedes ADR 0041, ADR 0042 and the fullscreen portion of ADR 0142.
 

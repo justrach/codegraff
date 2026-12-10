@@ -10,7 +10,7 @@
 
 <p align="center">
   <img alt="macOS · Linux · Windows" src="https://img.shields.io/badge/macOS%20·%20Linux%20·%20Windows-555">
-  <img alt="One binary, 3.7 MB" src="https://img.shields.io/badge/one%20binary-3.7%20MB-44cc11">
+  <img alt="One binary" src="https://img.shields.io/badge/distribution-one%20binary-44cc11">
   <img alt="Zero dependencies" src="https://img.shields.io/badge/dependencies-0-44cc11">
   <img alt="Built in Zig 0.17 dev" src="https://img.shields.io/badge/built%20in-Zig%200.17%20dev-f7a41d?logo=zig&logoColor=white">
 </p>
@@ -21,6 +21,7 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#fullscreen-terminal-ui">Terminal UI</a> ·
   <a href="#what-it-does">What it does</a> ·
   <a href="#mcp-servers">MCP</a> ·
   <a href="#desktop-app">Desktop app</a> ·
@@ -84,6 +85,24 @@ such as Zed can run graff as an external agent. Recipe:
 [docs/acp-registry.md](docs/acp-registry.md).
 
 </details>
+
+### Fullscreen terminal UI
+
+```sh
+graff tui                 # open the fullscreen terminal workspace
+graff tui --demo --plain  # preview it without a terminal, engine, or sign-in
+```
+
+Official stable and beta CLI releases for macOS and Linux (ARM64 and x86-64)
+include the [NanoUI terminal client](https://github.com/justrach/nanoui/releases/tag/graff-tui-v0.1.0-rebuild.1),
+verified at build time. The launcher never downloads a client. The first
+bundled launch needs a home directory to unpack the client into a private cache;
+later launches reuse it without changing any personal or desktop installation.
+
+Set `GRAFF_TUI_BIN` to the absolute path of a different client executable to
+use it instead. Source builds stay offline and do not bundle a client; they
+look for `graff-tui` beside `graff`, then on `PATH`. Windows also requires a
+manually installed companion (`graff-tui.exe`). The line REPL is unchanged.
 
 ## What it does
 
@@ -471,9 +490,10 @@ container.
 | `scripts/` | tier-1/2, PTY probes, release |
 
 The desktop app has its own repository,
-[justrach/nanoharness](https://github.com/justrach/nanoharness). The fullscreen terminal
-UI is also maintained separately: `graff tui` launches an installed `graff-tui`
-beside the graff executable, or otherwise from `PATH`. It does not download it.
+[justrach/nanoharness](https://github.com/justrach/nanoharness). The
+[fullscreen terminal UI](#fullscreen-terminal-ui) and its rendering tests
+live in [NanoUI](https://github.com/justrach/nanoui); this repository owns its
+launcher and the ACP engine.
 
 ```bash
 scripts/install-hooks.sh          # once

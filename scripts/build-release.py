@@ -11,8 +11,9 @@ import shutil
 import subprocess
 import sys
 
-TARGETS = ("aarch64-macos", "x86_64-macos", "x86_64-linux", "aarch64-linux",
-           "x86_64-windows", "aarch64-windows")
+import release_tui
+
+TARGETS = release_tui.TARGETS
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -63,7 +64,13 @@ def fetch_dependencies(zig, env):
     return False
 
 
-def contract(target, version, zig, telemetry=None, portable_host=False):
+def contract(target, version, zig, telemetry=None, portable_host=False, *, tui_bundle=None):
+    """Plan a task without fetching; tui_bundle is the verified path from prepare_bundle."""
+    expected_bundle = release_tui.bundle_path(target)
+    if tui_bundle is not None:
+        tui_bundle = Path(tui_bundle)
+        if tui_bundle != expected_bundle:
+            raise ValueError(f"Expected the pinned graff-tui release archive for {target}")
     # A fixed version avoids an undeclared dependency on git describe / .git.
     output = ROOT / "zig-out" / target / "bin" / ("graff.exe" if target.endswith("windows") else "graff")
     command = [str(zig), "build", "graff", "-Doptimize=ReleaseSafe", "-Dlearn=false",
@@ -77,7 +84,13 @@ def contract(target, version, zig, telemetry=None, portable_host=False):
         command.append("-Dtelemetry-endpoint=" + telemetry)
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
     inputs = {str(ROOT / p) for p in tracked if p and (ROOT / p).is_file()}
-    inputs.add(str(Path(__file__).resolve()))
+    inputs.update((str(Path(__file__).resolve()), str(Path(release_tui.__file__).resolve())))
+    if tui_bundle is not None:
+        # Nano hashes the exact compressed bytes. Keep the path relative to the
+        # task's cwd, including inside the joined -D option, for portable keys.
+        bundle_input = tui_bundle.as_posix()
+        inputs.add(bundle_input)
+        command.append("-Dtui-bundle=" + bundle_input)
     # Zig 0.17 fetches its pinned package tree here. Include content, not just
     # the dependency lock: local package edits must invalidate a task restore.
     inputs.update(files(ROOT / "zig-pkg"))
@@ -119,14 +132,19 @@ def main():
     parser.add_argument("--verify-restore", action="store_true",
                         help="remove the built output and prove a byte-identical cache hit")
     args = parser.parse_args()
+    if args.verify_restore and not args.nanocompile:
+        parser.error("--verify-restore requires --nanocompile or NANOCOMPILE_EXE")
     zig = Path(shutil.which("zig") or "zig").resolve()
     cache = Path(os.environ.get("NANOCOMPILE_DIR", ROOT / ".nanocompile-cache")).resolve()
     env = environment(cache)
+    try:
+        tui_bundle = release_tui.prepare_bundle(ROOT, args.target)
+    except (OSError, RuntimeError) as err:
+        parser.exit(1, f"Could not prepare the pinned graff-tui archive: {err}\n")
     fetch_dependencies(zig, env)
-    spec, output = contract(args.target, args.version, zig, args.telemetry_endpoint, args.portable_host)
+    spec, output = contract(args.target, args.version, zig, args.telemetry_endpoint,
+                            args.portable_host, tui_bundle=tui_bundle)
     if not args.nanocompile:
-        if args.verify_restore:
-            parser.error("--verify-restore requires --nanocompile or NANOCOMPILE_EXE")
         return subprocess.call(spec["tasks"][0]["command"], cwd=ROOT, env=env)
     binary = str(Path(args.nanocompile).resolve())
     spec_path = ROOT / ".zig-cache" / ("nanocompile-" + args.target + ".json")

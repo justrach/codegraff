@@ -1,270 +1,476 @@
-//! First-use install of the fullscreen client (#1444).
-//!
-//! `graff tui` runs `graff-tui`, which Harness publishes with each release as
-//! `harness-tui-<version>-<os>-<arch>.tar.gz` plus `<tarball>.sha256`. When no
-//! client is installed, the launcher asks once, then downloads this platform's
-//! tarball from the latest Harness release, refuses it unless it matches its
-//! published SHA-256, extracts it beside the install, checks that it runs
-//! (`--version`), and only then renames it into `~/.harness/tui/<version>` —
-//! the same place the Harness app installs it, so either install serves both.
-//! An installed client is found without any network call.
-
+//! Materialize the immutable embedded NanoUI archive. Only the CLI's dedicated
+//! cache is writable; no existing desktop/client installation is consulted.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
+const Dir = Io.Dir;
 const Allocator = std.mem.Allocator;
-const Value = std.json.Value;
-const archive = @import("update_archive.zig");
-const process_runner = @import("process_runner.zig");
 
-pub const releases_api = "https://api.github.com/repos/justrach/harness/releases/latest";
-pub const releases_page = "https://github.com/justrach/harness/releases";
-const user_agent = "simple-harness/" ++ @import("main.zig").harness_version;
+const state_dir = ".harness";
+const cache_dir = "nanoui-tui";
+const client_name = "graff-tui";
+const dir_mode = 0o700;
+const doc_mode = 0o600;
+const tar_block = 512;
+const max_bundle_bytes = 8 * 1024 * 1024;
+const max_tar_bytes = 16 * 1024 * 1024;
+const max_entries = 256;
+const max_components = 12;
+const supported = builtin.os.tag == .macos or builtin.os.tag == .linux;
 
-pub const Error = error{
-    /// The release has no tarball for this platform.
-    NoBuild,
-    /// The tarball is published without its `.sha256`: never installed unverified.
-    NoChecksum,
-    /// The download does not match its published digest.
-    VerifyFailed,
-    /// The release metadata could not be read.
-    Malformed,
-    /// GitHub or the asset host could not be reached.
-    Offline,
-    /// The extracted client did not run.
-    Broken,
-};
+/// Returns the absolute executable path, owned by the caller. The archive hash
+/// keys the whole unpacked tree, including guides and license notices.
+/// A bad cache is reported, never used or replaced in place.
+pub fn materialize(io: Io, a: Allocator, home: []const u8, archive: []const u8) ![]u8 {
+    if (!supported) return error.UnsupportedTuiBundlePlatform;
+    if (!std.fs.path.isAbsolute(home)) return error.AbsoluteHomeRequired;
+    const tar = try decompress(a, archive);
+    defer a.free(tar);
+    const key = cacheKey(archive);
 
-/// The platform part of the tarball name, or null where Harness publishes none.
-pub fn platformSuffix() ?[]const u8 {
-    return switch (builtin.os.tag) {
-        .macos => if (builtin.cpu.arch == .aarch64) "macos-aarch64" else null,
-        .linux => switch (builtin.cpu.arch) {
-            .x86_64 => "linux-x86_64",
-            .aarch64 => "linux-aarch64",
-            else => null,
+    // HOME itself can be a trusted alias. Below it, always walk one component
+    // at a time relative to directory handles, without following links.
+    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const home_len = try Dir.realPathFileAbsolute(io, home, &home_buf);
+    const canonical_home = home_buf[0..home_len];
+    const home_dir = try Dir.openDirAbsolute(io, canonical_home, .{ .follow_symlinks = false });
+    defer home_dir.close(io);
+    try checkDirectory(home_dir, 0o022);
+    const state = try openOrCreate(io, home_dir, state_dir, 0o022);
+    defer state.close(io);
+    const root = try openOrCreate(io, state, cache_dir, 0o077);
+    defer root.close(io);
+
+    const expected = if (openPrivate(io, root, &key, 0o077)) |cached| blk: {
+        cached.close(io);
+        break :blk try unpack(io, null, tar);
+    } else |err| switch (err) {
+        error.FileNotFound => try install(io, root, &key, tar),
+        else => return err,
+    };
+    const final = try openPrivate(io, root, &key, 0o077);
+    defer final.close(io);
+    try verifyExecutable(io, final, expected);
+    return std.fs.path.join(a, &.{ canonical_home, state_dir, cache_dir, &key, client_name });
+}
+
+fn cacheKey(archive: []const u8) [64]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(archive, &digest, .{});
+    return std.fmt.bytesToHex(digest, .lower);
+}
+
+fn decompress(a: Allocator, archive: []const u8) ![]u8 {
+    if (archive.len > max_bundle_bytes) return error.TuiBundleTooLarge;
+    var input: Io.Reader = .fixed(archive);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var decoder = std.compress.flate.Decompress.init(&input, .gzip, &window);
+    const tar = try decoder.reader.allocRemaining(a, .limited(max_tar_bytes));
+    errdefer a.free(tar);
+    // Zig exposes the gzip footer but leaves integrity checking to the caller.
+    const footer = decoder.container_metadata.gzip;
+    if (input.bufferedLen() != 0 or footer.count != tar.len or footer.crc != std.hash.Crc32.hash(tar))
+        return error.CorruptTuiBundle;
+    return tar;
+}
+
+fn checkDirectory(dir: Dir, forbidden_mode: u16) !void {
+    // Directory handles are the authority for writes. A group-/world-writable
+    // ancestor within HOME could let a different user replace a verified path.
+    const owner = std.c.geteuid();
+    const mode = switch (builtin.os.tag) {
+        .linux => blk: {
+            const linux = std.os.linux;
+            var stat: linux.Statx = undefined;
+            if (linux.errno(linux.statx(dir.handle, "", linux.AT.EMPTY_PATH, .{ .MODE = true, .UID = true }, &stat)) != .SUCCESS)
+                return error.TuiCacheStatFailed;
+            if (!stat.mask.MODE or !stat.mask.UID or stat.uid != owner) return error.InsecureTuiCache;
+            break :blk stat.mode;
         },
-        else => null,
+        .macos => blk: {
+            var stat: std.c.Stat = undefined;
+            if (std.c.fstat(dir.handle, &stat) != 0) return error.TuiCacheStatFailed;
+            if (stat.uid != owner) return error.InsecureTuiCache;
+            break :blk stat.mode;
+        },
+        else => unreachable,
+    };
+    if (mode & (forbidden_mode | 0o7000) != 0 or mode & dir_mode != dir_mode) return error.InsecureTuiCache;
+}
+
+fn openPrivate(io: Io, parent: Dir, name: []const u8, forbidden_mode: u16) !Dir {
+    const dir = try parent.openDir(io, name, .{ .follow_symlinks = false });
+    errdefer dir.close(io);
+    try checkDirectory(dir, forbidden_mode);
+    return dir;
+}
+
+fn openOrCreate(io: Io, parent: Dir, name: []const u8, forbidden_mode: u16) !Dir {
+    return openPrivate(io, parent, name, forbidden_mode) catch |err| switch (err) {
+        error.FileNotFound => blk: {
+            parent.createDir(io, name, .fromMode(dir_mode)) catch |create_err| switch (create_err) {
+                error.PathAlreadyExists => {},
+                else => return create_err,
+            };
+            break :blk try openPrivate(io, parent, name, forbidden_mode);
+        },
+        else => return err,
     };
 }
 
-pub const Asset = struct { name: []const u8, url: []const u8, size: u64 };
-pub const Release = struct { version: []const u8, tarball: Asset, sums: Asset };
+fn install(io: Io, root: Dir, key: []const u8, tar: []const u8) ![]const u8 {
+    var nonce: [16]u8 = undefined;
+    io.random(&nonce);
+    var name_buf: [".stage-".len + 32]u8 = undefined;
+    const stage_name = try std.fmt.bufPrint(&name_buf, ".stage-{s}", .{std.fmt.bytesToHex(nonce, .lower)});
+    try root.createDir(io, stage_name, .fromMode(dir_mode));
+    defer root.deleteTree(io, stage_name) catch {};
+    const stage = try openPrivate(io, root, stage_name, 0o077);
+    defer stage.close(io);
+    const expected = try unpack(io, stage, tar);
+    root.renamePreserve(stage_name, root, key, io) catch |err| switch (err) {
+        // A parallel launch finished first. The caller verifies the winner.
+        error.PathAlreadyExists => {},
+        else => return err,
+    };
+    return expected;
+}
 
-/// This platform's tarball and its `.sha256` from a GitHub release document.
-pub fn pick(arena: Allocator, body: []const u8, suffix: []const u8) Error!Release {
-    const doc = std.json.parseFromSliceLeaky(Value, arena, body, .{}) catch return error.Malformed;
-    if (doc != .object) return error.Malformed;
-    const tag = doc.object.get("tag_name") orelse return error.Malformed;
-    if (tag != .string) return error.Malformed;
-    const version = if (std.mem.startsWith(u8, tag.string, "v")) tag.string[1..] else tag.string;
-    const tarball_name = std.fmt.allocPrint(arena, "harness-tui-{s}-{s}.tar.gz", .{ version, suffix }) catch return error.Malformed;
-    const sums_name = std.fmt.allocPrint(arena, "{s}.sha256", .{tarball_name}) catch return error.Malformed;
-    const assets = doc.object.get("assets") orelse return error.Malformed;
-    if (assets != .array) return error.Malformed;
-    var tarball: ?Asset = null;
-    var sums: ?Asset = null;
-    for (assets.array.items) |item| {
-        const asset = readAsset(item) orelse continue;
-        if (std.mem.eql(u8, asset.name, tarball_name)) tarball = asset;
-        if (std.mem.eql(u8, asset.name, sums_name)) sums = asset;
+/// Accept the release archive's simple tar dialect: ordinary files and
+/// directories in one package wrapper; no links, special files or extensions.
+/// The library parses and checks each header. Restrict the type and size field
+/// before handing it over (GNU binary sizes can overflow its pad calculation).
+fn unpack(io: Io, dest: ?Dir, tar: []const u8) ![]const u8 {
+    if (tar.len % tar_block != 0) return error.CorruptTuiBundle;
+    var wrapper: [255]u8 = undefined;
+    var wrapper_len: usize = 0;
+    var exe: ?[]const u8 = null;
+    var rest = tar;
+    for (0..max_entries + 1) |entry| {
+        if (rest.len < 2 * tar_block) return error.CorruptTuiBundle;
+        const header = rest[0..tar_block];
+        if (allZero(header)) {
+            if (!allZero(rest)) return error.CorruptTuiBundle;
+            return exe orelse error.MissingBundledTui;
+        }
+        if (entry == max_entries) return error.TuiBundleTooLarge;
+        switch (header[156]) {
+            0, '0', '5' => {},
+            else => return error.UnsupportedTuiArchiveEntry,
+        }
+        if (header[124] & 0x80 != 0) return error.UnsupportedTuiArchiveEntry;
+        var name_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+        var link_buf: [100]u8 = undefined;
+        var reader: Io.Reader = .fixed(header);
+        var parser: std.tar.Iterator = .init(&reader, .{ .file_name_buffer = &name_buf, .link_name_buffer = &link_buf });
+        const member = (try parser.next()) orelse return error.CorruptTuiBundle;
+        const is_dir = member.kind == .directory;
+        if (member.size > rest.len - tar_block or (is_dir and member.size != 0) or member.link_name.len != 0)
+            return error.CorruptTuiBundle;
+        const size: usize = @intCast(member.size);
+        const data = rest[tar_block..][0..size];
+        rest = rest[tar_block + std.mem.alignForward(usize, size, tar_block) ..];
+        const name = if (is_dir and std.mem.endsWith(u8, member.name, "/")) member.name[0 .. member.name.len - 1] else member.name;
+        try checkPath(name);
+        const sep = std.mem.indexOfScalar(u8, name, '/') orelse name.len;
+        const top = name[0..sep];
+        if (wrapper_len == 0) {
+            wrapper_len = top.len;
+            @memcpy(wrapper[0..wrapper_len], top);
+        } else if (!std.mem.eql(u8, wrapper[0..wrapper_len], top)) return error.UnsafeTuiArchivePath;
+        if (sep == name.len) {
+            if (!is_dir) return error.UnsafeTuiArchivePath;
+            continue;
+        }
+        const relative = name[sep + 1 ..];
+        const is_client = std.mem.eql(u8, relative, client_name);
+        if (is_client) {
+            if (is_dir or exe != null or data.len == 0) return error.CorruptTuiBundle;
+            exe = data;
+        }
+        if (dest) |dir| try writeEntry(io, dir, relative, is_dir, is_client, data);
     }
-    return .{
-        .version = version,
-        .tarball = tarball orelse return error.NoBuild,
-        .sums = sums orelse return error.NoChecksum,
-    };
+    unreachable;
 }
 
-fn readAsset(item: Value) ?Asset {
-    if (item != .object) return null;
-    const name = item.object.get("name") orelse return null;
-    const url = item.object.get("browser_download_url") orelse return null;
-    if (name != .string or url != .string) return null;
-    const size: u64 = if (item.object.get("size")) |s| (if (s == .integer and s.integer >= 0) @intCast(s.integer) else 0) else 0;
-    return .{ .name = name.string, .url = url.string, .size = size };
+fn allZero(bytes: []const u8) bool {
+    for (bytes) |byte| if (byte != 0) return false;
+    return true;
 }
 
-/// `~/.harness/tui`, where the Harness app installs the client too.
-pub fn root(arena: Allocator, home: []const u8) ?[]const u8 {
-    if (home.len == 0) return null;
-    return std.fs.path.join(arena, &.{ home, ".harness", "tui" }) catch null;
-}
-
-fn parseVersion(name: []const u8) ?std.SemanticVersion {
-    return std.SemanticVersion.parse(name) catch null;
-}
-
-/// The newest installed `<root>/<version>/bin/graff-tui`, if any.
-pub fn findInstalled(io: Io, arena: Allocator, tui_root: []const u8) ?[]const u8 {
-    var dir = Io.Dir.cwd().openDir(io, tui_root, .{ .iterate = true }) catch return null;
-    defer dir.close(io);
-    var best: ?std.SemanticVersion = null;
-    var best_path: ?[]const u8 = null;
-    var it = dir.iterate();
-    while (it.next(io) catch null) |entry| {
-        const version = parseVersion(entry.name) orelse continue;
-        const path = std.fs.path.join(arena, &.{ tui_root, entry.name, "bin", "graff-tui" }) catch continue;
-        _ = Io.Dir.cwd().statFile(io, path, .{}) catch continue;
-        if (best == null or version.order(best.?) == .gt) {
-            best = version;
-            best_path = path;
+fn checkPath(name: []const u8) !void {
+    var parts = std.mem.splitScalar(u8, name, '/');
+    var count: usize = 0;
+    while (parts.next()) |part| {
+        count += 1;
+        if (count > max_components or part.len == 0 or part.len > 255 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, ".."))
+            return error.UnsafeTuiArchivePath;
+        for (part) |c| {
+            if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "._-", c) == null)
+                return error.UnsafeTuiArchivePath;
         }
     }
-    return best_path;
 }
 
-/// Stream `url` into the file at `path` (the tarball is too large to hold).
-fn download(io: Io, gpa: Allocator, url: []const u8, path: []const u8) Error!void {
-    var client: std.http.Client = .{ .allocator = gpa, .io = io };
-    defer client.deinit();
-    const file = Io.Dir.cwd().createFile(io, path, .{}) catch return error.Offline;
-    defer file.close(io);
-    var buf: [64 * 1024]u8 = undefined;
-    var fw = file.writer(io, &buf);
-    const extra = [_]std.http.Header{.{ .name = "Accept", .value = "application/octet-stream" }};
-    const res = client.fetch(.{
-        .location = .{ .url = url },
-        .method = .GET,
-        .response_writer = &fw.interface,
-        .headers = .{ .user_agent = .{ .override = user_agent } },
-        .extra_headers = &extra,
-    }) catch return error.Offline;
-    if (@backingInt(res.status) != 200) return error.Offline;
-    fw.interface.flush() catch return error.Offline;
-}
-
-/// The release document from GitHub's API.
-pub fn fetchLatest(io: Io, gpa: Allocator, arena: Allocator) Error![]const u8 {
-    var client: std.http.Client = .{ .allocator = gpa, .io = io };
-    defer client.deinit();
-    var aw: Io.Writer.Allocating = .init(arena);
-    const extra = [_]std.http.Header{.{ .name = "Accept", .value = "application/vnd.github+json" }};
-    const res = client.fetch(.{
-        .location = .{ .url = releases_api },
-        .method = .GET,
-        .response_writer = &aw.writer,
-        .headers = .{ .user_agent = .{ .override = user_agent } },
-        .extra_headers = &extra,
-    }) catch return error.Offline;
-    if (@backingInt(res.status) != 200) return error.Offline;
-    return aw.writer.buffered();
-}
-
-/// Lowercase hex SHA-256 of the file at `path`, read in chunks.
-fn sha256File(io: Io, path: []const u8, out: *[64]u8) Error![]const u8 {
-    const file = Io.Dir.cwd().openFile(io, path, .{}) catch return error.Offline;
-    defer file.close(io);
-    var buf: [64 * 1024]u8 = undefined;
-    var reader = file.reader(io, &buf);
-    var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    var chunk: [64 * 1024]u8 = undefined;
-    while (true) {
-        const n = reader.interface.readSliceShort(&chunk) catch return error.Offline;
-        if (n == 0) break;
-        hash.update(chunk[0..n]);
+fn writeEntry(io: Io, root: Dir, path: []const u8, is_dir: bool, is_client: bool, bytes: []const u8) !void {
+    var current = root;
+    defer if (current.handle != root.handle) current.close(io);
+    var parts = std.mem.splitScalar(u8, path, '/');
+    while (parts.next()) |part| {
+        if (is_dir or parts.peek() != null) {
+            const child = try openOrCreate(io, current, part, 0o077);
+            if (current.handle != root.handle) current.close(io);
+            current = child;
+        } else {
+            const file = try current.createFile(io, part, .{ .exclusive = true, .permissions = .fromMode(doc_mode) });
+            defer file.close(io);
+            try file.writeStreamingAll(io, bytes);
+            try file.setPermissions(io, .fromMode(if (is_client) dir_mode else doc_mode));
+        }
     }
-    var digest: [32]u8 = undefined;
-    hash.final(&digest);
-    const digits = "0123456789abcdef";
-    for (digest, 0..) |b, i| {
-        out[i * 2] = digits[b >> 4];
-        out[i * 2 + 1] = digits[b & 0x0f];
+}
+
+fn verifyExecutable(io: Io, dir: Dir, expected: []const u8) !void {
+    // Inspect before opening so special files such as FIFOs cannot hang the
+    // launch. None of the parent directories are writable by other users.
+    const listed = try dir.statFile(io, client_name, .{ .follow_symlinks = false });
+    try checkExecutableStat(listed, expected.len);
+    const file = try dir.openFile(io, client_name, .{ .follow_symlinks = false, .allow_directory = false });
+    defer file.close(io);
+    const before = try file.stat(io);
+    try checkExecutableStat(before, expected.len);
+    if (before.inode != listed.inode) return error.CorruptTuiCache;
+    var start: usize = 0;
+    var buf: [16 * 1024]u8 = undefined;
+    while (start < expected.len) {
+        const slice = buf[0..@min(buf.len, expected.len - start)];
+        if (try file.readPositionalAll(io, slice, start) != slice.len or !std.mem.eql(u8, expected[start..][0..slice.len], slice))
+            return error.CorruptTuiCache;
+        start += slice.len;
     }
-    return out;
+    const after = try file.stat(io);
+    try checkExecutableStat(after, expected.len);
+    if (after.ctime.nanoseconds != before.ctime.nanoseconds or after.mtime.nanoseconds != before.mtime.nanoseconds)
+        return error.CorruptTuiCache;
 }
 
-/// `sums` (GNU sha256sum text) names `asset` with the digest `hex`.
-pub fn matches(sums: []const u8, asset: []const u8, hex: []const u8) bool {
-    const want = archive.digestFor(sums, asset) orelse return false;
-    return std.ascii.eqlIgnoreCase(want, hex);
+fn checkExecutableStat(stat: Io.File.Stat, size: usize) !void {
+    if (stat.kind != .file or stat.nlink != 1 or stat.size != size or stat.permissions.toMode() & 0o7777 != dir_mode)
+        return error.CorruptTuiCache;
 }
 
-/// Download, verify, extract, check, and place `release` under `tui_root`.
-/// Returns the installed `bin/graff-tui`. Nothing reaches `<root>/<version>`
-/// unless every step passed; a failure leaves no partial install behind.
-pub fn install(io: Io, gpa: Allocator, arena: Allocator, tui_root: []const u8, release: Release, log: *Io.Writer) Error![]const u8 {
-    Io.Dir.cwd().createDirPath(io, tui_root) catch return error.Offline;
-    const final_dir = std.fs.path.join(arena, &.{ tui_root, release.version }) catch return error.Malformed;
-    var nonce: [8]u8 = undefined;
-    io.random(&nonce);
-    const staging = std.fmt.allocPrint(arena, "{s}/.staging-{s}-{x}", .{ tui_root, release.version, std.mem.readInt(u64, &nonce, .little) }) catch return error.Malformed;
-    Io.Dir.cwd().deleteTree(io, staging) catch {};
-    Io.Dir.cwd().createDirPath(io, staging) catch return error.Offline;
-    defer Io.Dir.cwd().deleteTree(io, staging) catch {};
+const testing = std.testing;
+const test_cache = state_dir ++ "/" ++ cache_dir;
+const test_output = "fake executable bytes\n";
 
-    const sums_path = std.fs.path.join(arena, &.{ staging, release.sums.name }) catch return error.Malformed;
-    const tar_path = std.fs.path.join(arena, &.{ staging, release.tarball.name }) catch return error.Malformed;
-    try download(io, gpa, release.sums.url, sums_path);
-    const sums = Io.Dir.cwd().readFileAlloc(io, sums_path, arena, .limited(4096)) catch return error.NoChecksum;
-    log.print("downloading {s} ({d} MB)…\n", .{ release.tarball.name, release.tarball.size / (1024 * 1024) }) catch {};
-    log.flush() catch {};
-    try download(io, gpa, release.tarball.url, tar_path);
-    var hex_buf: [64]u8 = undefined;
-    const hex = try sha256File(io, tar_path, &hex_buf);
-    if (!matches(sums, release.tarball.name, hex)) return error.VerifyFailed;
-    log.print("verified sha256 {s}\n", .{hex}) catch {};
-    log.flush() catch {};
-
-    const untar = process_runner.runCapped(gpa, io, &.{ "tar", "-xzf", tar_path, "-C", staging }, 4096, 4096, 5 * 60 * 1000) catch return error.Broken;
-    if (!process_runner.ranOk(untar)) return error.Broken;
-    const top = release.tarball.name[0 .. release.tarball.name.len - ".tar.gz".len];
-    const extracted = std.fs.path.join(arena, &.{ staging, top }) catch return error.Malformed;
-    const exe = std.fs.path.join(arena, &.{ extracted, "bin", "graff-tui" }) catch return error.Malformed;
-    const check = process_runner.runCapped(gpa, io, &.{ exe, "--version" }, 4096, 4096, 60 * 1000) catch return error.Broken;
-    if (!process_runner.ranOk(check)) return error.Broken;
-
-    // Another install (the Harness app, a second `graff tui`) may have landed
-    // the same version meanwhile: keep that one.
-    Io.Dir.cwd().renamePreserve(extracted, Io.Dir.cwd(), final_dir, io) catch |err| switch (err) {
-        error.PathAlreadyExists => {},
-        else => return error.Broken,
-    };
-    return std.fs.path.join(arena, &.{ final_dir, "bin", "graff-tui" }) catch error.Malformed;
+fn testBundle(addition: union(enum) { none, file: []const u8, link: []const u8 }) ![]u8 {
+    var buf: [8192]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buf);
+    var tar: std.tar.Writer = .{ .underlying_writer = &writer };
+    try tar.writeDir("companion/", .{});
+    try tar.writeFileBytes("companion/graff-tui", test_output, .{});
+    try tar.writeFileBytes("companion/third_party/licenses/NOTICE.txt", "test notice\n", .{ .mode = 0o777 });
+    switch (addition) {
+        .none => {},
+        .file => |name| try tar.writeFileBytes(name, "unsafe", .{}),
+        .link => |name| try tar.writeLink(name, "../outside", .{}),
+    }
+    try tar.finishPedantically();
+    return @import("update_archive.zig").gzipAlloc(testing.allocator, writer.buffered());
 }
 
-test "pick finds this platform's tarball and its checksum" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const body =
-        \\{"tag_name":"v0.2.111","assets":[
-        \\ {"name":"harness-tui-0.2.111-linux-x86_64.tar.gz","browser_download_url":"https://x/l","size":10},
-        \\ {"name":"harness-tui-0.2.111-macos-aarch64.tar.gz","browser_download_url":"https://x/m","size":110519353},
-        \\ {"name":"harness-tui-0.2.111-macos-aarch64.tar.gz.sha256","browser_download_url":"https://x/m.sha256","size":105},
-        \\ {"name":"Harness.dmg","browser_download_url":"https://x/d","size":1}]}
-    ;
-    const release = try pick(a, body, "macos-aarch64");
-    try std.testing.expectEqualStrings("0.2.111", release.version);
-    try std.testing.expectEqualStrings("https://x/m", release.tarball.url);
-    try std.testing.expectEqual(@as(u64, 110519353), release.tarball.size);
-    try std.testing.expectEqualStrings("https://x/m.sha256", release.sums.url);
-    // A tarball without its checksum is never installed; a missing build is named.
-    try std.testing.expectError(error.NoChecksum, pick(a, body, "linux-x86_64"));
-    try std.testing.expectError(error.NoBuild, pick(a, body, "linux-aarch64"));
-    try std.testing.expectError(error.Malformed, pick(a, "{}", "macos-aarch64"));
+fn testRoot(home: Dir) !Dir {
+    return home.openDir(testing.io, test_cache, .{ .iterate = true });
 }
 
-test "a digest matches only its own tarball" {
-    const sums = "739c48d952911f2ce00547beb0b803a0c18f1cea6d566d2520ef3788f2f6caa3  harness-tui-0.0.0-macos-aarch64.tar.gz\n";
-    try std.testing.expect(matches(sums, "harness-tui-0.0.0-macos-aarch64.tar.gz", "739C48D952911F2CE00547BEB0B803A0C18F1CEA6D566D2520EF3788F2F6CAA3"));
-    try std.testing.expect(!matches(sums, "harness-tui-0.0.0-macos-aarch64.tar.gz", "0000000000000000000000000000000000000000000000000000000000000000"));
-    try std.testing.expect(!matches("", "harness-tui-0.0.0-macos-aarch64.tar.gz", "0000000000000000000000000000000000000000000000000000000000000000"));
+fn testHome(home: Dir) ![:0]u8 {
+    return home.realPathFileAlloc(testing.io, ".", testing.allocator);
 }
 
-test "findInstalled picks the newest version that has the client" {
-    var tmp = std.testing.tmpDir(.{});
+fn expectContents(dir: Dir, path: []const u8, bytes: []const u8) !void {
+    const actual = try dir.readFileAlloc(testing.io, path, testing.allocator, .limited(1024));
+    defer testing.allocator.free(actual);
+    try testing.expectEqualStrings(bytes, actual);
+}
+
+test "tui bundle installs private executable and notices next to, not over, legacy files" {
+    if (!supported) return error.SkipZigTest;
+    const io = testing.io;
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const io = std.testing.io;
-    for ([_][]const u8{ "0.2.9/bin", "0.2.110/bin", "0.2.200", "codex-home" }) |sub| try tmp.dir.createDirPath(io, sub);
-    try tmp.dir.writeFile(io, .{ .sub_path = "0.2.9/bin/graff-tui", .data = "" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "0.2.110/bin/graff-tui", .data = "" });
-    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const found = findInstalled(io, a, base).?;
-    try std.testing.expect(std.mem.endsWith(u8, found, try std.fs.path.join(a, &.{ "0.2.110", "bin", "graff-tui" })));
-    try std.testing.expect(findInstalled(io, a, "/nonexistent/graff-tui-root") == null);
+    const home = try testHome(tmp.dir);
+    defer a.free(home);
+    try tmp.dir.createDirPath(io, state_dir ++ "/tui");
+    try tmp.dir.writeFile(io, .{ .sub_path = state_dir ++ "/tui/legacy", .data = "untouched" });
+    const archive = try testBundle(.none);
+    defer a.free(archive);
+    const first = try materialize(io, a, home, archive);
+    defer a.free(first);
+    const key = cacheKey(archive);
+    const expected_path = try std.fs.path.join(a, &.{ home, state_dir, cache_dir, &key, client_name });
+    defer a.free(expected_path);
+    try testing.expectEqualStrings(expected_path, first);
+    const root = try testRoot(tmp.dir);
+    defer root.close(io);
+    const final = try root.openDir(io, &key, .{});
+    defer final.close(io);
+    try expectContents(final, client_name, test_output);
+    const notice = "third_party/licenses/NOTICE.txt";
+    try expectContents(final, notice, "test notice\n");
+    try expectContents(tmp.dir, state_dir ++ "/tui/legacy", "untouched");
+    try testing.expectEqual(@as(u32, 0o600), (try final.statFile(io, notice, .{})).permissions.toMode() & 0o777);
+    const before = try final.statFile(io, client_name, .{});
+    try testing.expectEqual(@as(u32, 0o700), before.permissions.toMode() & 0o777);
+    const second = try materialize(io, a, home, archive);
+    defer a.free(second);
+    try testing.expectEqualStrings(first, second);
+    const after = try final.statFile(io, client_name, .{});
+    try testing.expectEqual(before.inode, after.inode);
+    try testing.expectEqual(before.mtime, after.mtime);
+}
+
+test "tui bundle rejects same-size executable tampering and cache links" {
+    if (!supported) return error.SkipZigTest;
+    const io = testing.io;
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try testHome(tmp.dir);
+    defer a.free(home);
+    const archive = try testBundle(.none);
+    defer a.free(archive);
+    a.free(try materialize(io, a, home, archive));
+    const root = try testRoot(tmp.dir);
+    defer root.close(io);
+    const key = cacheKey(archive);
+    const final = try root.openDir(io, &key, .{});
+    defer final.close(io);
+    var tampered: [test_output.len]u8 = undefined;
+    @memcpy(&tampered, test_output);
+    tampered[0] ^= 1;
+    try final.writeFile(io, .{ .sub_path = client_name, .data = &tampered });
+    try testing.expectError(error.CorruptTuiCache, materialize(io, a, home, archive));
+    try expectContents(final, client_name, &tampered);
+
+    try final.rename(client_name, final, "renamed", io);
+    try final.symLink(io, "renamed", client_name, .{});
+    try testing.expectError(error.CorruptTuiCache, materialize(io, a, home, archive));
+}
+
+test "tui bundle does not follow a linked cache root" {
+    if (!supported) return error.SkipZigTest;
+    const io = testing.io;
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try testHome(tmp.dir);
+    defer a.free(home);
+    try tmp.dir.createDir(io, state_dir, .fromMode(dir_mode));
+    try tmp.dir.createDir(io, "unrelated", .fromMode(dir_mode));
+    try tmp.dir.symLink(io, "../unrelated", test_cache, .{ .is_directory = true });
+    const archive = try testBundle(.none);
+    defer a.free(archive);
+    if (materialize(io, a, home, archive)) |exe| {
+        a.free(exe);
+        return error.FollowedTuiCacheSymlink;
+    } else |err| switch (err) {
+        error.NotDir, error.SymLinkLoop => {},
+        else => return err,
+    }
+    const other = try tmp.dir.openDir(io, "unrelated", .{ .iterate = true });
+    defer other.close(io);
+    var names = other.iterate();
+    try testing.expect((try names.next(io)) == null);
+}
+
+test "tui bundle rejects traversal, absolute paths, and links without publishing partial installs" {
+    if (!supported) return error.SkipZigTest;
+    const io = testing.io;
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try testHome(tmp.dir);
+    defer a.free(home);
+    for ([_][]const u8{ "companion/../outside", "companion/a//b", "/outside", "different-root/LICENSE", "companion/C:\\outside" }) |bad_path| {
+        const archive = try testBundle(.{ .file = bad_path });
+        defer a.free(archive);
+        try testing.expectError(error.UnsafeTuiArchivePath, materialize(io, a, home, archive));
+    }
+    const archive = try testBundle(.{ .link = "companion/linked" });
+    defer a.free(archive);
+    try testing.expectError(error.UnsupportedTuiArchiveEntry, materialize(io, a, home, archive));
+    const root = try testRoot(tmp.dir);
+    defer root.close(io);
+    var names = root.iterate();
+    try testing.expect((try names.next(io)) == null);
+}
+
+test "tui bundle validates the gzip footer and rejects trailing compressed data" {
+    if (!supported) return error.SkipZigTest;
+    const a = testing.allocator;
+    const archive = try testBundle(.none);
+    defer a.free(archive);
+    const trailing = try std.mem.concat(a, u8, &.{ archive, "extra" });
+    defer a.free(trailing);
+    try testing.expectError(error.CorruptTuiBundle, decompress(a, trailing));
+    archive[archive.len - 8] ^= 1;
+    try testing.expectError(error.CorruptTuiBundle, decompress(a, archive));
+}
+
+test "tui bundle rejects oversized binary tar size fields before iterator padding" {
+    if (!supported) return error.SkipZigTest;
+    const a = testing.allocator;
+    const archive = try testBundle(.none);
+    defer a.free(archive);
+    const tar = try decompress(a, archive);
+    defer a.free(tar);
+    const size = tar[tar_block + 124 ..][0..12];
+    @memset(size, 0);
+    size[0] = 0x80;
+    @memset(size[4..], 0xff);
+    try testing.expectError(error.UnsupportedTuiArchiveEntry, unpack(testing.io, null, tar));
+}
+
+test "tui bundle concurrent first use publishes one verified tree" {
+    if (!supported) return error.SkipZigTest;
+    const io = testing.io;
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try testHome(tmp.dir);
+    defer a.free(home);
+    const archive = try testBundle(.none);
+    defer a.free(archive);
+    const Job = struct {
+        result: anyerror![]u8 = error.NotStarted,
+        fn run(job: *@This(), begin: *Io.Event, worker_home: []const u8, bundle: []const u8) void {
+            begin.waitUncancelable(testing.io);
+            job.result = materialize(testing.io, testing.allocator, worker_home, bundle);
+        }
+    };
+    var begin: Io.Event = .unset;
+    var jobs: [4]Job = @splat(.{});
+    defer for (&jobs) |*job| {
+        if (job.result) |exe| a.free(exe) else |_| {}
+    };
+    var threads: [jobs.len]std.Thread = undefined;
+    var started: usize = 0;
+    {
+        defer {
+            begin.set(io);
+            for (threads[0..started]) |thread| thread.join();
+        }
+        for (&jobs, &threads) |*job, *thread| {
+            thread.* = try std.Thread.spawn(.{}, Job.run, .{ job, &begin, home, archive });
+            started += 1;
+        }
+    }
+    const first = try jobs[0].result;
+    for (&jobs) |job| try testing.expectEqualStrings(first, try job.result);
+    const root = try testRoot(tmp.dir);
+    defer root.close(io);
+    var names = root.iterate();
+    try testing.expectEqualStrings(&cacheKey(archive), (try names.next(io)).?.name);
+    try testing.expect((try names.next(io)) == null);
 }

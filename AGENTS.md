@@ -31,7 +31,7 @@ Read [docs/adr/README.md](docs/adr/README.md) before changing behavior an ADR co
 
 - **Colors, bold/dim, glyphs, layout are ours** (`src/ansi.zig`, Codegraff Dark palette: amber `#e8a33d`, cream text, warm neutrals; coral/red for errors only).
 - **Fonts and HDR/wide-gamut are the terminal emulator's**, not ours: never emit `OSC 50` (point users to their terminal config, e.g. `font-family = Geist Mono`), and pick 8-bit sRGB colors that read cleanly on both P3 and sRGB displays.
-- **Fullscreen TUI is separate**: `graff tui` launches an installed `graff-tui` (beside `graff`, then `PATH`) and never downloads one. Keep TUI rendering tests there; this repo owns the engine, line REPL, ACP protocol, and launcher boundary.
+- **Fullscreen TUI is separate**: `graff tui` uses an absolute `GRAFF_TUI_BIN` override, then the verified client bundled into macOS/Linux releases, then a sibling or `PATH` companion on unbundled builds. The launcher never downloads at runtime or changes another installation. Keep rendering tests in NanoUI; this repo owns the engine, line REPL, ACP protocol, and launcher boundary.
 
 ## File size
 
