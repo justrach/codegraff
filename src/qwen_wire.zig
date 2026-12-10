@@ -48,6 +48,14 @@ pub fn qwenCodingRoute(provider_id: []const u8, model: []const u8) bool {
         pricing.modelAliasEquals(modelName(model), "qwen4-coding");
 }
 
+/// Cached gateway Qwen seats (`qwen4-35b-a3b`) call tools announced in a user
+/// message and preserve their KV prefix cache across `load_tool_schemas`.
+/// `qwen4-coding` enforces the declared wire `tools` list server-side and has
+/// no prefix cache today, so loaded tools must append directly to `tools`.
+pub fn usesAdditionalTools(provider_id: []const u8, model: []const u8) bool {
+    return codegraffQwenRoute(provider_id, model) and !qwenCodingRoute(provider_id, model);
+}
+
 pub const effort_levels: []const []const u8 = &.{ "none", "low", "medium", "high" };
 
 /// Normalize a requested effort tag onto Qwen4's Codegraff picker levels.

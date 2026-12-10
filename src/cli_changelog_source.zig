@@ -6,6 +6,9 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.101
+    \\  • Keep `qwen4-coding` deferred tool loads in the wire `tools` array (preserving `additional_tools` on cached `qwen4-35b-a3b`) and keep Qwen4 subagents local on `qwen4-35b-a3b` (ADR 0404).
+    \\
     \\0.302.74.100
     \\  • Qwen4 gateway wire, effort, cache, bare routing, and `qwen4-35b-a3b` worker/orchestrator policy (ADR 0404).
     \\  • Root prompt is sent trimmed by default (#2030); idle worktrees sweep build caches and share one Zig cache (#2026).

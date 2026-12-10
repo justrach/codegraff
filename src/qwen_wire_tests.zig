@@ -14,6 +14,7 @@ const provider = @import("provider.zig");
 const qwen_wire = @import("qwen_wire.zig");
 const serde = @import("serde.zig");
 const session_wake = @import("session_wake.zig");
+const subagent_pin = @import("subagent_pin.zig");
 const tier_ladder = @import("subagent_tier_ladder.zig");
 const usage_trace = @import("usage_trace.zig");
 
@@ -149,7 +150,7 @@ test "ADR 0404: Qwen4 effort ladder, off support, compaction off, and ultracode 
     try std.testing.expect(std.mem.indexOf(u8, body, "\"reasoning_effort\":\"none\"") != null);
 }
 
-test "ADR 0404: Qwen routes use additional_tools and qwen4-coding steps down to qwen4-35b-a3b" {
+test "ADR 0404: Qwen additional_tools gates on cached seats and qwen4-coding workers stay local on qwen4-35b-a3b" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -158,7 +159,9 @@ test "ADR 0404: Qwen routes use additional_tools and qwen4-coding steps down to 
 
     const coding = mkAgent(arena, "codegraff", "qwen4-coding").provider;
     const fast = mkAgent(arena, "codegraff", "qwen4-35b-a3b").provider;
-    try std.testing.expect(additional_tools.active(coding));
+    // qwen4-coding enforces declared wire `tools` server-side and has no KV cache;
+    // cached qwen4-35b-a3b calls announced tools and keeps its prefix cache warm.
+    try std.testing.expect(!additional_tools.active(coding));
     try std.testing.expect(additional_tools.active(fast));
 
     const discovered = [_]pricing.ModelInfo{
@@ -168,6 +171,20 @@ test "ADR 0404: Qwen routes use additional_tools and qwen4-coding steps down to 
         .{ .provider = "codegraff", .name = "qwen4-35b-a3b", .context = 1_048_576, .supports_reasoning = true },
     };
     try std.testing.expect(pricing.activateProviderModels(arena, "codegraff", &discovered));
+
+    // Even when a flat-rate subscription is signed in, Qwen4 tier asks stay local
+    // on qwen4-35b-a3b instead of hopping to another provider's small rung.
+    const bench_priors = @import("bench_priors.zig");
+    const saved_keys = bench_priors.g_keys;
+    defer bench_priors.g_keys = saved_keys;
+    var keys: provider.Keys = .{ .values = @splat(null) };
+    _ = keys.set("codegraff", "cg-token", .login);
+    _ = keys.set("chatgpt-new", "plan-token", .login);
+    bench_priors.g_keys = &keys;
+    try std.testing.expect(subagent_pin.subscriptionRung(.small, null, coding) == null);
+    const resolved_small = subagent_pin.resolve(coding, .{ .tier = .small });
+    try std.testing.expectEqualStrings("codegraff", resolved_small.provider.?.id);
+    try std.testing.expectEqualStrings("qwen4-35b-a3b", resolved_small.provider.?.model);
 
     const ladder = tier_ladder.forModel("codegraff", "qwen4-coding") orelse return error.MissingQwenLadder;
     try std.testing.expectEqualStrings("qwen4-coding", ladder.frontier);
