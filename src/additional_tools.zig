@@ -59,7 +59,7 @@ pub fn active(p: Provider) bool {
     if (!mcp_schema_gate.g_stable_catalog) return false;
     return switch (p.kind) {
         .responses => std.mem.eql(u8, p.id, "chatgpt-new") or openaiRoute(p),
-        .openai => @import("effort_route.zig").mimoRoute(p.id, p.model) or deepseekRoute(p) or claudeRoute(p) or @import("qwen_wire.zig").codegraffQwenRoute(p.id, p.model),
+        .openai => @import("effort_route.zig").mimoRoute(p.id, p.model) or deepseekRoute(p) or claudeRoute(p) or @import("qwen_wire.zig").usesAdditionalTools(p.id, p.model),
         .anthropic, .interactions => false,
     };
 }

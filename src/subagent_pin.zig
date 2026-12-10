@@ -366,6 +366,9 @@ pub fn subscriptionRung(tier: Tier, effort: ?Effort, base: Provider) ?Resolved {
     // snapshot. Keep Pro/Flash workers local instead of selecting Luna merely
     // because a subscription is also signed in. Explicit model pins still win.
     if (std.mem.eql(u8, base.id, "xiaomi") or std.mem.startsWith(u8, base.model, "mimo-")) return null;
+    // Keep Qwen4 gateway workers on their own qwen4-coding -> qwen4-35b-a3b
+    // ladder instead of routing tier asks onto another logged-in subscription.
+    if (@import("qwen_wire.zig").codegraffQwen4Route(base.id, base.model)) return null;
     if (tier_ladder.forModel(base.id, base.model)) |local| {
         if (local.modelFor(tier)) |rung| {
             if ((pricing.modelAliasEquals(rung, "mimo-v2.6-flash") or pricing.modelAliasEquals(rung, "mimo-v2.6-pro")) and rungAffordableOn(base, rung)) return null;
@@ -454,6 +457,7 @@ pub fn rungAffordableOn(base: Provider, rung_model: []const u8) bool {
 pub fn rungAffordable(base_model: []const u8, rung_model: []const u8) bool {
     const bp = pricing.priceFor(base_model) orelse return true;
     const rp = pricing.priceFor(rung_model) orelse return false;
+    if (bp.in + bp.out == 0) return true;
     return rp.in + rp.out <= bp.in + bp.out;
 }
 
