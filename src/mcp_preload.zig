@@ -103,7 +103,7 @@ fn namedNatives(root: ?*Agent, arena: std.mem.Allocator, text: []const u8, loade
 /// the real shape.
 fn note(self: *Agent, tools: []const u8, mcp_loaded: bool) void {
     const msg_alloc = self.historyAlloc();
-    const head = std.fmt.allocPrint(msg_alloc, "Already loaded for this turn: {s}. Their schemas are attached and the tools are callable now; load_tool_schemas is not needed for them.", .{tools}) catch return;
+    const head = std.fmt.allocPrint(msg_alloc, "Already loaded for this turn: {s}. Their schemas are attached and the tools are callable now. A request to load these schemas is already satisfied: do not call load_tool_schemas for them or for their server; call the tools directly.", .{tools}) catch return;
     const shaped = if (mcp_loaded) @import("mcp_shapes.zig").annotate(self.gpa, msg_alloc, self.io, self.agent_cwd, head) catch head else head;
     // A fetch-then-write task is one rlm step: each() makes the calls, write_file
     // saves the binds, and bash() builds the file from them.
