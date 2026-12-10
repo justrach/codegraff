@@ -117,3 +117,81 @@ test "extractText: string content, joined text blocks, and empties" {
     try std.testing.expectEqualStrings("", extractText(a, empty));
     try std.testing.expectEqualStrings("", extractText(a, Value{ .null = {} }));
 }
+
+test "#2035 applyProviderInner keeps a below-estimate Responses count across same-wire seat switches" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const planner: Provider = .{ .id = "chatgpt-new", .kind = .responses, .auth = .bearer, .url = "", .api_key = "", .model = "gpt-6.2-sol", .context = 500_000 };
+    const executor: Provider = .{ .id = "chatgpt-new", .kind = .responses, .auth = .bearer, .url = "", .api_key = "", .model = "gpt-6-luna", .context = 270_000 };
+
+    var root: Agent = undefined;
+    root.io = std.testing.io;
+    root.jev_effort_pending = .{};
+    root.provider = planner;
+    root.subagent_provider = null;
+    root.subagent_provider_explicit = true;
+    root.arena = a;
+    root.registry = null;
+    root.messages = std.json.Array.init(a);
+    root.sub = false;
+    root.strict = false;
+    root.review_mode = false;
+    root.sys_override = null;
+    root.ultracode_mode = false;
+    root.reasoning = .ultra;
+    root.sys_normal = "system";
+    root.sys_strict = "";
+    root.sys_ultra = "system";
+    root.sys_ultra_strict = "";
+    root.tools_anthropic = "";
+    root.tools_openai = "";
+    root.tools_responses = "[]";
+    root.keep_context = true;
+    root.last_context_tokens = 0;
+    root.context_local_tokens = 0;
+    root.last_usage_includes_output = false;
+    root.last_cache_read = 0;
+    root.cap_new = false;
+    root.sox_json_object = false;
+    root.effort_rejected = false;
+    root.ws_off = false;
+    root.ws_transport_failures = 0;
+    root.compact_transport_failures = 0;
+    root.fallback_active = false;
+    root.fallback_blocked = false;
+    try root.ensureRootTools(.responses);
+
+    // Seed ~920 KB of retained encrypted reasoning so bytes/4 (~230k) crosses
+    // gpt-6-luna's 216k compactAt while real server usage is only ~50k.
+    const ciphertext = try a.alloc(u8, 920_000);
+    @memset(ciphertext, 'R');
+    var reasoning: std.json.ObjectMap = .empty;
+    try reasoning.put(a, "type", .{ .string = "reasoning" });
+    try reasoning.put(a, "encrypted_content", .{ .string = ciphertext });
+    try root.messages.append(try @import("messages.zig").textMessage(a, "user", "delete the two directories"));
+    try root.messages.append(.{ .object = reasoning });
+
+    @import("agent_context.zig").replaceContextTokens(&root, 50_000);
+    try std.testing.expectEqual(@as(u64, 50_000), root.effectiveContextTokens());
+    try std.testing.expect(root.fullRequestEstimateTokens() > executor.compactAt());
+
+    // Switching to the 270k executor seat must keep the calibrated count
+    // instead of teleporting to raw ciphertext bytes/4 and triggering compact.
+    _ = try applyProviderInner(&root, a, executor, false);
+    try std.testing.expect(root.effectiveContextTokens() < 60_000);
+    try std.testing.expect(!root.inputOverCompactThreshold());
+
+    // Restoring back to the planner seat must also keep the calibrated count.
+    _ = try applyProviderInner(&root, a, planner, false);
+    try std.testing.expect(root.effectiveContextTokens() < 60_000);
+
+    // Real growth after the seat switch still counts on top of the calibrated
+    // meter and trips the executor's compaction threshold when genuinely full.
+    _ = try applyProviderInner(&root, a, executor, false);
+    const real_output = try a.alloc(u8, 720_000);
+    @memset(real_output, 'x');
+    try root.messages.append(try @import("messages.zig").textMessage(a, "user", real_output));
+    try std.testing.expect(root.inputOverCompactThreshold());
+}
