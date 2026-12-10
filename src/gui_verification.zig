@@ -53,7 +53,13 @@ test "#832 #1334 #1610 GUI guidance survives root variants, subagents and absent
         prompts.sub_system_prompt,
     }) |prompt| try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, prompt, guidance));
     // MCP-only agents can still drive a desktop: removing shell tools must not
-    // remove this boundary, unlike shell-specific instructions.
+    // remove this boundary, unlike shell-specific instructions. The full text
+    // is checked with the root prompt trim opted out (GRAFF_PROMPT_TRIM=0);
+    // the trimmed default is checked below.
+    const trim = @import("prompt_trim.zig");
+    const saved_trim = trim.enabled;
+    defer trim.enabled = saved_trim;
+    trim.enabled = false;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const mcp_only = try prompts.composeBase(arena.allocator(), .{
@@ -75,4 +81,13 @@ test "#832 #1334 #1610 GUI guidance survives root variants, subagents and absent
         "standalone JavaFX process absent from the app inventory",
         "selection as unavailable through that bridge",
     }) |clause| try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, lean, clause));
+    // ADR 0403 default: every root variant, MCP-only included, carries the
+    // stub with the hard rules instead; the full text arrives late
+    // (prompt_trim_gui.zig). Subagents above keep the full text.
+    trim.enabled = true;
+    for ([_]prompts.Caps{ .{}, .{ .local_tools = false, .subagents = false, .todos = false, .constraints = false } }) |caps| {
+        const trimmed = try prompts.composeBase(arena.allocator(), caps);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trimmed, trim.gui_stub));
+        try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, trimmed, guidance));
+    }
 }

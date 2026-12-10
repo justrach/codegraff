@@ -18,6 +18,7 @@ pub fn deliver(self: *Agent) !void {
     @import("schedule.zig").deliver(self);
     @import("channel_worker.zig").deliver(self);
     @import("hot_context.zig").deliver(self); // #1333: changed ambient keys, before the prompt
+    @import("prompt_trim_gui.zig").deliver(self); // ADR 0403: full GUI rules once GUI work is in play
     deliverSteer(self);
 }
 

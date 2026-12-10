@@ -104,6 +104,7 @@ pub fn execReservedTool(ctx: ToolCtx, call: ToolCall) ToolOutput {
         if (ctx.tools_used) |ts| ts.add(ctx.io, ctx.gpa, call.name, true);
         return out;
     }
+    @import("prompt_trim_gui.zig").noteToolCall(call.name, call.input); // late GUI rules trigger (ADR 0403); no-op under GRAFF_PROMPT_TRIM=0
     var out = execToolInner(ctx, call) catch |err| blk: {
         // Harness-level tool failure (spawn error, OOM, broken pipe) — not a
         // tool that ran and returned is_error; those are normal agent

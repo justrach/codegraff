@@ -326,9 +326,10 @@ pub const constraint_authority_note =
 /// Custom child/review personas may replace style, never standing policy.
 /// Reuse already-covered defaults; allocation failure drops the persona, not safety.
 pub fn withAuthority(arena: std.mem.Allocator, prompt: []const u8) []const u8 {
-    const publication = std.mem.indexOf(u8, prompt, public_write_note) != null;
-    const constraints = std.mem.indexOf(u8, prompt, constraint_authority_note) != null;
-    const owned = std.mem.indexOf(u8, prompt, claim_ownership_note) != null;
+    const trim = @import("prompt_trim.zig"); // ADR 0403: a trimmed root already carries the policy
+    const publication = std.mem.indexOf(u8, prompt, public_write_note) != null or trim.hasTrimmed(prompt, .publication);
+    const constraints = std.mem.indexOf(u8, prompt, constraint_authority_note) != null or trim.hasTrimmed(prompt, .constraints);
+    const owned = std.mem.indexOf(u8, prompt, claim_ownership_note) != null or trim.hasTrimmed(prompt, .ownership);
     if (publication and constraints and owned) return prompt;
     return std.fmt.allocPrint(arena, "{s}{s}{s}{s}", .{
         prompt,

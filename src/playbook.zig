@@ -514,10 +514,15 @@ pub const authority_note =
 /// re-pasted note lands in compaction input every single turn (#326's
 /// lesson), while the system prompt is re-sent verbatim on every request and
 /// is exactly what a compacted conversation cannot lose.
-pub fn composeRoot(io: Io, arena: Allocator, base: []const u8) []const u8 {
+pub fn composeRoot(io: Io, arena: Allocator, root_base: []const u8) []const u8 {
     const report = loadDetailed(io, arena);
     traceActive(arena, report.items);
     const b = blockFrom(arena, report.items);
+    // ADR 0403 (identity under GRAFF_PROMPT_TRIM=0): nothing recorded → no
+    // authority block; recorded constraints → the full ledger rules and block.
+    const trim = @import("prompt_trim.zig");
+    if (trim.emptyLedgerRoot(arena, root_base, report, b)) |out| return out;
+    const base = trim.fullLedgerBase(arena, root_base);
     const state = recordedStateWithHealth(arena, report) catch return base;
     return std.fmt.allocPrint(arena, "{s}\n\n{s}\n{s}\n\n{s}", .{ base, authority_note, state, b }) catch base;
 }

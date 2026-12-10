@@ -16,7 +16,13 @@ test "#739 publication safety survives capability removal and lean; workers shar
     defer arena.deinit();
     const saved = no_local.lean;
     defer no_local.lean = saved;
-    for ([_]bool{ false, true }) |lean| {
+    const trim = @import("prompt_trim.zig");
+    const saved_trim = trim.enabled;
+    defer trim.enabled = saved_trim;
+    // ADR 0401: the root floor carries the compressed notes by default and the
+    // full notes under GRAFF_PROMPT_TRIM=0; workers always carry the full ones.
+    for ([_]bool{ false, true }) |trimmed| for ([_]bool{ false, true }) |lean| {
+        trim.enabled = trimmed;
         no_local.lean = lean;
         const floor = try prompts.composeSegments(arena.allocator(), .{
             .local_tools = false,
@@ -25,12 +31,17 @@ test "#739 publication safety survives capability removal and lean; workers shar
             .constraints = false,
             .git_repo = false,
         });
-        for ([_][]const u8{ floor, prompts.sub_system_prompt, prompts.main_system_prompt_strict }) |policy| {
+        const root_notes = if (trimmed)
+            [_][]const u8{ trim.public_write_note, trim.constraint_authority_note, trim.claim_ownership_note }
+        else
+            [_][]const u8{ text.public_write_note, text.constraint_authority_note, text.claim_ownership_note };
+        for (root_notes) |note| try std.testing.expect(std.mem.indexOf(u8, floor, note) != null);
+        for ([_][]const u8{ prompts.sub_system_prompt, prompts.main_system_prompt_strict }) |policy| {
             try std.testing.expect(std.mem.indexOf(u8, policy, text.public_write_note) != null);
             try std.testing.expect(std.mem.indexOf(u8, policy, text.constraint_authority_note) != null);
             try std.testing.expect(std.mem.indexOf(u8, policy, text.claim_ownership_note) != null);
         }
-    }
+    };
     for ([_][]const u8{
         "Immediately before each outbound write", "exact payload",           "identifiers inside errors or logs",
         "explicit disclosure approval",           "not disclosure approval", "Never disclose secrets",

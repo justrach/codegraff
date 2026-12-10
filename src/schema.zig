@@ -256,7 +256,7 @@ pub fn renderRootTools(
         if (std.mem.eql(u8, t.name, mcp_schema_gate.tool_name))
             try writeToolEntry(&s, kind, t.name, try mcp_schema_gate.descWithListing(out, mcp_tools), .{ .raw = t.schema })
         else
-            try writeToolEntry(&s, kind, t.name, t.desc, .{ .raw = t.schema });
+            try writeToolEntry(&s, kind, t.name, t.desc, .{ .raw = @import("prompt_trim.zig").toolSchema(t.name, t.schema) }); // shorter descriptions unless GRAFF_PROMPT_TRIM=0
     }
     // Deferred tools ship no entries (codex tool_search pattern); the meta
     // tool's desc lists them, exec.zig layer 2 guards premature calls.

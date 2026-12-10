@@ -203,24 +203,25 @@ pub fn probeGitRepo(io: Io) void {
 }
 
 /// The segment list in `main_system_prompt` order, minus every segment whose
-/// capability is absent. Always allocates; composeBase is the caller that
-/// short-circuits. Kept public so the snapshot tests can prove the
-/// full-capability composition IS `main_system_prompt`, byte for byte.
+/// capability is absent, each as the root request sends it (prompt_trim,
+/// ADR 0403). Always allocates; composeBase is the caller that short-circuits.
+/// Kept public so the snapshot tests can prove the full-capability, untrimmed
+/// composition IS `main_system_prompt`, byte for byte.
 pub fn composeSegments(arena: Allocator, caps: Caps) ![]const u8 {
     var aw: Io.Writer.Allocating = .init(arena);
     for (segments) |seg| {
         if (!caps.has(seg.gate)) continue;
         const bytes = text.leanSegment(seg.name, seg.text, no_local_tools.lean) orelse continue;
-        try aw.writer.writeAll(bytes);
+        try aw.writer.writeAll(@import("prompt_trim.zig").segment(seg.name, bytes)); // identity under GRAFF_PROMPT_TRIM=0
     }
     return aw.writer.buffered();
 }
 
-/// The built-in base for `caps`. Full capability returns the comptime constant
-/// itself, so the common path allocates nothing and stays byte-identical to the
-/// prompt this harness has always sent (mirrors no_local_tools.filterRootSpecs).
+/// The built-in base for `caps`. With the trim opted out (GRAFF_PROMPT_TRIM=0),
+/// full capability returns the comptime constant itself, allocation-free and
+/// byte-identical to the full prompt (mirrors no_local_tools.filterRootSpecs).
 pub fn composeBase(arena: Allocator, caps: Caps) ![]const u8 {
-    if (caps.full()) return main_system_prompt;
+    if (caps.full() and !@import("prompt_trim.zig").enabled) return main_system_prompt;
     return composeSegments(arena, caps);
 }
 
