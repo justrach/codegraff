@@ -284,12 +284,12 @@ fn kimiGenerationRank(name: []const u8) ?u32 {
 }
 
 /// Codex's first visible account model is its dynamic default, and so is the
-/// first model oMLX lists. Kimi prefers the newest explicit flagship release
+/// first model oMLX or Sinter lists. Kimi prefers the newest explicit flagship release
 /// (`k3.1-pro` > `k3`, excluding `-highspeed` and window variants like `k3-256k`).
 pub fn providerDefaultModel(provider_id: []const u8, fallback: []const u8) []const u8 {
     for (models()) |model| if (std.mem.eql(u8, model.provider, provider_id) and
         std.mem.eql(u8, model.name, "mimo-v2.6-pro")) return model.name;
-    if (std.mem.eql(u8, provider_id, "codex") or std.mem.eql(u8, provider_id, "omlx")) {
+    if (std.mem.eql(u8, provider_id, "codex") or std.mem.eql(u8, provider_id, "omlx") or std.mem.eql(u8, provider_id, "sinter")) {
         for (models()) |model| if (std.mem.eql(u8, model.provider, provider_id)) return model.name;
         return fallback;
     }

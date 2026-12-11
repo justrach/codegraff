@@ -185,6 +185,7 @@ test "a flat-rate login and a metered key on the same seat bill differently (#47
     // A server on this machine costs nothing, whatever model it serves.
     try std.testing.expectEqual(Billing.local, forSeat("mlx", "flint", .environment));
     try std.testing.expectEqual(Billing.local, forSeat("omlx", "any-served-model", .stored));
+    try std.testing.expectEqual(Billing.local, forSeat("sinter", "unsloth/Qwen4-35B-A3B-MLX-4bit", .environment));
     try std.testing.expectEqual(Billing.local, forSeat("lmstudio", "lmstudio", .none));
 }
 
@@ -242,6 +243,7 @@ test "costFor: the picker's badge follows the credential, then the provider" {
     try std.testing.expectEqual(CostClass.local, costFor("lmstudio", .environment));
     try std.testing.expectEqual(CostClass.local, costFor("mlx", .none));
     try std.testing.expectEqual(CostClass.local, costFor("omlx", .stored));
+    try std.testing.expectEqual(CostClass.local, costFor("sinter", .environment));
 
     // No credential: the row still says what signing in would buy.
     try std.testing.expectEqual(CostClass.plan, costFor("chatgpt-new", .none));

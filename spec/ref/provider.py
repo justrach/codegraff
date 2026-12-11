@@ -54,6 +54,7 @@ SPECS: list[dict] = [
     row("mlx", "openai", "bearer"),
     row("lmstudio", "openai", "bearer"),
     row("omlx", "openai", "bearer", catalog="openai", takes_effort=True),
+    row("sinter", "openai", "bearer", catalog="openai", takes_effort=True),
     row("chatgpt-new", "responses", "bearer", login="chatgpt_browser", catalog="openai", sub_login=True),
     row("claude-agent", "anthropic", "bearer", login="claude_cli", sub_login=True, takes_effort=True),
     row("nanoattention", "openai", "bearer", catalog="openai", takes_effort=True),

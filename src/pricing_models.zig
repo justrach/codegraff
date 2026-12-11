@@ -19,6 +19,9 @@ pub const rows = [_]ModelInfo{
     // oMLX needs an exact id. Its live /v1/models list replaces this offline alias
     // and its first row becomes the default (pricing.providerDefaultModel).
     .{ .provider = "omlx", .name = "omlx", .context = 200_000 },
+    // Sinter serves Apple Silicon models on :8089. Its live /v1/models list
+    // replaces this offline alias and its first row becomes the default.
+    .{ .provider = "sinter", .name = "sinter", .context = 200_000 },
     // Anthropic: no-key/offline FALLBACK ONLY; with a key, router_catalog swaps
     // in the live /v1/models list. Rows exist so boot, --schema and routing
     // (the default, ladder and vision picks) resolve before that fetch.
