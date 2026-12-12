@@ -45,11 +45,11 @@ pub fn enabled(p: Provider) bool {
     return g_server_compact_override orelse true;
 }
 
-/// The root on an orchestrator hand-off's executor seat (#1906): it goes back
-/// to the planner when the turn ends, and opaque state minted here would be
-/// expanded again on the way (ADR 0317). It compacts into plain text instead.
+/// The root on an orchestrator hand-off's executor pass, on a provider whose
+/// state the planner does not share (#1906): opaque state minted here would be
+/// expanded again on the way back (ADR 0317). It compacts into plain text.
 pub fn leavingSeat(self: anytype) bool {
-    return !self.sub and @import("orchestrator_mode.zig").g_executor_seat;
+    return !self.sub and @import("orchestrator_mode.zig").executorLeavesState(self.provider);
 }
 
 /// The server arm for this agent's own requests.

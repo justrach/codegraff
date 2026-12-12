@@ -71,11 +71,13 @@ pub var handoff_active: bool = false;
 pub var g_handoff_plan: ?[]const u8 = null;
 pub var g_replan_reason: ?[]const u8 = null;
 pub var g_replan_exhausted: bool = false;
-/// The root is on the executor seat of a hand-off and returns to the planner
-/// when the turn ends (#1906). Opaque compaction state minted here could only
-/// be expanded again on the way back (ADR 0317), so this seat compacts into
-/// plain text instead (agent_server_compact.leavingSeat).
+/// The root is on the executor pass of a hand-off and returns to
+/// `g_planner_seat` when the turn ends (#1906). Whether opaque state minted
+/// here may stay is judged against the provider the pass runs on at each
+/// request, so a provider fallback mid-pass is seen (executorLeavesState).
 pub var g_executor_seat: bool = false;
+/// The seat the executor pass returns to; null outside a pass.
+pub var g_planner_seat: ?Provider = null;
 /// The latest root turn handed off a plan and the executor returned without a
 /// tool call or an explicit pause (#1994). Set by orchestrator_turn.run, read
 /// by the turn's outcome record after the hand-off state is torn down.
@@ -369,11 +371,35 @@ pub fn executorHasRoom(root: *Agent, exec: Provider) bool {
     return root.effectiveContextTokens() +| at / 4 < at;
 }
 
+/// One provider on one wire and one credential, only the model differs: opaque
+/// compaction state either seat mints belongs to that provider account, so the
+/// orchestrator's own seat switches carry it as is. The account id is the
+/// identity; without one, a key that cannot refresh is. A rotated login token
+/// on the same account is the same identity. A rejection still recovers from
+/// retained input (agent_encrypted_recovery.recover).
+pub fn sharesCompactionState(a: Provider, b: Provider) bool {
+    if (a.kind != b.kind or !std.mem.eql(u8, a.id, b.id) or !std.mem.eql(u8, a.url, b.url)) return false;
+    if (a.source != b.source or !std.mem.eql(u8, a.account, b.account)) return false;
+    return a.account.len != 0 or a.source.canRefresh() or std.mem.eql(u8, a.api_key, b.api_key);
+}
+
+/// The root is on a hand-off's executor pass, on a provider whose opaque state
+/// the planner cannot carry: it compacts into plain text instead
+/// (agent_server_compact.leavingSeat, #1906). Judged against `current`, the
+/// provider the pass actually runs on, so a fallback to another provider
+/// mid-pass compacts as #1996's seats do.
+pub fn executorLeavesState(current: Provider) bool {
+    if (!g_executor_seat) return false;
+    const planner = g_planner_seat orelse return true;
+    return !sharesCompactionState(current, planner);
+}
+
 pub fn shouldPlanAuto(root: *const Agent, user_text: []const u8) bool {
     const trimmed = std.mem.trim(u8, stripHarnessNotes(user_text), " \t\r\n");
     if (trimmed.len == 0) return false;
-    // Never auto-enter a two-seat baton when history holds opaque server compaction
-    // state: switching seats would expand the ciphertext back into raw history (#1906).
+    // Never auto-enter a two-seat baton when history already holds opaque server
+    // compaction state (#1906): Phase 2 would stay on the planner to preserve it,
+    // and on seats that do not share it a switch would expand it into raw history.
     if (@import("compaction_window.zig").latestBlob(root.messages.items) != null) return false;
     if (task_intent.classify(trimmed) == .informational) return false;
     const task_class = shapes.classOf(trimmed);

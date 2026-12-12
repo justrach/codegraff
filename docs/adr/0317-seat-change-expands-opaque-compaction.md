@@ -1,6 +1,6 @@
 # 0317. A seat change expands opaque compaction state
 
-Status: accepted 2026-11-08
+Status: accepted 2026-11-08; orchestrator seat switches amended 2026-12-06
 
 ## Context
 
@@ -26,6 +26,23 @@ Same-seat switching is untouched. A history with no opaque item is untouched.
 A session with no checkpoint is left exactly as it is — the bounded recovery
 path reports the blocked state rather than guessing.
 
+One switch is exempt: the orchestrator's own seat switch between two models
+of one provider on one wire and one credential (same provider id, wire format,
+URL, credential source and account, or the same key when there is no account
+id; `orchestrator_mode.sharesCompactionState`). The opaque item stays as it is,
+so a compaction minted during an Auto hand-off's executor pass is the
+planner's history too, and the hand-off neither expands it nor compacts the
+same history again on the planner. A provider that does reject the carried
+item goes through the request path's bounded recovery: an item that cut
+history is restored from its checkpoint, and an in-stream item that never cut
+history is dropped, since the exact input it summarizes is still in history
+before it, unless the rejection names another item. Every other switch,
+including a user's `/model` or provider switch and the orchestrator's switch
+between seats that differ in any of those, expands exactly as above. An
+executor pass on such a seat compacts into plain text instead (#1906); the
+seat is judged at each request, so a pass that falls back to another provider
+mid-turn takes that path too.
+
 This reaches the end state codex arrives at by stamping a compaction with the
 producing model and re-compacting when that hash changes; it matches the rule
 `subagent_history_copy` already enforces for forks, where a changed seat
@@ -42,7 +59,10 @@ The protection is only as good as the checkpoint. State predating 0316, or a
 checkpoint that is missing or corrupt, still fails closed: one rejected
 request, history unchanged, and an explanation. That is the honest outcome —
 nothing here can make a blob decrypt that the backend will not accept, and
-dropping the item instead would silently destroy the conversation it *is*.
+dropping an item that cut history would silently destroy the conversation it
+*is*. Only an in-stream item that never cut history is dropped on rejection:
+everything it summarizes is still in front of it. A rejection that names
+another item (an encrypted reasoning item) leaves it in place.
 
 Revisit if a provider exposes a way to identify the encryption scope of an
 opaque item, which would let the expansion be skipped when the seat did not
