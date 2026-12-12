@@ -23,6 +23,7 @@ failures are ever printed; the test set is scores only.
 from __future__ import annotations
 
 import argparse, hashlib, json, math, os, statistics, subprocess, sys, time
+from pathlib import Path
 
 from list_price import attach, self_test as price_self_test
 
@@ -150,13 +151,18 @@ def append_log(entry: dict) -> None:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def run_eval(harnesses: str, model: str, suite: str, tasks: list[str] | None, reps: int, jobs: int) -> str:
+def run_eval(harnesses: str, model: str, suite: str, tasks: list[str] | None, reps: int, jobs: int,
+             output_root: str | None = None) -> str:
     # run.py writes each run to its own directory (measurement.isolated_paths);
     # name it here so this loop reads exactly the run it started.
     out_root = os.path.join(ROOT, "results", "hc-" + time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
+    if output_root:
+        out_root = os.path.abspath(output_root)
     cmd = [sys.executable, os.path.join(ROOT, "run.py"),
            "--harness", harnesses, "--model", model, "--suite", suite,
            "--reps", str(reps), "-j", str(jobs), "--output-root", out_root]
+    if suite in ('trajectory', 'subagents'):
+        cmd.append('--interleave')
     if tasks:
         for t in tasks:
             cmd += ["--task", t]
@@ -254,6 +260,9 @@ HEADROOM = 0.95
 
 
 def suite_tasks(suite: str) -> list[str]:
+    if suite == 'trajectory':
+        from trajectory.catalog import tasks
+        return sorted(tasks())
     ids = []
     for name in sorted(os.listdir(TASKS_DIR)):
         if name.endswith(".json"):
@@ -384,8 +393,34 @@ def cmd_noise(args) -> None:
     print(f"-> {out}")
 
 
+def validate_round(rows, arms, split, reps, goal, output_root=None):
+    expected = {(h, t, r) for h in arms for t in split['train'] + split['test'] for r in range(1, reps + 1)}
+    actual = {(r['harness'], r['task'], r['rep']) for r in rows}
+    if len(set(arms)) != 2 or len(rows) != len(expected) or actual != expected:
+        raise SystemExit('round needs two distinct arms and one result per task, arm and repetition')
+    for h, t, r in expected:
+        if not h.startswith('graff-worker-'):
+            continue
+        reports = Path(output_root) / 'sandboxes' / f'{h}-{t}-r{r}' / '.graff/subagents' if output_root else None
+        if not reports or not any(p.is_file() and not p.is_symlink() and p.stat().st_size for p in reports.glob('sa-*.md')):
+            raise SystemExit(f'{h}: missing child report; refusing to score a possibly solo round')
+    key = {'tokens': 'list_tokens', 'wall': 'wall_s', 'usd': 'list_usd'}.get(goal)
+    if key and any(r.get(key) is None or not math.isfinite(r[key]) or r[key] < 0
+                   or (key == 'list_tokens' and not r[key]) for r in rows):
+        raise SystemExit(f'incomplete {goal} measurement; refusing to score missing usage as zero')
+
+
 def cmd_round(args) -> None:
     split = load_split(args.suite)
+    if args.category:
+        if args.suite != 'trajectory' or not args.noise_from_round or args.min_effect is not None:
+            raise SystemExit('--category requires a trajectory round with --noise-from-round and no --min-effect')
+        from trajectory.catalog import tasks
+        catalog = tasks()
+        for name in ('train', 'test'):
+            split[name] = [t for t in split[name] if catalog[t]['category'] == args.category]
+            if not split[name]:
+                raise SystemExit(f'no {args.category} tasks in {name}')
     noise_file = os.path.join(LOG_DIR, f"noise-{args.suite}-{args.champion}-{args.model}.json")
     min_effect = args.min_effect
     reps = args.reps
@@ -400,9 +435,14 @@ def cmd_round(args) -> None:
     reps = reps or (2 if args.noise_from_round else 3)
     if args.noise_from_round and reps < 2:
         raise SystemExit("--noise-from-round needs at least 2 repetitions")
+    if args.suite in ('trajectory', 'subagents') and not args.output_root:
+        raise SystemExit(f'{args.suite} rounds need --output-root outside the checkout')
+    if args.output_root and os.path.commonpath([os.path.realpath(args.output_root), os.path.dirname(ROOT)]) == os.path.dirname(ROOT):
+        raise SystemExit('--output-root must be outside the checkout')
     path = run_eval(f"{args.champion},{args.candidate}", args.model, args.suite,
-                    split["train"] + split["test"], reps, args.jobs)
+                    split["train"] + split["test"], reps, args.jobs, args.output_root)
     rows = load_jsonl(path)
+    validate_round(rows, (args.champion, args.candidate), split, reps, args.goal, os.path.dirname(path))
     pick = lambda h, s: [r for r in rows if r.get("harness") == h and r.get("task") in split[s]]
     if min_effect is None:
         # The champion's own repetitions in this round give the noise band.
@@ -415,15 +455,22 @@ def cmd_round(args) -> None:
     scores = {h: {s: metric(pick(h, s), args.goal) for s in ("train", "test")} for h in (args.champion, args.candidate)}
     keep, why = judge(scores[args.champion]["train"], scores[args.candidate]["train"],
                       scores[args.champion]["test"], scores[args.candidate]["test"], min_effect, args.goal)
-    guard = metric(pick(args.candidate, "train"), "pass") < metric(pick(args.champion, "train"), "pass") - min_effect
-    if keep and args.goal != "pass" and guard:
-        keep, why = False, "pass rate dropped while chasing " + args.goal
+    # The efficiency noise band is in tokens, seconds or dollars, not pass-rate points.
+    for name in ('train', 'test'):
+        if keep and args.goal != 'pass' and metric(pick(args.candidate, name), 'pass') < metric(pick(args.champion, name), 'pass'):
+            keep, why = False, f'{name} pass rate dropped while chasing {args.goal}'
     print(f"{args.goal}: champion train {scores[args.champion]['train']:.4f} test {scores[args.champion]['test']:.4f}"
           f" | candidate train {scores[args.candidate]['train']:.4f} test {scores[args.candidate]['test']:.4f}")
     print(("KEEP " if keep else "REVERT ") + why)
-    append_log({"kind": "round", "suite": args.suite, "goal": args.goal, "candidate_id": args.candidate_id or args.candidate,
-                "champion": args.champion, "candidate": args.candidate, "model": args.model, "reps": reps,
-                "min_effect": min_effect, "scores": scores, "keep": keep, "why": why, "results": path})
+    entry = {"kind": "round", "suite": args.suite, "goal": args.goal, "candidate_id": args.candidate_id or args.candidate,
+             "champion": args.champion, "candidate": args.candidate, "model": args.model, "reps": reps,
+             "min_effect": min_effect, "scores": scores, "keep": keep, "why": why, "results": path}
+    if args.output_root:
+        entry['category'] = args.category
+        with open(os.path.join(os.path.dirname(path), 'round.json'), 'x') as f:
+            json.dump(entry, f, indent=2)
+        return
+    append_log(entry)
     n = stalled(args.suite)
     if n >= STALL_ROUNDS:
         print(f"\nstalled: {n} rounds without a kept change. Analyze what still fails on TRAIN by root cause:")
@@ -483,6 +530,8 @@ def main() -> None:
     p.set_defaults(fn=cmd_noise)
 
     p = sub.add_parser("round")
+    p.add_argument('--category', help='subset the frozen trajectory split by category')
+    p.add_argument('--output-root', help='new private directory outside the checkout; keep round log there too')
     p.add_argument("--suite", required=True)
     p.add_argument("--champion", default=OURS_DEFAULT)
     p.add_argument("--candidate", required=True)

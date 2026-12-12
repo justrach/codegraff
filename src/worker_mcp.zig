@@ -20,7 +20,8 @@ const Agent = @import("agent.zig").Agent;
 /// is rebuilt through the same path, so it also picks up later loads.
 pub fn inherit(agent: *Agent) void {
     agent.worker_tools = "";
-    const base = @import("lsp_catalog.zig").append(agent.arena, agent.provider.kind, agent.toolsJson(), agent.lsp_registry);
+    const local = @import("worker_policy.zig").append(agent, agent.toolsJson());
+    const base = @import("lsp_catalog.zig").append(agent.arena, agent.provider.kind, local, agent.lsp_registry);
     agent.worker_tools = base;
     const registry = agent.registry orelse return;
     const tools = registry.snapshotTools(agent.arena) catch return;
@@ -109,8 +110,12 @@ test "a spawned child's catalog carries the tools its root loaded" {
         .registry = &registry,
     };
     const static = child.toolsJson();
-    inherit(&child); // nothing loaded: the static catalog, untouched
-    try std.testing.expectEqualStrings(static, child.toolsJson());
+    inherit(&child); // no MCP tools loaded; only the worker policy can extend the base
+    const local = child.toolsJson();
+    try std.testing.expectEqual(@import("worker_policy.zig").eligible(&child), std.mem.indexOf(u8, local, "\"rlm\"") != null);
+    try std.testing.expect(std.mem.startsWith(u8, local, static[0 .. static.len - 1]));
+    inherit(&child);
+    try std.testing.expectEqualStrings(local, child.toolsJson());
     mcp_schema_gate.autoLoad(a, all, all[1].qualified_name);
     inherit(&child);
     const got = child.toolsJson();

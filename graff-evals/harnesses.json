@@ -25,6 +25,24 @@
     "env": {"GRAFF_POST_DEADLINE_SECS": "90"},
     "default_model": "grok-4.6"
   },
+  "graff-worker-native": {
+    "cmd": ["{repo}/zig-out/bin/graff", "-p", "{prompt}", "--model", "{model}", "--yolo", "--no-subagent-tier"],
+    "answer": "stdout",
+    "usage": "graff-stderr",
+    "env": {"GRAFF_WORKER_POLICY": "native-v1"}
+  },
+  "graff-worker-batch": {
+    "cmd": ["{repo}/zig-out/bin/graff", "-p", "{prompt}", "--model", "{model}", "--yolo", "--no-subagent-tier"],
+    "answer": "stdout",
+    "usage": "graff-stderr",
+    "env": {"GRAFF_WORKER_POLICY": "batch-v1"}
+  },
+  "graff-worker-context": {
+    "cmd": ["{repo}/zig-out/bin/graff", "-p", "{prompt}", "--model", "{model}", "--yolo", "--no-subagent-tier"],
+    "answer": "stdout",
+    "usage": "graff-stderr",
+    "env": {"GRAFF_WORKER_POLICY": "context-v1"}
+  },
   "graff-dev-repl": {
     "cmd": ["{repo}/zig-out/bin/graff", "repl", "--model", "{model}", "--yolo"],
     "stdin": "{prompt}\n",
@@ -414,6 +432,21 @@
     "model_map": {"gemini-4-argon": "gemini-4-argon-low"},
     "default_model": "gemini-4-argon",
     "note": "Antigravity CLI print mode on its own sign-in, low reasoning. input_tokens there excludes the cached part; calls are not reported."
+  },
+  "graff-lean-low": {
+    "cmd": ["python3", "{repo}/graff-evals/graff_json.py", "--lean", "--effort", "low", "--model", "{model}", "{prompt}"],
+    "answer": "stdout", "usage": "graff-stderr", "capabilities": [],
+    "env": {"GRAFF_NO_TELEMETRY": "1"}
+  },
+  "graff-lean-low-snapshot": {
+    "cmd": ["python3", "{repo}/graff-evals/graff_json.py", "--lean", "--effort", "low", "--model", "{model}", "{prompt}"],
+    "answer": "stdout", "usage": "graff-stderr", "capabilities": [],
+    "env": {"GRAFF_NO_TELEMETRY": "1"}, "trajectory_snapshot": true
+  },
+  "graff-lean-low-batched": {
+    "cmd": ["python3", "{repo}/graff-evals/graff_json.py", "--lean", "--effort", "low", "--model", "{model}", "{prompt}"],
+    "answer": "stdout", "usage": "graff-stderr", "capabilities": [],
+    "env": {"GRAFF_NO_TELEMETRY": "1"}, "trajectory_snapshot": true, "batch_repair": true
   },
   "graff-gateway-high": {
     "cmd": ["python3", "{repo}/graff-evals/graff_json.py", "--effort", "high", "--model", "{model}", "{prompt}"],

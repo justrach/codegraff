@@ -25,6 +25,37 @@ The output directory must be new and outside the repository. Existing runs
 are never overwritten or retried. Keep manifests, receipts, credentials,
 logs and results private; do not attach them to public trackers.
 
+## Hill-climb a worker policy
+
+Use `hillclimb.py round` for a policy A/B, not a route comparison. Build
+`zig-out/bin/graff` once with the policies included. All three arms use that
+binary with `-p`, the same `--model`, `--yolo` and `--no-subagent-tier`.
+Only `GRAFF_WORKER_POLICY` differs: `graff-worker-native` selects `native-v1`,
+`graff-worker-batch` selects `batch-v1` and `graff-worker-context` selects
+`context-v1`. Keep the binary, model, credentials and other settings fixed.
+
+```sh
+# Offline, once: reuse hillclimb/split-subagents.json; never redraw between rounds.
+python3 graff-evals/hillclimb.py split --suite subagents --seed graff --test-frac 0.33
+
+# Live, spends credits: set MODEL and PRIVATE_OUTPUT (a new path outside the checkout).
+python3 graff-evals/hillclimb.py round --suite subagents --model "$MODEL" \
+  --champion graff-worker-native --candidate graff-worker-batch \
+  --noise-from-round --reps 3 -j 1 --output-root "$PRIVATE_OUTPUT"
+```
+
+This fixes three train and two held-out tasks. The round interleaves arms
+within each repetition and task (30 trials). To test context, change only
+`--candidate` to `graff-worker-context` and use a fresh private output path.
+Keep `results.jsonl`, sandboxes and `round.json` private. Each worker-arm
+sandbox needs a nonempty `.graff/subagents/sa-*.md` report or the round stops
+without a verdict. This checks for child evidence, not exact worker count,
+concurrency or contribution.
+
+A `KEEP` requires the train gain to beat the champion's measured noise band
+and the held-out score to improve. Tune only on train. The verdict is advisory:
+it does not switch the production policy or change any defaults.
+
 ## Manifest
 
 Create the manifest privately. The route names here are placeholders, not

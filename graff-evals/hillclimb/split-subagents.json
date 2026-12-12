@@ -1,0 +1,13 @@
+{
+ "seed": "graff",
+ "test": [
+  "sa-coverage",
+  "sa-rename-api"
+ ],
+ "train": [
+  "sa-census",
+  "sa-fix-three",
+  "sa-sidecar"
+ ],
+ "suite": "subagents"
+}

@@ -13,24 +13,33 @@ import sys
 ap = argparse.ArgumentParser()
 ap.add_argument("--effort", default="default")
 ap.add_argument("--model", required=True)
+ap.add_argument("--lean", action="store_true")
 ap.add_argument("prompt")
 args = ap.parse_args()
 
 lines = [] if args.effort == "default" else [json.dumps({"type": "set_effort", "level": args.effort})]
 lines.append(json.dumps({"type": "user", "text": args.prompt}))
-proc = subprocess.run([os.environ.get("GRAFF_BIN", "graff"), "--json", "--model", args.model, "--yolo"],
+cmd = [os.environ.get("GRAFF_BIN", "graff"), "--json", "--model", args.model, "--yolo"]
+if args.lean:
+    cmd += ["--lean", "--max-model-calls", "12"]
+proc = subprocess.run(cmd,
                       input="\n".join(lines) + "\n", capture_output=True, text=True)
 turn, errors = None, []
+pinned = args.effort == 'default'
 for line in proc.stdout.splitlines():
     try:
         ev = json.loads(line)
     except json.JSONDecodeError:
         continue
+    if ev.get('type') == 'effort':
+        pinned = ev.get('ok') and ev.get('applies') and ev.get('level') == args.effort
     if ev.get("type") == "turn":
         turn = ev
     elif ev.get("type") == "error":
         errors.append(ev.get("message", ""))
-if turn is None:
+if not pinned:
+    sys.exit('requested effort was not acknowledged')
+if turn is None or proc.returncode:
     sys.stderr.write(proc.stderr[-2000:] + "\n" + "\n".join(errors) + "\n")
     sys.exit(proc.returncode or 1)
 print(turn.get("text", ""))

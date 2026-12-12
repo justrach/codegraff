@@ -246,6 +246,7 @@ pub fn main(init: std.process.Init) !void {
     if (comptime !@import("build_options").minimal) if (try @import("roster_grid_cli.zig").maybeRun(init)) return;
     if ((comptime @import("build_options").acp) and init.environ_map.get("GRAFF_AGENT_OBSERVER") != null) return @import("acp_agents.zig").run(init);
     if (try @import("external_tui.zig").maybeRun(init)) return;
+    @import("worker_policy.zig").active = @import("worker_policy.zig").Policy.parse(init.environ_map.get("GRAFF_WORKER_POLICY")) orelse std.process.fatal("invalid GRAFF_WORKER_POLICY: use native-v1, batch-v1 or context-v1", .{});
     var boot: @import("acp_early.zig").Boot = .{ .inner = startup_timing.Tracker.init(startup_timing.shutdown_trace.arm(init.io, init.environ_map), init.environ_map.get("GRAFF_BOOT_DEBUG") != null) }; // #364: arm() passes io through, so the teardown below stamps phases without a line of its own; every mark is also an ACP early-initialize check
     const gpa = init.gpa;
     const io = init.io;
@@ -575,7 +576,7 @@ test { // ── Unit tests (`zig build test`): pull in tests from imported modu
     _ = .{ @import("agent_clef_compact.zig"), @import("agent_clef_compact_tests.zig"), @import("agent_clef_archive.zig") }; // gateway /v1/compact client (Clef pruning) + archive mode
     _ = .{ @import("agent_compact_recover.zig"), @import("compact_prune.zig") }; // compaction last-resort recovery + deterministic tool-result prune
     _ = .{ @import("agent_request_search_tests.zig"), @import("model_call.zig") }; // #1665: model-call event pairing
-    _ = @import("agent_ws_steer.zig");
+    _ = .{ @import("agent_ws_steer.zig"), @import("worker_policy.zig") };
     _ = @import("agent_ws_signal.zig");
     _ = .{ @import("agent_ws_prewarm.zig"), @import("agent_ws_headers.zig") };
     _ = .{ @import("http2_pool.zig"), @import("agent_stream_h2.zig"), @import("agent_stream_h2_transport_test.zig"), @import("agent_stream_progress_test.zig"), @import("agent_stream_h2_progress_test.zig"), @import("stream_read_progress.zig"), @import("http_send.zig"), @import("http_send_test.zig"), @import("agent_tls_retry_tests.zig"), @import("model_resend_tests.zig") }; // transport contracts, partial-event byte progress, staged send budgets

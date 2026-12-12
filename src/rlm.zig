@@ -26,10 +26,11 @@ const read_miss = @import("read_miss.zig");
 
 pub const tool_name = "rlm";
 const routing_hint = "Prefer one RLM call for independent reads and JSON row counts or field projection. Use shell for builds, tests, git, and unsupported transforms. ";
-pub const tool_desc = routing_hint ++ "Call-only, not Python: name = tool(args); args are literals or bound text, no expressions or indexing. Bind results, use len(x)/project(x, field), then print(). Leading read_file/codedb/sleep_ms/llm_query calls overlap; others run in order and stop on error/cancel/pending. Binds persist. subagent() is sidecar-only, not critical-path. Call loaded MCP tools after load_tool_schemas; each(arr, tool, field?) fans out.";
+pub const repair_example = " For a known exact fix, batch in order:\ns = read_file(\"FILE\")\ne = edit_file(path=\"FILE\", old_string=\"OLD\", new_string=\"NEW\")\nt = bash(\"TEST COMMAND\")\nprint(e, t)";
+pub const tool_desc = routing_hint ++ "Call-only, not Python: name = tool(args); literal or bound args. Use len/project, then print(). Leading reads overlap; others run in order and stop on error/cancel/pending. Binds persist. subagent() is sidecar-only, not critical-path. MCP after load_tool_schemas." ++ repair_example;
 /// --lean catalog desc: same contract, no REPL essay. maybeAppend is after
 /// compactLeanSpecs, so this is the one-shot wire text.
-pub const lean_tool_desc = routing_hint ++ "Batch read_file/codedb; bind arrays for len(x)/project(x, field), then print(). print(read_file(\"p\")) returns the file; do not catalog-read it again. Use direct tools for edits. Leading reads overlap; other calls run in order, stopping on error/cancel/pending. Binds persist. Call loaded MCP tools after load_tool_schemas.";
+pub const lean_tool_desc = routing_hint ++ "Batch read_file/codedb; bind arrays for len(x)/project(x, field), then print(). print(read_file(\"p\")) returns the file; do not catalog-read it again. Leading reads overlap; other calls run in order, stopping on error/cancel/pending. Binds persist. Call loaded MCP tools after load_tool_schemas." ++ repair_example;
 pub const tool_schema =
     \\{"type": "object", "properties": {"code": {"type": "string", "description": "Call-only script, not Python. One statement per line: name = read_file(\"path\") / codedb(\"command\") / bash(\"cmd\") / sleep_ms(ms) / llm_query(\"prompt\") / subagent(\"task\") / loaded mcp__server__tool() or tools.server.tool(); write_file(\"path\", name) saves a bound result; each(arr, tool[, field]) calls tool per item; len(x) and project(x, field) slim it; name = [..] / {..} / \"text\" binds a literal; print(name, ...) is the result. Arguments are string, number, boolean or JSON array/object literals, or bound names. Assignments persist across rlm calls."}}, "required": ["code"]}
 ;
@@ -79,7 +80,6 @@ pub fn maybeAppend(comptime Spec: type, arena: Allocator, specs: []const Spec) !
 }
 
 pub fn exec(ctx: ToolCtx, input: Value) !ToolOutput {
-    sync();
     if (!available) return .{ .text = try ctx.gpa.dupe(u8, "rlm is off — pass --rlm or drop --old"), .is_error = true };
     if (no_local_tools.enabled) return .{ .text = try ctx.gpa.dupe(u8, "rlm is a host tool and is disabled under --no-local-tools"), .is_error = true };
     const code = tools.strField(input, "code") orelse return tools.missingArg(ctx.gpa, "code");
@@ -90,7 +90,10 @@ const Binding = rlm_spec.Binding;
 const order = @import("rlm_order.zig");
 
 pub fn runScript(ctx: ToolCtx, code: []const u8) !ToolOutput {
-    sync();
+    if (ctx.from_sub) {
+        if (!ctx.worker_batch or ctx.host_gate == null or ctx.rlm_host or ctx.read_only_shell or !available or no_local_tools.enabled)
+            return .{ .text = try ctx.gpa.dupe(u8, "worker batch unavailable; use the advertised native tools"), .is_error = true };
+    } else sync();
     var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -101,20 +104,22 @@ pub fn runScript(ctx: ToolCtx, code: []const u8) !ToolOutput {
         while (cit.next()) |e| ctx.gpa.free(e.value_ptr.text);
         claimed.deinit();
     }
-    rlm_spec.takeLive(ctx, &claimed, arena);
+    if (!ctx.from_sub) rlm_spec.takeLive(ctx, &claimed, arena);
 
     const stmts = try spec_ptc.splitStatements(arena, code);
+    if (ctx.from_sub and stmts.len > 12) return .{ .text = try ctx.gpa.dupe(u8, "worker batch limit: 12 statements"), .is_error = true };
 
     var leading: std.ArrayList(spec_ptc.Call) = .empty;
     for (stmts) |stmt| {
+        if (ctx.from_sub) break; // workers run strictly in order, never ahead of their gates
         const safe_calls = try order.leading(arena, stmt) orelse break;
         try leading.appendSlice(arena, safe_calls);
     }
     const calls = leading.items;
     try speculate(ctx, arena, calls, &claimed);
     var binds: std.ArrayList(Binding) = .empty;
-    try rlm_spec.seedBinds(ctx.gpa, ctx.io, arena, &binds);
-    defer rlm_spec.commitBinds(ctx.gpa, ctx.io, binds.items) catch {};
+    if (!ctx.from_sub) try rlm_spec.seedBinds(ctx.gpa, ctx.io, arena, &binds);
+    defer if (!ctx.from_sub) rlm_spec.commitBinds(ctx.gpa, ctx.io, binds.items) catch {};
     var printed: std.ArrayList(u8) = .empty;
     defer printed.deinit(ctx.gpa);
 
@@ -227,6 +232,10 @@ fn runHost(ctx: ToolCtx, call: spec_ptc.Call) ToolOutput {
 }
 
 fn runHostRaw(ctx: ToolCtx, call: spec_ptc.Call) ToolOutput {
+    if (ctx.from_sub and !@import("worker_policy.zig").allows(call.name)) return .{
+        .text = ctx.gpa.dupe(u8, "worker batch supports only native file and shell calls") catch &.{},
+        .is_error = true,
+    };
     if (@import("hard_policy_gate.zig").exec(ctx, .{ .id = "rlm", .name = call.name, .input = .null })) |blocked| return blocked;
     if (std.mem.eql(u8, call.name, "sleep_ms") or std.mem.eql(u8, call.name, "llm_query")) {
         if (ctx.run_budget) |budget| if (budget.toolRefusal(ctx.gpa, ctx.tracer)) |denied| return denied;
@@ -308,14 +317,14 @@ fn evalStmt(
     const trimmed = std.mem.trim(u8, stmt, " \t");
     const bare_each = std.mem.startsWith(u8, trimmed, "each(");
     const each_stmt = if (bare_each) try std.fmt.allocPrint(arena, "_ = {s}", .{trimmed}) else stmt;
-    switch (try rlm_mcp.evalEach(ctx, arena, each_stmt, binds, bind_out, runHost)) {
+    if (!ctx.from_sub) switch (try rlm_mcp.evalEach(ctx, arena, each_stmt, binds, bind_out, runHost)) {
         .miss => {},
         .ok => {
             if (bare_each) try echoText(ctx, printed, maybeSlim(arena, bind_out.items[bind_out.items.len - 1].text));
             return null;
         },
         .fail => |e| return e,
-    }
+    };
     switch (try rlm_reduce.evalStmt(arena, ctx.gpa, stmt, binds, bind_out)) {
         .miss => {},
         .ok => return null,

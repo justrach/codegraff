@@ -4,7 +4,7 @@ A self-contained eval environment for coding harnesses: run any model through
 any harness on a fixed task suite and get pass rate, wall time, first-output
 latency, peak RSS, CPU, and token usage side by side.
 
-Every task is one JSON file in `tasks/` — fixture files inline or via
+Tasks come from JSON files in `tasks/` or the opt-in `trajectory/` catalog — fixture files inline or via
 `files_dir`, a prompt, and a deterministic shell `check` that decides
 pass/fail inside the sandbox. Held-out checks live in `hidden/` and are
 injected through `$TASK_ROOT` after the harness exits (the agent never
@@ -18,6 +18,7 @@ harness under test spends model calls.
 | suite | what it measures |
 |---|---|
 | `core` | sequential single-file work (instruction, debug, git, schema, …) |
+| `trajectory` | [50 synthetic reliability scenarios](trajectory/README.md): artifact identity, CI diagnosis, integration, restart recovery and executable policy repairs. Opt-in. |
 | `rlm` | scatter-gather / multi-file reads (where default rlm can overlap) |
 | `swe` | DeepSWE-shaped multi-file bugfixes, distilled from [deepswe.datacurve.ai/run](https://deepswe.datacurve.ai/run) (no Harbor/Docker) |
 | `mcp` | Linear-shaped fixture MCP (Blacksmith code-mode + muscle memory). Always `--no-lean` (`graff-dev-nolean`): lean is a different catalog and is not on the front. |

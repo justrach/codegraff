@@ -312,7 +312,9 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
 
     const wf_task = std.mem.eql(u8, kind, "workflow_task");
     if (wf_task) guiEmit(ctx.io, .{ .type = "tool_call", .name = "subagent", .input = .{ .description = label }, .id = sub_id });
-    const tasked = try @import("subagent_brief.zig").prepare(arena, ctx.io, kind, prompt, agent.agent_cwd, main_mod.g_hooks.pre_tool);
+    const policy = @import("worker_policy.zig");
+    const hints = policy.active == .context_v1 and policy.eligible(&agent) and @import("hard_policy_gate.zig").denialAgent(&agent, arena, .{ .id = "brief", .name = "read_file", .input = .null }) == null;
+    const tasked = try @import("subagent_brief.zig").prepareWithContext(arena, ctx.io, kind, prompt, agent.agent_cwd, main_mod.g_hooks.pre_tool, hints);
     const ridden = playbook.rideBrief(ctx.io, arena, try goal_pacing.childTaskPrompt(arena, tasked, ctx.loop_deadline_ms, util.unixMs(ctx.io)));
     const task_prompt = if (wt != null) try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ handback.child_worktree_note, ridden }) else ridden;
     try @import("subagent_retained.zig").restore(&agent, ctx);

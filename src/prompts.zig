@@ -519,7 +519,13 @@ pub const sub_system_prompt =
     \\questions — make reasonable assumptions. Do not narrate tool calls.
     \\Your final message is returned verbatim to the orchestrator. Report under
     \\Files changed, Verified, Skipped, and Open questions (omit empty).
-++ parallel_tools_note ++ text.public_write_note ++ text.constraint_authority_note ++ text.claim_ownership_note ++ @import("gui_verification.zig").guidance;
+++ parallel_tools_note ++
+    \\ For an assigned fix, stay within your files. Read source and test together
+    \\when independent. After reading, send one exact edit_file then its focused
+    \\shell test in the same response only if safe to run even on edit failure.
+    \\An edit serializes the batch. Check both results; a failed edit plus a
+    \\passing test is not verification. Report the command and actual outcome.
+++ text.public_write_note ++ text.constraint_authority_note ++ text.claim_ownership_note ++ @import("gui_verification.zig").guidance;
 
 pub const compact_instruction = @import("compact_handoff_note.zig").compact_instruction;
 

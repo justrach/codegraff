@@ -145,6 +145,7 @@ pub const ToolCtx = struct {
     registry: ?*mcp.Registry,
     nanocua_turn: ?*@import("nanocua_turn.zig").Turn = null,
     from_sub: bool,
+    worker_batch: bool = false, // ADR 0406: set only for eligible child turns
     rlm_host: bool = false, // ADR 0238: a host call from inside an rlm script (its MCP result binds whole; rlm slims what it prints)
     has_eval: bool = false, // the root's --eval loop: escalation's strongest verifier
     approvals: ?*Approvals,
