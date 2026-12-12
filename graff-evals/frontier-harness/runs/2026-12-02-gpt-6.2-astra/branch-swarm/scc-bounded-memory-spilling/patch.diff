@@ -1,0 +1,1889 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 0000000..0967ef4
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/README.md b/README.md
+index c47e8da..d1d293a 100644
+--- a/README.md
++++ b/README.md
+@@ -761,6 +761,15 @@ scc --format-multi "tabular:stdout,html:output.html,csv:output.csv"
+ The above will run against the current directory, outputting to standard output the default output, as well as writing
+ to output.html and output.csv with the appropriate formats.
+ 
++For large reports, limit the number of per-file results retained by the formatter:
++
++```bash
++scc --bounded-memory --bounded-memory-dir ./spill --bounded-memory-max-in-memory-files 1000 \
++    --bounded-memory-stats --format-multi "json:counts.json,csv-stream:files.csv"
++```
++
++The directory is created if necessary and excluded from the scan. Spill data is left there after the run; remove it when no longer needed. `--bounded-memory-stats` reports spills and the peak retained record count on stderr. The limit applies to formatter records, not total process memory.
++
+ #### Tabular
+ 
+ This is the default output format when scc is run.
+@@ -788,8 +797,7 @@ number of bytes processed. Also note that CSV respects `--by-file` and as such w
+ 
+ csv-stream is an option useful for processing very large repositories where you are likely to run into memory issues. It's output format is 100% the same as CSV.
+ 
+-Note that you should not use this with the `format-multi` option as it will always print to standard output, and because of how it works will negate the memory saving it normally gains.
+-savings that this option provides. Note that there is no sort applied with this option.
++By default, rows are emitted in arrival order. Request `--sort` to order the rows. With `--format-multi`, csv-stream writes to stdout unless bounded-memory mode is enabled; in bounded-memory mode it honors its specified destination.
+ 
+ #### cloc-yaml
+ 
+diff --git a/main.go b/main.go
+index 481a33f..17e8970 100644
+--- a/main.go
++++ b/main.go
+@@ -76,6 +76,7 @@ func main() {
+ 		Version: processor.Version,
+ 		Run: func(cmd *cobra.Command, args []string) {
+ 			processor.DirFilePaths = args
++			processor.SortRequested = cmd.PersistentFlags().Changed("sort")
+ 			processor.ConfigureGc()
+ 			processor.ConfigureLazy(true)
+ 
+@@ -442,6 +443,10 @@ func main() {
+ 		"",
+ 		"have multiple format output overriding --format [e.g. tabular:stdout,csv:file.csv,json:file.json]",
+ 	)
++	flags.BoolVar(&processor.BoundedMemory, "bounded-memory", false, "bound the number of file results retained by --format-multi")
++	flags.StringVar(&processor.BoundedMemoryDir, "bounded-memory-dir", "", "directory for bounded-memory spill files (required with --bounded-memory)")
++	flags.IntVar(&processor.BoundedMemoryMaxInMemoryFiles, "bounded-memory-max-in-memory-files", 0, "positive limit on retained file results (required with --bounded-memory)")
++	flags.BoolVar(&processor.BoundedMemoryStats, "bounded-memory-stats", false, "print bounded-memory statistics to stderr")
+ 	flags.StringVar(
+ 		&processor.SQLProject,
+ 		"sql-project",
+diff --git a/processor/bounded_formats.go b/processor/bounded_formats.go
+new file mode 100644
+index 0000000..4194394
+--- /dev/null
++++ b/processor/bounded_formats.go
+@@ -0,0 +1,250 @@
++// SPDX-License-Identifier: MIT
++
++package processor
++
++import (
++	"bytes"
++	"encoding/binary"
++	"encoding/csv"
++	"fmt"
++	"io"
++	"strconv"
++	"strings"
++
++	jsoniter "github.com/json-iterator/go"
++)
++
++// boundedLanguageSummary accumulates only aggregate counters, never file lists.
++func boundedLanguageSummary(s *boundedStore) ([]LanguageSummary, error) {
++	langs := map[string]LanguageSummary{}
++	err := s.each(func(f *FileJob) error {
++		l := langs[f.Language]
++		l.Name = f.Language
++		l.Lines += f.Lines
++		l.Code += f.Code
++		l.Comment += f.Comment
++		l.Blank += f.Blank
++		l.Complexity += f.Complexity
++		l.Bytes += f.Bytes
++		l.Count++
++		langs[f.Language] = l
++		return nil
++	})
++	if err != nil {
++		return nil, err
++	}
++	out := make([]LanguageSummary, 0, len(langs))
++	for _, l := range langs {
++		l.Files = []*FileJob{}
++		l.ULOC = len(ulocLanguageCount[l.Name])
++		out = append(out, l)
++	}
++	return sortLanguageSummary(out), nil
++}
++
++func boundedJSON2(language []LanguageSummary) Json2 {
++	var code, complexity int64
++	for _, l := range language {
++		code += l.Code
++		complexity += l.Complexity
++	}
++	cost, schedule, people := esstimateCostScheduleMonths(code)
++	result := Json2{
++		LanguageSummary: language, EstimatedCost: cost,
++		EstimatedScheduleMonths: schedule, EstimatedPeople: people,
++	}
++	if Locomo {
++		estimate := LocomoEstimate(code, complexity)
++		result.EstimatedLLMCost = &estimate.Cost
++		result.EstimatedLLMInputTokens = &estimate.InputTokens
++		result.EstimatedLLMOutputTokens = &estimate.OutputTokens
++		result.EstimatedLLMGenerationSeconds = &estimate.GenerationSeconds
++		result.EstimatedLLMReviewHours = &estimate.ReviewHours
++		result.EstimatedLLMPreset = &estimate.Preset
++		result.EstimatedLLMAverageComplexityMult = &estimate.AverageComplexityMult
++		result.EstimatedLLMCycles = &estimate.IterationFactor
++	}
++	return result
++}
++
++func boundedJSON(w io.Writer, format string, s *boundedStore, language []LanguageSummary) error {
++	j := jsoniter.ConfigCompatibleWithStandardLibrary
++	if !Files || len(language) == 0 {
++		var value any = language
++		if format == "json2" {
++			value = boundedJSON2(language)
++		}
++		data, err := j.Marshal(value)
++		if err != nil {
++			return err
++		}
++		_, err = w.Write(data)
++		return err
++	}
++
++	// Use the ordinary encoder for field ordering and escaping. Replace only
++	// the empty Files array with records as they are read from the store.
++	prefix, suffix := []byte("["), []byte("]")
++	if format == "json2" {
++		envelope := boundedJSON2(language)
++		envelope.LanguageSummary = nil
++		data, err := j.Marshal(envelope)
++		if err != nil {
++			return err
++		}
++		p, q, ok := bytes.Cut(data, []byte(`"languageSummary":null`))
++		if !ok {
++			return fmt.Errorf("missing languageSummary in JSON2 encoding")
++		}
++		prefix, suffix = append(p[:len(p):len(p)], `"languageSummary":[`...), append([]byte("]"), q...)
++	}
++	if _, err := w.Write(prefix); err != nil {
++		return err
++	}
++
++	rank := make(map[string]int, len(language))
++	for i, l := range language {
++		rank[l.Name] = i
++	}
++	var tail []byte
++	previous := -1
++	err := s.ordered(func(f *FileJob) string {
++		var key [8]byte
++		binary.BigEndian.PutUint64(key[:], uint64(rank[f.Language]))
++		return string(key[:])
++	}, func(f *FileJob) error {
++		i := rank[f.Language]
++		if i != previous {
++			if previous != -1 {
++				if _, err := w.Write(tail); err != nil {
++					return err
++				}
++				if _, err := io.WriteString(w, ","); err != nil {
++					return err
++				}
++			}
++			data, err := j.Marshal(language[i])
++			if err != nil {
++				return err
++			}
++			head, rest, ok := bytes.Cut(data, []byte(`"Files":[]`))
++			if !ok {
++				return fmt.Errorf("missing Files in language summary encoding")
++			}
++			if _, err = w.Write(head); err != nil {
++				return err
++			}
++			if _, err = io.WriteString(w, `"Files":[`); err != nil {
++				return err
++			}
++			tail = append([]byte("]"), rest...)
++			previous = i
++		} else if _, err := io.WriteString(w, ","); err != nil {
++			return err
++		}
++		previousWeight := f.WeightedComplexity
++		if s.afterWide {
++			f.WeightedComplexity = fileWeightedComplexity(f)
++		}
++		data, err := j.Marshal(f)
++		f.WeightedComplexity = previousWeight
++		if err != nil {
++			return err
++		}
++		_, err = w.Write(data)
++		return err
++	})
++	if err != nil {
++		return err
++	}
++	if _, err := w.Write(tail); err != nil {
++		return err
++	}
++	_, err = w.Write(suffix)
++	return err
++}
++
++// csvStreamKey matches the file CSV sort columns. Fixed-width big-endian
++// keys order signed counts descending (including negative values).
++func csvStreamKey(f *FileJob) string {
++	var n int64
++	switch SortBy {
++	case "language", "languages", "lang", "langs":
++		return f.Language
++	case "line", "lines":
++		n = f.Lines
++	case "blank", "blanks":
++		n = f.Blank
++	case "code", "codes":
++		n = f.Code
++	case "comment", "comments":
++		n = f.Comment
++	case "complexity", "complexitys":
++		n = f.Complexity
++	case "byte", "bytes":
++		n = f.Bytes
++	default:
++		return f.Filename
++	}
++	var key [8]byte
++	binary.BigEndian.PutUint64(key[:], ^(uint64(n) ^ (1 << 63)))
++	return string(key[:])
++}
++
++func boundedMachine(w io.Writer, format string, s *boundedStore) error {
++	switch format {
++	case "csv-stream":
++		if _, err := io.WriteString(w, "Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc\n"); err != nil {
++			return err
++		}
++		visit := func(f *FileJob) error {
++			_, err := fmt.Fprintf(w, "%s,\"%s\",\"%s\",%d,%d,%d,%d,%d,%d,%d\n",
++				f.Language, strings.ReplaceAll(f.Location, `"`, `""`), strings.ReplaceAll(f.Filename, `"`, `""`),
++				f.Lines, f.Code, f.Comment, f.Blank, f.Complexity, f.Bytes, f.Uloc)
++			return err
++		}
++		if SortRequested {
++			return s.ordered(csvStreamKey, visit)
++		}
++		return s.each(visit)
++	case "csv":
++		out := csv.NewWriter(w)
++		if Files {
++			if err := out.Write([]string{"Language", "Provider", "Filename", "Lines", "Code", "Comments", "Blanks", "Complexity", "Bytes", "ULOC"}); err != nil {
++				return err
++			}
++			if err := s.ordered(csvStreamKey, func(f *FileJob) error {
++				return out.Write([]string{f.Language, f.Location, f.Filename,
++					strconv.FormatInt(f.Lines, 10), strconv.FormatInt(f.Code, 10), strconv.FormatInt(f.Comment, 10),
++					strconv.FormatInt(f.Blank, 10), strconv.FormatInt(f.Complexity, 10), strconv.FormatInt(f.Bytes, 10), strconv.Itoa(f.Uloc)})
++			}); err != nil {
++				return err
++			}
++		} else {
++			language, err := boundedLanguageSummary(s)
++			if err != nil {
++				return err
++			}
++			if err = out.Write([]string{"Language", "Lines", "Code", "Comments", "Blanks", "Complexity", "Bytes", "Files", "ULOC"}); err != nil {
++				return err
++			}
++			for _, l := range language {
++				if err = out.Write([]string{l.Name, strconv.FormatInt(l.Lines, 10), strconv.FormatInt(l.Code, 10),
++					strconv.FormatInt(l.Comment, 10), strconv.FormatInt(l.Blank, 10), strconv.FormatInt(l.Complexity, 10),
++					strconv.FormatInt(l.Bytes, 10), strconv.FormatInt(l.Count, 10), strconv.Itoa(l.ULOC)}); err != nil {
++					return err
++				}
++			}
++		}
++		out.Flush()
++		return out.Error()
++	case "json", "json2":
++		language, err := boundedLanguageSummary(s)
++		if err != nil {
++			return err
++		}
++		return boundedJSON(w, format, s, language)
++	default:
++		return fmt.Errorf("unsupported bounded-memory format %q", format)
++	}
++}
+diff --git a/processor/bounded_other.go b/processor/bounded_other.go
+new file mode 100644
+index 0000000..b6a01ab
+--- /dev/null
++++ b/processor/bounded_other.go
+@@ -0,0 +1,211 @@
++// SPDX-License-Identifier: MIT
++
++package processor
++
++import (
++	"encoding/binary"
++	"io"
++)
++
++type fileVisitor func(func(*FileJob) error) error
++
++func channelFiles(input <-chan *FileJob) fileVisitor {
++	return func(visit func(*FileJob) error) error {
++		for file := range input {
++			if err := visit(file); err != nil {
++				return err
++			}
++		}
++		return nil
++	}
++}
++
++// reportWriter remembers the first error, including errors from legacy formatting
++// helpers that don't return their write errors.
++type reportWriter struct {
++	w   io.Writer
++	err error
++}
++
++func (w *reportWriter) Write(p []byte) (int, error) {
++	if w.err != nil {
++		return 0, w.err
++	}
++	n, err := w.w.Write(p)
++	if err == nil && n != len(p) {
++		err = io.ErrShortWrite
++	}
++	w.err = err
++	return n, err
++}
++
++func (w *reportWriter) WriteString(s string) (int, error) {
++	if w.err != nil {
++		return 0, w.err
++	}
++	n, err := io.WriteString(w.w, s)
++	if err == nil && n != len(s) {
++		err = io.ErrShortWrite
++	}
++	w.err = err
++	return n, err
++}
++
++type lineLengthStats struct{ max, sum, count int }
++
++func (s lineLengthStats) mean() int {
++	if s.count == 0 {
++		return 0
++	}
++	return s.sum / s.count
++}
++
++type tableReport struct {
++	total     LanguageSummary
++	languages []LanguageSummary
++	lengths   map[string]lineLengthStats
++	store     *boundedStore
++}
++
++func collectTableReport(each fileVisitor, store *boundedStore, wide bool) (*tableReport, error) {
++	report := &tableReport{store: store, lengths: make(map[string]lineLengthStats)}
++	languages := make(map[string]LanguageSummary)
++	err := each(func(file *FileJob) error {
++		ls := languages[file.Language]
++		ls.Name = file.Language
++		var weighted float64
++		if wide {
++			weighted = fileWeightedComplexity(file)
++			if store == nil {
++				file.WeightedComplexity = weighted
++			}
++		}
++		addTableFile(&ls, file, weighted)
++		addTableFile(&report.total, file, weighted)
++		if Files && store == nil {
++			ls.Files = append(ls.Files, file)
++		}
++		languages[file.Language] = ls
++		if MaxMean {
++			stats := report.lengths[file.Language]
++			for _, length := range file.LineLength {
++				if stats.count == 0 || length > stats.max {
++					stats.max = length
++				}
++				stats.count++
++				stats.sum += length
++			}
++			report.lengths[file.Language] = stats
++		}
++		return nil
++	})
++	if err != nil {
++		return nil, err
++	}
++	report.languages = make([]LanguageSummary, 0, len(languages))
++	for _, ls := range languages {
++		report.languages = append(report.languages, ls)
++	}
++	report.languages = sortLanguageSummary(report.languages)
++	return report, nil
++}
++
++func addTableFile(ls *LanguageSummary, file *FileJob, weighted float64) {
++	ls.Count++
++	ls.Lines += file.Lines
++	ls.Blank += file.Blank
++	ls.Comment += file.Comment
++	ls.Code += file.Code
++	ls.Complexity += file.Complexity
++	ls.Bytes += file.Bytes
++	ls.WeightedComplexity += weighted
++}
++
++func fileWeightedComplexity(file *FileJob) float64 {
++	if file.Code == 0 {
++		return 0
++	}
++	return float64(file.Complexity) / float64(file.Code) * 100
++}
++
++func tableFileSortKey(file *FileJob) string {
++	var value int64
++	switch SortBy {
++	case "name", "names", "language", "languages", "lang", "langs":
++		return file.Location
++	case "blank", "blanks":
++		value = file.Blank
++	case "code", "codes":
++		value = file.Code
++	case "comment", "comments":
++		value = file.Comment
++	case "complexity", "complexitys", "comp":
++		value = file.Complexity
++	default:
++		value = file.Lines
++	}
++	var key [8]byte
++	binary.BigEndian.PutUint64(key[:], ^(uint64(value) ^ (1 << 63)))
++	return string(key[:])
++}
++
++func (r *tableReport) visitFiles(ls LanguageSummary, visit func(*FileJob) error) error {
++	if r.store == nil {
++		sortSummaryFiles(&ls)
++		for _, file := range ls.Files {
++			if err := visit(file); err != nil {
++				return err
++			}
++		}
++		return nil
++	}
++	return r.store.ordered(tableFileSortKey, func(file *FileJob) error {
++		if file.Language != ls.Name {
++			return nil
++		}
++		return visit(file)
++	})
++}
++
++func boundedOther(w io.Writer, format string, s *boundedStore) error {
++	out := &reportWriter{w: w}
++	switch format {
++	case "cloc-yaml", "cloc-yml":
++		return writeClocYAML(out, s.each)
++	case "sql", "sql-insert":
++		if format == "sql" {
++			out.WriteString(sqlReportSchema())
++		}
++		return writeSQLInsert(out, s.each)
++	case "openmetrics":
++		if Files {
++			return writeOpenMetricsFiles(out, s.each)
++		}
++		report, err := collectTableReport(s.each, s, false)
++		if err != nil {
++			return err
++		}
++		return writeOpenMetricsSummary(out, report.languages)
++	case "tabular", "wide", "html", "html-table":
++		report, err := collectTableReport(s.each, s, format == "wide")
++		if err != nil {
++			return err
++		}
++		switch format {
++		case "tabular":
++			return writeShortTable(out, report)
++		case "wide":
++			return writeWideTable(out, report)
++		case "html":
++			out.WriteString(htmlReportPrefix)
++			if err := writeHTMLTable(out, report); err != nil {
++				return err
++			}
++			_, err := out.WriteString(htmlReportSuffix)
++			return err
++		default:
++			return writeHTMLTable(out, report)
++		}
++	}
++	return nil // Unknown multi-format names historically produce empty output.
++}
+diff --git a/processor/bounded_output.go b/processor/bounded_output.go
+new file mode 100644
+index 0000000..2661759
+--- /dev/null
++++ b/processor/bounded_output.go
+@@ -0,0 +1,118 @@
++package processor
++
++import (
++	"bufio"
++	"fmt"
++	"io"
++	"os"
++	"strings"
++)
++
++// csv-stream historically writes immediately, before the combined report is printed.
++// Replay it first, rather than buffering the other stdout reports until the end.
++func fileSummarizeBounded(input chan *FileJob) string {
++	if err := writeBoundedOutput(input); err != nil {
++		fmt.Fprintln(os.Stderr, "bounded output:", err)
++		os.Exit(1)
++	}
++	return ""
++}
++
++func writeBoundedOutput(input chan *FileJob) error {
++	s, err := newBoundedStore(input)
++	if err != nil {
++		return err
++	}
++	if BoundedMemoryStats {
++		defer func() {
++			fmt.Fprintf(os.Stderr, "bounded-memory: spills=%d peak_in_memory_files=%d\n", s.spills, s.peak)
++		}()
++	}
++	type output struct {
++		format, dest       string
++		newline, afterWide bool
++	}
++	var immediate, combined []output
++	if FormatMulti == "" {
++		format := strings.ToLower(Format)
++		if More {
++			format = "wide"
++		}
++		if format == "" {
++			format = "tabular"
++		}
++		combined = append(combined, output{format, "stdout", false, false})
++	} else {
++		afterWide := false
++		for spec := range strings.SplitSeq(FormatMulti, ",") {
++			parts := strings.Split(spec, ":")
++			if len(parts) != 2 {
++				continue
++			}
++			o := output{strings.ToLower(parts[0]), parts[1], false, afterWide}
++			afterWide = afterWide || o.format == "wide"
++			if o.dest != "stdout" || o.format == "csv-stream" {
++				immediate = append(immediate, o)
++			} else {
++				o.newline = true
++				combined = append(combined, o)
++			}
++		}
++	}
++	emit := func(w io.Writer, o output) error {
++		s.afterWide = o.afterWide
++		b := bufio.NewWriter(w)
++		var err error
++		switch o.format {
++		case "json", "json2", "csv", "csv-stream":
++			err = boundedMachine(b, o.format, s)
++		default:
++			err = boundedOther(b, o.format, s)
++		}
++		if err == nil && o.newline {
++			err = b.WriteByte('\n')
++		}
++		if err != nil {
++			return err
++		}
++		return b.Flush()
++	}
++	for _, o := range immediate {
++		if o.dest == "stdout" {
++			if err := emit(os.Stdout, o); err != nil {
++				return err
++			}
++			continue
++		}
++		f, err := os.OpenFile(o.dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
++		if err != nil {
++			return err
++		}
++		err = emit(f, o)
++		closeErr := f.Close()
++		if err != nil {
++			return err
++		}
++		if closeErr != nil {
++			return closeErr
++		}
++	}
++	var w io.Writer = os.Stdout
++	if FileOutput != "" {
++		f, err := os.Create(FileOutput)
++		if err != nil {
++			return err
++		}
++		w = f
++		defer f.Close()
++	}
++	for _, o := range combined {
++		if err := emit(w, o); err != nil {
++			return err
++		}
++	}
++	if FileOutput != "" {
++		fmt.Println("results written to " + FileOutput)
++	}
++	return nil
++}
+diff --git a/processor/bounded_store.go b/processor/bounded_store.go
+new file mode 100644
+index 0000000..1963b69
+--- /dev/null
++++ b/processor/bounded_store.go
+@@ -0,0 +1,382 @@
++// SPDX-License-Identifier: MIT
++
++package processor
++
++import (
++	"bufio"
++	"bytes"
++	"cmp"
++	"encoding"
++	"encoding/binary"
++	"encoding/gob"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"slices"
++
++	"golang.org/x/crypto/blake2b"
++)
++
++// boundedStore owns the results after the workers deliver them. It keeps a
++// small run in memory, or replays a single disk log once it reaches the cap.
++// The log is intentionally left in the user's spill directory.
++type boundedStore struct {
++	afterWide bool // earlier wide output populated per-file weighted complexity
++	jobs      []*FileJob
++	path      string
++	count     int
++	spills    int
++	peak      int
++}
++
++func newBoundedStore(input chan *FileJob) (*boundedStore, error) {
++	limit := BoundedMemoryMaxInMemoryFiles
++	if limit <= 0 || BoundedMemoryDir == "" {
++		return nil, fmt.Errorf("bounded memory requires a spill directory and a positive file limit")
++	}
++	if err := os.MkdirAll(BoundedMemoryDir, 0o755); err != nil {
++		return nil, err
++	}
++	s := new(boundedStore)
++	var w *bufio.Writer
++	var err error
++	for job := range input {
++		// Drain the producer even after a write error, so its workers can exit.
++		if err != nil {
++			continue
++		}
++		s.count++
++		s.peak = max(s.peak, len(s.jobs)+1)
++		if w != nil {
++			err = writeBoundedJob(w, job)
++			continue
++		}
++		s.jobs = append(s.jobs, job)
++		if len(s.jobs) == limit {
++			// Flush before receiving again: receiving first would temporarily
++			// hold limit+1 records if another result is available.
++			var f *os.File
++			f, err = os.CreateTemp(BoundedMemoryDir, "scc-results-*.spill")
++			if err != nil {
++				continue
++			}
++			defer func() { _ = f.Close() }()
++			s.path = f.Name()
++			s.spills++
++			w = bufio.NewWriter(f)
++			for i, j := range s.jobs {
++				s.jobs[i] = nil
++				if err = writeBoundedJob(w, j); err != nil {
++					break
++				}
++			}
++			s.jobs = nil
++		}
++	}
++	if err == nil && w != nil {
++		err = w.Flush()
++	}
++	if err != nil {
++		return nil, err
++	}
++	return s, nil
++}
++
++// Each independent gob frame is length-prefixed so sorted replay can seek
++// straight to a job. Gob collapses empty slices into nil, so record the
++// distinction explicitly for fields the formatters may consume.
++type boundedJobFrame struct {
++	Job         FileJob
++	HashState   []byte
++	EmptySlices uint8
++}
++
++const (
++	boundedEmptyLanguages = 1 << iota
++	boundedEmptyLengths
++	boundedEmptyComplexities
++)
++
++func writeBoundedJob(w io.Writer, job *FileJob) error {
++	frame := boundedJobFrame{Job: *job}
++	// Source content and line callbacks are not consumed by any formatter.
++	frame.Job.Content = nil
++	frame.Job.ContentByteType = nil
++	frame.Job.Callback = nil
++	frame.Job.Hash = nil
++	if job.Hash != nil {
++		// The worker uses BLAKE2b. Keep its state so a non-nil hash is
++		// serialized the same way as in the regular JSON formatters.
++		m, ok := job.Hash.(encoding.BinaryMarshaler)
++		if !ok {
++			return fmt.Errorf("cannot spill hash of type %T", job.Hash)
++		}
++		var err error
++		frame.HashState, err = m.MarshalBinary()
++		if err != nil {
++			return err
++		}
++	}
++	if job.PossibleLanguages != nil && len(job.PossibleLanguages) == 0 {
++		frame.EmptySlices |= boundedEmptyLanguages
++	}
++	if job.LineLength != nil && len(job.LineLength) == 0 {
++		frame.EmptySlices |= boundedEmptyLengths
++	}
++	if job.ComplexityLine != nil && len(job.ComplexityLine) == 0 {
++		frame.EmptySlices |= boundedEmptyComplexities
++	}
++	var data bytes.Buffer
++	if err := gob.NewEncoder(&data).Encode(&frame); err != nil {
++		return err
++	}
++	if err := binary.Write(w, binary.LittleEndian, uint64(data.Len())); err != nil {
++		return err
++	}
++	_, err := data.WriteTo(w)
++	return err
++}
++
++func readBoundedJob(r io.Reader) (*FileJob, int64, error) {
++	var size int64
++	if err := binary.Read(r, binary.LittleEndian, &size); err != nil {
++		return nil, 0, err
++	}
++	lr := &io.LimitedReader{R: r, N: size}
++	var frame boundedJobFrame
++	if err := gob.NewDecoder(lr).Decode(&frame); err != nil {
++		return nil, 0, err
++	}
++	if lr.N != 0 {
++		if _, err := io.Copy(io.Discard, lr); err != nil {
++			return nil, 0, err
++		}
++		if lr.N != 0 {
++			return nil, 0, io.ErrUnexpectedEOF
++		}
++	}
++	if frame.HashState != nil {
++		h, err := blake2b.New256(nil)
++		if err != nil {
++			return nil, 0, err
++		}
++		if err := h.(encoding.BinaryUnmarshaler).UnmarshalBinary(frame.HashState); err != nil {
++			return nil, 0, err
++		}
++		frame.Job.Hash = h
++	}
++	if frame.EmptySlices&boundedEmptyLanguages != 0 {
++		frame.Job.PossibleLanguages = []string{}
++	}
++	if frame.EmptySlices&boundedEmptyLengths != 0 {
++		frame.Job.LineLength = []int{}
++	}
++	if frame.EmptySlices&boundedEmptyComplexities != 0 {
++		frame.Job.ComplexityLine = []int64{}
++	}
++	return &frame.Job, size + 8, nil
++}
++
++func (s *boundedStore) each(visit func(*FileJob) error) error {
++	if s.path == "" {
++		for _, job := range s.jobs {
++			if err := visit(job); err != nil {
++				return err
++			}
++		}
++		return nil
++	}
++	return s.walkDisk(func(_ int64, job *FileJob) error { return visit(job) })
++}
++
++func (s *boundedStore) walkDisk(visit func(int64, *FileJob) error) error {
++	f, err := os.Open(s.path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	r := bufio.NewReader(f)
++	var offset int64
++	for range s.count {
++		job, n, err := readBoundedJob(r)
++		if err != nil {
++			return err
++		}
++		if err := visit(offset, job); err != nil {
++			return err
++		}
++		offset += n
++	}
++	return nil
++}
++
++// ordered visits jobs in stable ascending order without rearranging the
++// encounter-order replay. The disk implementation merges only keys and
++// offsets; it decodes at most one file record at a time.
++func (s *boundedStore) ordered(key func(*FileJob) string, visit func(*FileJob) error) error {
++	if s.path == "" {
++		indices := make([]int, len(s.jobs))
++		for i := range indices {
++			indices[i] = i
++		}
++		slices.SortStableFunc(indices, func(i, j int) int { return cmp.Compare(key(s.jobs[i]), key(s.jobs[j])) })
++		for _, i := range indices {
++			if err := visit(s.jobs[i]); err != nil {
++				return err
++			}
++		}
++		return nil
++	}
++	if s.count <= 1 {
++		return s.each(visit)
++	}
++
++	// A bottom-up merge alternates successive runs between two files.
++	// Each pass reads from one pair and writes to the other pair. The
++	// number of open files and in-memory keys are independent of file count.
++	var tapes [4]*os.File
++	for i := range tapes {
++		f, err := os.CreateTemp(filepath.Dir(s.path), "scc-order-*.spill")
++		if err != nil {
++			return err
++		}
++		tapes[i] = f
++		defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
++	}
++	var src, dst = tapes[:2], tapes[2:]
++	w := [2]*bufio.Writer{bufio.NewWriter(src[0]), bufio.NewWriter(src[1])}
++	i := 0
++	if err := s.walkDisk(func(offset int64, job *FileJob) error {
++		err := writeBoundedOrder(w[i%2], boundedOrderEntry{offset, key(job)})
++		i++
++		return err
++	}); err != nil {
++		return err
++	}
++	for _, out := range w {
++		if err := out.Flush(); err != nil {
++			return err
++		}
++	}
++
++	for width := 1; width < s.count; {
++		for j := range 2 {
++			if _, err := src[j].Seek(0, io.SeekStart); err != nil {
++				return err
++			}
++			if _, err := dst[j].Seek(0, io.SeekStart); err != nil {
++				return err
++			}
++			if err := dst[j].Truncate(0); err != nil {
++				return err
++			}
++			w[j].Reset(dst[j])
++		}
++		r := [2]*bufio.Reader{bufio.NewReader(src[0]), bufio.NewReader(src[1])}
++		for remaining, out := s.count, 0; remaining > 0; out ^= 1 {
++			left := min(width, remaining)
++			right := min(width, remaining-left)
++			if err := mergeBoundedOrder(r, w[out], left, right); err != nil {
++				return err
++			}
++			remaining -= left + right
++		}
++		for _, out := range w {
++			if err := out.Flush(); err != nil {
++				return err
++			}
++		}
++		src, dst = dst, src
++		width += min(width, s.count-width)
++	}
++
++	if _, err := src[0].Seek(0, io.SeekStart); err != nil {
++		return err
++	}
++	order := bufio.NewReader(src[0])
++	f, err := os.Open(s.path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	var record bufio.Reader
++	for range s.count {
++		entry, err := readBoundedOrder(order)
++		if err != nil {
++			return err
++		}
++		if _, err := f.Seek(entry.offset, io.SeekStart); err != nil {
++			return err
++		}
++		record.Reset(f)
++		job, _, err := readBoundedJob(&record)
++		if err != nil {
++			return err
++		}
++		if err := visit(job); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++type boundedOrderEntry struct {
++	offset int64
++	key    string
++}
++
++func writeBoundedOrder(w *bufio.Writer, entry boundedOrderEntry) error {
++	var header [16]byte
++	binary.LittleEndian.PutUint64(header[:8], uint64(entry.offset))
++	binary.LittleEndian.PutUint64(header[8:], uint64(len(entry.key)))
++	if _, err := w.Write(header[:]); err != nil {
++		return err
++	}
++	_, err := w.WriteString(entry.key)
++	return err
++}
++
++func readBoundedOrder(r *bufio.Reader) (boundedOrderEntry, error) {
++	var header [16]byte
++	if _, err := io.ReadFull(r, header[:]); err != nil {
++		return boundedOrderEntry{}, err
++	}
++	key := make([]byte, binary.LittleEndian.Uint64(header[8:]))
++	if _, err := io.ReadFull(r, key); err != nil {
++		return boundedOrderEntry{}, err
++	}
++	return boundedOrderEntry{int64(binary.LittleEndian.Uint64(header[:8])), string(key)}, nil
++}
++
++func mergeBoundedOrder(r [2]*bufio.Reader, w *bufio.Writer, left, right int) error {
++	remaining := [2]int{left, right}
++	var entries [2]boundedOrderEntry
++	var loaded [2]bool
++	for left+right > 0 {
++		for i := range 2 {
++			if !loaded[i] && remaining[i] > 0 {
++				entry, err := readBoundedOrder(r[i])
++				if err != nil {
++					return err
++				}
++				entries[i], loaded[i] = entry, true
++				remaining[i]--
++			}
++		}
++		i := 0
++		if !loaded[0] || (loaded[1] && entries[1].key < entries[0].key) {
++			i = 1
++		}
++		if err := writeBoundedOrder(w, entries[i]); err != nil {
++			return err
++		}
++		loaded[i] = false
++		if i == 0 {
++			left--
++		} else {
++			right--
++		}
++	}
++	return nil
++}
+diff --git a/processor/formatters.go b/processor/formatters.go
+index 1d6f787..72838d4 100644
+--- a/processor/formatters.go
++++ b/processor/formatters.go
+@@ -7,10 +7,10 @@ import (
+ 	"cmp"
+ 	"encoding/csv"
+ 	"fmt"
++	"io"
+ 	"math"
+ 	"os"
+ 	"path/filepath"
+-	"regexp"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -169,18 +169,23 @@ func getTabularWideBreak() string {
+ }
+ 
+ func toClocYAML(input chan *FileJob) string {
++	var str strings.Builder
++	_ = writeClocYAML(&reportWriter{w: &str}, channelFiles(input))
++	return str.String()
++}
++
++func writeClocYAML(str *reportWriter, each fileVisitor) error {
+ 	startTime := makeTimestampMilli()
+ 
+ 	langs := map[string]languageSummaryCloc{}
+-	var sumFiles, sumLines, sumCode, sumComment, sumBlank, sumComplexity int64 = 0, 0, 0, 0, 0, 0
++	var sumFiles, sumLines, sumCode, sumComment, sumBlank int64
+ 
+-	for res := range input {
++	if err := each(func(res *FileJob) error {
+ 		sumFiles++
+ 		sumLines += res.Lines
+ 		sumCode += res.Code
+ 		sumComment += res.Comment
+ 		sumBlank += res.Blank
+-		sumComplexity += res.Complexity
+ 
+ 		_, ok := langs[res.Language]
+ 
+@@ -203,6 +208,9 @@ func toClocYAML(input chan *FileJob) string {
+ 				Count:   tmp.Count + 1,
+ 			}
+ 		}
++		return nil
++	}); err != nil {
++		return err
+ 	}
+ 
+ 	es := float64(makeTimestampMilli()-startTimeMilli) * float64(0.001)
+@@ -236,7 +244,8 @@ func toClocYAML(input chan *FileJob) string {
+ 
+ 	printDebugF("milliseconds to build formatted string: %d", makeTimestampMilli()-startTime)
+ 
+-	return yamlString
++	_, err := str.WriteString(yamlString)
++	return err
+ }
+ 
+ func toJSON(input chan *FileJob) string {
+@@ -428,7 +437,7 @@ func toCSVFiles(input chan *FileJob) string {
+ 		})
+ 	}
+ 
+-	slices.SortFunc(records, getCSVFilesSortFunc(SortBy))
++	slices.SortStableFunc(records, getCSVFilesSortFunc(SortBy))
+ 
+ 	recordsEnd := [][]string{{
+ 		"Language",
+@@ -465,7 +474,12 @@ func toOpenMetricsSummary(input chan *FileJob) string {
+ 	language := aggregateLanguageSummary(input)
+ 	language = sortLanguageSummary(language)
+ 
+-	sb := &strings.Builder{}
++	var sb strings.Builder
++	_ = writeOpenMetricsSummary(&reportWriter{w: &sb}, language)
++	return sb.String()
++}
++
++func writeOpenMetricsSummary(sb *reportWriter, language []LanguageSummary) error {
+ 	sb.WriteString(openMetricsMetadata)
+ 	for _, result := range language {
+ 		_, _ = fmt.Fprintf(sb, openMetricsSummaryRecordFormat, "files", result.Name, result.Count)
+@@ -476,13 +490,18 @@ func toOpenMetricsSummary(input chan *FileJob) string {
+ 		_, _ = fmt.Fprintf(sb, openMetricsSummaryRecordFormat, "complexity", result.Name, result.Complexity)
+ 		_, _ = fmt.Fprintf(sb, openMetricsSummaryRecordFormat, "bytes", result.Name, result.Bytes)
+ 	}
+-	return sb.String()
++	return sb.err
+ }
+ 
+ func toOpenMetricsFiles(input chan *FileJob) string {
+-	sb := &strings.Builder{}
++	var sb strings.Builder
++	_ = writeOpenMetricsFiles(&reportWriter{w: &sb}, channelFiles(input))
++	return sb.String()
++}
++
++func writeOpenMetricsFiles(sb *reportWriter, each fileVisitor) error {
+ 	sb.WriteString(openMetricsMetadata)
+-	for file := range input {
++	if err := each(func(file *FileJob) error {
+ 		var filename = strings.ReplaceAll(file.Location, "\\", "\\\\")
+ 		_, _ = fmt.Fprintf(sb, openMetricsFileRecordFormat, "lines", file.Language, filename, file.Lines)
+ 		_, _ = fmt.Fprintf(sb, openMetricsFileRecordFormat, "code", file.Language, filename, file.Code)
+@@ -490,103 +509,63 @@ func toOpenMetricsFiles(input chan *FileJob) string {
+ 		_, _ = fmt.Fprintf(sb, openMetricsFileRecordFormat, "blanks", file.Language, filename, file.Blank)
+ 		_, _ = fmt.Fprintf(sb, openMetricsFileRecordFormat, "complexity", file.Language, filename, file.Complexity)
+ 		_, _ = fmt.Fprintf(sb, openMetricsFileRecordFormat, "bytes", file.Language, filename, file.Bytes)
++		return sb.err
++	}); err != nil {
++		return err
+ 	}
+ 	sb.WriteString("# EOF\n")
+-	return sb.String()
++	return sb.err
+ }
+ 
+ // For very large repositories CSV stream can be used which prints results out as they come in
+ // with the express idea of lowering memory usage, see https://github.com/boyter/scc/issues/210 for
+ // the background on why this might be needed
+ func toCSVStream(input chan *FileJob) string {
+-	fmt.Println("Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc")
+-
+-	var quoteRegex = regexp.MustCompile("\"")
+-
+-	for result := range input {
+-		// Escape quotes in location and filename then surround with quotes.
+-		var location = "\"" + quoteRegex.ReplaceAllString(result.Location, "\"\"") + "\""
+-		var filename = "\"" + quoteRegex.ReplaceAllString(result.Filename, "\"\"") + "\""
+-
+-		fmt.Printf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
+-			result.Language,
+-			location,
+-			filename,
+-			result.Lines,
+-			result.Code,
+-			result.Comment,
+-			result.Blank,
+-			result.Complexity,
+-			result.Bytes,
+-			result.Uloc,
+-		)
++	const header = "Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc"
++	fmt.Println(header)
++	if SortRequested {
++		var files []*FileJob
++		for file := range input {
++			files = append(files, file)
++		}
++		slices.SortStableFunc(files, func(a, b *FileJob) int { return strings.Compare(csvStreamKey(a), csvStreamKey(b)) })
++		for _, file := range files {
++			printCSVStreamFile(file)
++		}
++	} else {
++		for file := range input {
++			printCSVStreamFile(file)
++		}
+ 	}
+-
+ 	return ""
+ }
+ 
+-func toHtml(input chan *FileJob) string {
+-	return `<html lang="en"><head><meta charset="utf-8" /><title>scc html output</title><style>table { border-collapse: collapse; }td, th { border: 1px solid #999; padding: 0.5rem; text-align: left;}</style></head><body>` +
+-		toHtmlTable(input) +
+-		"</body></html>\n"
++func printCSVStreamFile(result *FileJob) {
++	location := strings.ReplaceAll(result.Location, `"`, `""`)
++	filename := strings.ReplaceAll(result.Filename, `"`, `""`)
++	fmt.Printf("%s,\"%s\",\"%s\",%d,%d,%d,%d,%d,%d,%d\n", result.Language, location, filename,
++		result.Lines, result.Code, result.Comment, result.Blank, result.Complexity, result.Bytes, result.Uloc)
+ }
+ 
+-func toHtmlTable(input chan *FileJob) string {
+-	languages := map[string]LanguageSummary{}
+-	var sumFiles, sumLines, sumCode, sumComment, sumBlank, sumComplexity, sumBytes int64 = 0, 0, 0, 0, 0, 0, 0
+-
+-	for res := range input {
+-		sumFiles++
+-		sumLines += res.Lines
+-		sumCode += res.Code
+-		sumComment += res.Comment
+-		sumBlank += res.Blank
+-		sumComplexity += res.Complexity
+-		sumBytes += res.Bytes
+-
+-		_, ok := languages[res.Language]
+-
+-		if !ok {
+-			files := []*FileJob{}
+-			files = append(files, res)
+-
+-			languages[res.Language] = LanguageSummary{
+-				Name:       res.Language,
+-				Lines:      res.Lines,
+-				Code:       res.Code,
+-				Comment:    res.Comment,
+-				Blank:      res.Blank,
+-				Complexity: res.Complexity,
+-				Count:      1,
+-				Files:      files,
+-				Bytes:      res.Bytes,
+-			}
+-		} else {
+-			tmp := languages[res.Language]
+-			files := append(tmp.Files, res)
++const htmlReportPrefix = `<html lang="en"><head><meta charset="utf-8" /><title>scc html output</title><style>table { border-collapse: collapse; }td, th { border: 1px solid #999; padding: 0.5rem; text-align: left;}</style></head><body>`
++const htmlReportSuffix = "</body></html>\n"
+ 
+-			languages[res.Language] = LanguageSummary{
+-				Name:       res.Language,
+-				Lines:      tmp.Lines + res.Lines,
+-				Code:       tmp.Code + res.Code,
+-				Comment:    tmp.Comment + res.Comment,
+-				Blank:      tmp.Blank + res.Blank,
+-				Complexity: tmp.Complexity + res.Complexity,
+-				Count:      tmp.Count + 1,
+-				Files:      files,
+-				Bytes:      tmp.Bytes + res.Bytes,
+-			}
+-		}
+-	}
++func toHtml(input chan *FileJob) string {
++	return htmlReportPrefix + toHtmlTable(input) + htmlReportSuffix
++}
+ 
+-	language := make([]LanguageSummary, 0, len(languages))
+-	for _, summary := range languages {
+-		language = append(language, summary)
+-	}
++func toHtmlTable(input chan *FileJob) string {
++	var str strings.Builder
++	report, _ := collectTableReport(channelFiles(input), nil, false)
++	_ = writeHTMLTable(&reportWriter{w: &str}, report)
++	return str.String()
++}
+ 
+-	language = sortLanguageSummary(language)
++func writeHTMLTable(str *reportWriter, report *tableReport) error {
+ 
+-	str := &strings.Builder{}
++	language := report.languages
++	sumFiles, sumLines, sumBlank, sumComment, sumCode, sumComplexity := report.total.Count, report.total.Lines, report.total.Blank, report.total.Comment, report.total.Code, report.total.Complexity
++	sumBytes := report.total.Bytes
+ 
+ 	str.WriteString(`<table id="scc-table">
+ 	<thead><tr>
+@@ -613,12 +592,10 @@ func toHtmlTable(input chan *FileJob) string {
+ 		<th>%d</th>
+ 		<th>%d</th>
+ 		<th>%d</th>
+-	</tr>`, r.Name, len(r.Files), r.Lines, r.Blank, r.Comment, r.Code, r.Complexity, r.Bytes, len(ulocLanguageCount[r.Name]))
++	</tr>`, r.Name, r.Count, r.Lines, r.Blank, r.Comment, r.Code, r.Complexity, r.Bytes, len(ulocLanguageCount[r.Name]))
+ 
+ 		if Files {
+-			sortSummaryFiles(&r)
+-
+-			for _, res := range r.Files {
++			if err := report.visitFiles(r, func(res *FileJob) error {
+ 				_, _ = fmt.Fprintf(str, `<tr>
+ 		<td>%s</td>
+ 		<td></td>
+@@ -630,6 +607,9 @@ func toHtmlTable(input chan *FileJob) string {
+ 		<td>%d</td>
+ 		<td>%d</td>
+ 	</tr>`, res.Location, res.Lines, res.Blank, res.Comment, res.Code, res.Complexity, res.Bytes, res.Uloc)
++				return str.err
++			}); err != nil {
++				return err
+ 			}
+ 		}
+ 
+@@ -674,11 +654,16 @@ func toHtmlTable(input chan *FileJob) string {
+ 		str.WriteString(`</tfoot></table>`)
+ 	}
+ 
+-	return str.String()
++	return str.err
+ }
+ 
+ func toSqlInsert(input chan *FileJob) string {
+-	str := &strings.Builder{}
++	var str strings.Builder
++	_ = writeSQLInsert(&reportWriter{w: &str}, channelFiles(input))
++	return str.String()
++}
++
++func writeSQLInsert(str *reportWriter, each fileVisitor) error {
+ 	projectName := SQLProject
+ 	if projectName == "" {
+ 		projectName = strings.Join(DirFilePaths, ",")
+@@ -687,7 +672,7 @@ func toSqlInsert(input chan *FileJob) string {
+ 	var sumCode, sumComplexity int64
+ 	str.WriteString("\nbegin transaction;")
+ 	count := 0
+-	for res := range input {
++	if err := each(func(res *FileJob) error {
+ 		count++
+ 		sumCode += res.Code
+ 		sumComplexity += res.Complexity
+@@ -707,6 +692,9 @@ func toSqlInsert(input chan *FileJob) string {
+ 			str.WriteString("\nbegin transaction;")
+ 			count = 0
+ 		}
++		return str.err
++	}); err != nil {
++		return err
+ 	}
+ 	str.WriteString("\ncommit;")
+ 
+@@ -741,7 +729,7 @@ func toSqlInsert(input chan *FileJob) string {
+ 		str.WriteString("\ncommit;")
+ 	}
+ 
+-	return str.String()
++	return str.err
+ }
+ 
+ // attempt to manually escape everything that could be a problem
+@@ -763,10 +751,8 @@ func escapeSQLString(input string) string {
+ 	return buffer.String()
+ }
+ 
+-func toSql(input chan *FileJob) string {
+-	var str strings.Builder
+-
+-	str.WriteString(`create table metadata (   -- github.com/boyter/scc v ` + Version + `
++func sqlReportSchema() string {
++	return `create table metadata (   -- github.com/boyter/scc v ` + Version + `
+              timestamp text,
+              Project   text,
+              elapsed_s real,
+@@ -785,13 +771,17 @@ create table t        (
+              nCode         integer,
+              nComplexity   integer,
+              nUloc         integer    
+-);`)
++);`
++}
+ 
+-	str.WriteString(toSqlInsert(input))
+-	return str.String()
++func toSql(input chan *FileJob) string {
++	return sqlReportSchema() + toSqlInsert(input)
+ }
+ 
+ func fileSummarize(input chan *FileJob) string {
++	if BoundedMemory {
++		return fileSummarizeBounded(input)
++	}
+ 	if FormatMulti != "" {
+ 		return fileSummarizeMulti(input)
+ 	}
+@@ -896,7 +886,18 @@ func fileSummarizeMulti(input chan *FileJob) string {
+ }
+ 
+ func fileSummarizeLong(input chan *FileJob) string {
+-	str := &strings.Builder{}
++	var str strings.Builder
++	report, _ := collectTableReport(channelFiles(input), nil, true)
++	_ = writeWideTable(&reportWriter{w: &str}, report)
++	return str.String()
++}
++
++func writeWideTable(str *reportWriter, report *tableReport) error {
++
++	language := report.languages
++	sumFiles, sumLines, sumBlank, sumComment, sumCode, sumComplexity := report.total.Count, report.total.Lines, report.total.Blank, report.total.Comment, report.total.Code, report.total.Complexity
++	sumBytes := report.total.Bytes
++	sumWeightedComplexity := report.total.WeightedComplexity
+ 
+ 	str.WriteString(getTabularWideBreak())
+ 	_, _ = fmt.Fprintf(str, tabularWideFormatHead, "Language", "Files", "Lines", "Blanks", "Comments", "Code", "Complexity", "Complexity/Lines")
+@@ -905,71 +906,6 @@ func fileSummarizeLong(input chan *FileJob) string {
+ 		str.WriteString(getTabularWideBreak())
+ 	}
+ 
+-	langs := map[string]LanguageSummary{}
+-	var sumFiles, sumLines, sumCode, sumComment, sumBlank, sumComplexity, sumBytes int64 = 0, 0, 0, 0, 0, 0, 0
+-	var sumWeightedComplexity float64
+-
+-	for res := range input {
+-		sumFiles++
+-		sumLines += res.Lines
+-		sumCode += res.Code
+-		sumComment += res.Comment
+-		sumBlank += res.Blank
+-		sumComplexity += res.Complexity
+-		sumBytes += res.Bytes
+-
+-		var weightedComplexity float64
+-		if res.Code != 0 {
+-			weightedComplexity = (float64(res.Complexity) / float64(res.Code)) * 100
+-		}
+-		res.WeightedComplexity = weightedComplexity
+-		sumWeightedComplexity += weightedComplexity
+-
+-		_, ok := langs[res.Language]
+-
+-		if !ok {
+-			files := []*FileJob{}
+-			files = append(files, res)
+-
+-			langs[res.Language] = LanguageSummary{
+-				Name:               res.Language,
+-				Lines:              res.Lines,
+-				Code:               res.Code,
+-				Comment:            res.Comment,
+-				Blank:              res.Blank,
+-				Complexity:         res.Complexity,
+-				Count:              1,
+-				WeightedComplexity: weightedComplexity,
+-				Files:              files,
+-				LineLength:         res.LineLength,
+-			}
+-		} else {
+-			tmp := langs[res.Language]
+-			files := append(tmp.Files, res)
+-			lineLength := append(tmp.LineLength, res.LineLength...)
+-
+-			langs[res.Language] = LanguageSummary{
+-				Name:               res.Language,
+-				Lines:              tmp.Lines + res.Lines,
+-				Code:               tmp.Code + res.Code,
+-				Comment:            tmp.Comment + res.Comment,
+-				Blank:              tmp.Blank + res.Blank,
+-				Complexity:         tmp.Complexity + res.Complexity,
+-				Count:              tmp.Count + 1,
+-				WeightedComplexity: tmp.WeightedComplexity + weightedComplexity,
+-				Files:              files,
+-				LineLength:         lineLength,
+-			}
+-		}
+-	}
+-
+-	language := make([]LanguageSummary, 0, len(langs))
+-	for _, summary := range langs {
+-		language = append(language, summary)
+-	}
+-
+-	language = sortLanguageSummary(language)
+-
+ 	startTime := makeTimestampMilli()
+ 	for _, summary := range language {
+ 		if Files {
+@@ -986,7 +922,7 @@ func fileSummarizeLong(input chan *FileJob) string {
+ 		if Percent {
+ 			_, _ = fmt.Fprintf(str,
+ 				tabularWideFormatBodyPercent,
+-				float64(len(summary.Files))/float64(sumFiles)*100,
++				float64(summary.Count)/float64(sumFiles)*100,
+ 				float64(summary.Lines)/float64(sumLines)*100,
+ 				float64(summary.Blank)/float64(sumBlank)*100,
+ 				float64(summary.Comment)/float64(sumComment)*100,
+@@ -1002,7 +938,7 @@ func fileSummarizeLong(input chan *FileJob) string {
+ 		}
+ 
+ 		if MaxMean {
+-			_, _ = fmt.Fprintf(str, tabularWideFormatFileMaxMean, maxIn(summary.LineLength), meanIn(summary.LineLength))
++			_, _ = fmt.Fprintf(str, tabularWideFormatFileMaxMean, report.lengths[summary.Name].max, report.lengths[summary.Name].mean())
+ 		}
+ 
+ 		if UlocMode {
+@@ -1013,14 +949,16 @@ func fileSummarizeLong(input chan *FileJob) string {
+ 		}
+ 
+ 		if Files {
+-			sortSummaryFiles(&summary)
+ 			str.WriteString(getTabularWideBreak())
+ 
+-			for _, res := range summary.Files {
++			if err := report.visitFiles(summary, func(res *FileJob) error {
+ 				tmp := unicodeAwareTrim(res.Location, wideFormatFileTruncate)
+ 				tmp = unicodeAwareRightPad(tmp, 43)
+ 
+-				_, _ = fmt.Fprintf(str, tabularWideFormatFile, tmp, res.Lines, res.Blank, res.Comment, res.Code, res.Complexity, res.WeightedComplexity)
++				_, _ = fmt.Fprintf(str, tabularWideFormatFile, tmp, res.Lines, res.Blank, res.Comment, res.Code, res.Complexity, fileWeightedComplexity(res))
++				return str.err
++			}); err != nil {
++				return err
+ 			}
+ 		}
+ 	}
+@@ -1054,7 +992,7 @@ func fileSummarizeLong(input chan *FileJob) string {
+ 		calculateSize(sumBytes, str)
+ 		str.WriteString(getTabularWideBreak())
+ 	}
+-	return str.String()
++	return str.err
+ }
+ 
+ // We need to trim the file display for tabular output formats which this does in a unicode aware way
+@@ -1085,7 +1023,18 @@ func unicodeAwareRightPad(tmp string, size int) string {
+ }
+ 
+ func fileSummarizeShort(input chan *FileJob) string {
+-	str := &strings.Builder{}
++	var str strings.Builder
++	report, _ := collectTableReport(channelFiles(input), nil, false)
++	_ = writeShortTable(&reportWriter{w: &str}, report)
++	return str.String()
++}
++
++func writeShortTable(str *reportWriter, report *tableReport) error {
++
++	language := report.languages
++	sumFiles, sumLines, sumBlank, sumComment, sumCode, sumComplexity := report.total.Count, report.total.Lines, report.total.Blank, report.total.Comment, report.total.Code, report.total.Complexity
++	sumBytes := report.total.Bytes
++	p := gmessage.NewPrinter(glanguage.Make(os.Getenv("LANG")))
+ 
+ 	str.WriteString(getTabularShortBreak())
+ 	if !Complexity {
+@@ -1098,63 +1047,6 @@ func fileSummarizeShort(input chan *FileJob) string {
+ 		str.WriteString(getTabularShortBreak())
+ 	}
+ 
+-	lang := map[string]LanguageSummary{}
+-	var sumFiles, sumLines, sumCode, sumComment, sumBlank, sumComplexity, sumBytes int64 = 0, 0, 0, 0, 0, 0, 0
+-
+-	p := gmessage.NewPrinter(glanguage.Make(os.Getenv("LANG")))
+-
+-	for res := range input {
+-		sumFiles++
+-		sumLines += res.Lines
+-		sumCode += res.Code
+-		sumComment += res.Comment
+-		sumBlank += res.Blank
+-		sumComplexity += res.Complexity
+-		sumBytes += res.Bytes
+-
+-		_, ok := lang[res.Language]
+-
+-		if !ok {
+-			files := []*FileJob{}
+-			files = append(files, res)
+-
+-			lang[res.Language] = LanguageSummary{
+-				Name:       res.Language,
+-				Lines:      res.Lines,
+-				Code:       res.Code,
+-				Comment:    res.Comment,
+-				Blank:      res.Blank,
+-				Complexity: res.Complexity,
+-				Count:      1,
+-				Files:      files,
+-				LineLength: res.LineLength,
+-			}
+-		} else {
+-			tmp := lang[res.Language]
+-			files := append(tmp.Files, res)
+-			lineLength := append(tmp.LineLength, res.LineLength...)
+-
+-			lang[res.Language] = LanguageSummary{
+-				Name:       res.Language,
+-				Lines:      tmp.Lines + res.Lines,
+-				Code:       tmp.Code + res.Code,
+-				Comment:    tmp.Comment + res.Comment,
+-				Blank:      tmp.Blank + res.Blank,
+-				Complexity: tmp.Complexity + res.Complexity,
+-				Count:      tmp.Count + 1,
+-				Files:      files,
+-				LineLength: lineLength,
+-			}
+-		}
+-	}
+-
+-	language := make([]LanguageSummary, 0, len(lang))
+-	for _, summary := range lang {
+-		language = append(language, summary)
+-	}
+-
+-	language = sortLanguageSummary(language)
+-
+ 	startTime := makeTimestampMilli()
+ 	for _, summary := range language {
+ 		addBreak := false
+@@ -1175,7 +1067,7 @@ func fileSummarizeShort(input chan *FileJob) string {
+ 			if !Complexity {
+ 				_, _ = p.Fprintf(str,
+ 					tabularShortPercentLanguageFormatBody,
+-					float64(len(summary.Files))/float64(sumFiles)*100,
++					float64(summary.Count)/float64(sumFiles)*100,
+ 					float64(summary.Lines)/float64(sumLines)*100,
+ 					float64(summary.Blank)/float64(sumBlank)*100,
+ 					float64(summary.Comment)/float64(sumComment)*100,
+@@ -1185,7 +1077,7 @@ func fileSummarizeShort(input chan *FileJob) string {
+ 			} else {
+ 				_, _ = p.Fprintf(str,
+ 					tabularShortPercentLanguageFormatBodyNoComplexity,
+-					float64(len(summary.Files))/float64(sumFiles)*100,
++					float64(summary.Count)/float64(sumFiles)*100,
+ 					float64(summary.Lines)/float64(sumLines)*100,
+ 					float64(summary.Blank)/float64(sumBlank)*100,
+ 					float64(summary.Comment)/float64(sumComment)*100,
+@@ -1198,19 +1090,18 @@ func fileSummarizeShort(input chan *FileJob) string {
+ 
+ 		if MaxMean {
+ 			if !Complexity {
+-				_, _ = p.Fprintf(str, tabularShortFormatFileMaxMean, maxIn(summary.LineLength), meanIn(summary.LineLength))
++				_, _ = p.Fprintf(str, tabularShortFormatFileMaxMean, report.lengths[summary.Name].max, report.lengths[summary.Name].mean())
+ 			} else {
+-				_, _ = p.Fprintf(str, tabularShortFormatFileMaxMeanNoComplexity, maxIn(summary.LineLength), meanIn(summary.LineLength))
++				_, _ = p.Fprintf(str, tabularShortFormatFileMaxMeanNoComplexity, report.lengths[summary.Name].max, report.lengths[summary.Name].mean())
+ 			}
+ 
+ 			addBreak = true
+ 		}
+ 
+ 		if Files {
+-			sortSummaryFiles(&summary)
+ 			str.WriteString(getTabularShortBreak())
+ 
+-			for _, res := range summary.Files {
++			if err := report.visitFiles(summary, func(res *FileJob) error {
+ 				tmp := unicodeAwareTrim(res.Location, shortFormatFileTruncate)
+ 
+ 				if !Complexity {
+@@ -1220,6 +1111,9 @@ func fileSummarizeShort(input chan *FileJob) string {
+ 					tmp = unicodeAwareRightPad(tmp, 34)
+ 					_, _ = p.Fprintf(str, tabularShortFormatFileNoComplexity, tmp, res.Lines, res.Blank, res.Comment, res.Code)
+ 				}
++				return str.err
++			}); err != nil {
++				return err
+ 			}
+ 		}
+ 
+@@ -1275,7 +1169,7 @@ func fileSummarizeShort(input chan *FileJob) string {
+ 		calculateSize(sumBytes, str)
+ 		str.WriteString(getTabularShortBreak())
+ 	}
+-	return str.String()
++	return str.err
+ }
+ 
+ func maxIn(i []int) int {
+@@ -1306,7 +1200,7 @@ func trimNameShort(summary LanguageSummary, trimmedName string) string {
+ 	return trimmedName
+ }
+ 
+-func calculateCocomoSLOCCount(sumCode int64, str *strings.Builder) {
++func calculateCocomoSLOCCount(sumCode int64, str io.Writer) {
+ 	estimatedEffort := EstimateEffort(int64(sumCode), EAF)
+ 	estimatedScheduleMonths := EstimateScheduleMonths(estimatedEffort)
+ 	estimatedPeopleRequired := 0.0
+@@ -1327,7 +1221,7 @@ func calculateCocomoSLOCCount(sumCode int64, str *strings.Builder) {
+ 	_, _ = p.Fprintf(str, " (average salary = %s%d/year, overhead = %.2f)\n", CurrencySymbol, AverageWage, Overhead)
+ }
+ 
+-func calculateCocomo(sumCode int64, str *strings.Builder) {
++func calculateCocomo(sumCode int64, str io.Writer) {
+ 	estimatedCost, estimatedScheduleMonths, estimatedPeopleRequired := esstimateCostScheduleMonths(sumCode)
+ 
+ 	p := gmessage.NewPrinter(glanguage.Make(os.Getenv("LANG")))
+@@ -1352,7 +1246,7 @@ func esstimateCostScheduleMonths(sumCode int64) (float64, float64, float64) {
+ 	return estimatedCost, estimatedScheduleMonths, estimatedPeopleRequired
+ }
+ 
+-func calculateLocomo(sumCode, sumComplexity int64, str *strings.Builder) {
++func calculateLocomo(sumCode, sumComplexity int64, str io.Writer) {
+ 	result := LocomoEstimate(sumCode, sumComplexity)
+ 
+ 	p := gmessage.NewPrinter(glanguage.Make(os.Getenv("LANG")))
+@@ -1371,11 +1265,11 @@ func calculateLocomo(sumCode, sumComplexity int64, str *strings.Builder) {
+ 	}
+ 
+ 	_, _ = p.Fprintf(str, "  Human Review Time %.1f hours\n", result.ReviewHours)
+-	str.WriteString("  Disclaimer: rough ballpark for regenerating code using a LLM.\n")
+-	str.WriteString("  Does not account for context reuse, test generation, or heavy debugging.\n")
++	io.WriteString(str, "  Disclaimer: rough ballpark for regenerating code using a LLM.\n")
++	io.WriteString(str, "  Does not account for context reuse, test generation, or heavy debugging.\n")
+ }
+ 
+-func calculateSize(sumBytes int64, str *strings.Builder) {
++func calculateSize(sumBytes int64, str io.Writer) {
+ 
+ 	var size float64
+ 
+@@ -1385,21 +1279,21 @@ func calculateSize(sumBytes int64, str *strings.Builder) {
+ 	case "mixed":
+ 		size = float64(sumBytes) / 1_024_000
+ 	case "xkcd-kb":
+-		str.WriteString("1000 bytes during leap years, 1024 otherwise\n")
++		io.WriteString(str, "1000 bytes during leap years, 1024 otherwise\n")
+ 		if isLeapYear(time.Now().Year()) {
+ 			size = float64(sumBytes) / 1_000_000
+ 		}
+ 	case "xkcd-kelly":
+-		str.WriteString("compromise between 1000 and 1024 bytes\n")
++		io.WriteString(str, "compromise between 1000 and 1024 bytes\n")
+ 		size = float64(sumBytes) / (1012 * 1012)
+ 	case "xkcd-imaginary":
+-		str.WriteString("used in quantum computing\n")
++		io.WriteString(str, "used in quantum computing\n")
+ 		_, _ = fmt.Fprintf(str, "Processed %d bytes, %s megabytes (%s)\n", sumBytes, `¯\_(ツ)_/¯`, strings.ToUpper(SizeUnit))
+ 	case "xkcd-intel":
+-		str.WriteString("calculated on pentium F.P.U.\n")
++		io.WriteString(str, "calculated on pentium F.P.U.\n")
+ 		size = float64(sumBytes) / (1023.937528 * 1023.937528)
+ 	case "xkcd-drive":
+-		str.WriteString("shrinks by 4 bytes every year for marketing reasons\n")
++		io.WriteString(str, "shrinks by 4 bytes every year for marketing reasons\n")
+ 		tim := time.Now()
+ 
+ 		s := 908 - ((tim.Year() - 2013) * 4) // comic starts with 908 in 2013 hence hardcoded values
+@@ -1407,7 +1301,7 @@ func calculateSize(sumBytes int64, str *strings.Builder) {
+ 
+ 		size = float64(sumBytes) / float64(s*s)
+ 	case "xkcd-bakers":
+-		str.WriteString("9 bits to the byte since you're such a good customer\n")
++		io.WriteString(str, "9 bits to the byte since you're such a good customer\n")
+ 		size = float64(sumBytes) / (1152 * 1152)
+ 	default:
+ 		// SI value of 1000 bytes
+diff --git a/processor/processor.go b/processor/processor.go
+index ec6ab6a..6df92d8 100644
+--- a/processor/processor.go
++++ b/processor/processor.go
+@@ -124,6 +124,21 @@ var Dryness = false
+ // SortBy sets which column output in formatter should be sorted by
+ var SortBy = ""
+ 
++// SortRequested distinguishes an explicit CLI sort from the default sort column.
++var SortRequested bool
++
++// BoundedMemory enables bounded retention of file results for multi-format output.
++var BoundedMemory bool
++
++// BoundedMemoryDir is the directory used for persisting intermediate file results.
++var BoundedMemoryDir string
++
++// BoundedMemoryMaxInMemoryFiles limits the number of retained file results.
++var BoundedMemoryMaxInMemoryFiles int
++
++// BoundedMemoryStats reports spill and peak retention counts.
++var BoundedMemoryStats bool
++
+ // Exclude is a regular expression which is used to exclude files from being processed
+ var Exclude = []string{}
+ 
+@@ -573,7 +588,56 @@ var ulocGlobalCount = map[string]struct{}{}
+ var ulocLanguageCount = map[string]map[string]struct{}{}
+ 
+ // Process is the main entry point of the command line it sets everything up and starts running
++// prepareSpillDirectory validates the bounded-memory settings and returns a
++// predicate matching both the configured directory and aliases of that path.
++func prepareSpillDirectory() (func(string) bool, error) {
++	if !BoundedMemory {
++		return func(string) bool { return false }, nil
++	}
++	if BoundedMemoryDir == "" {
++		return nil, fmt.Errorf("--bounded-memory-dir is required with --bounded-memory")
++	}
++	if BoundedMemoryMaxInMemoryFiles <= 0 {
++		return nil, fmt.Errorf("--bounded-memory-max-in-memory-files must be greater than zero with --bounded-memory")
++	}
++
++	dir, err := filepath.Abs(BoundedMemoryDir)
++	if err != nil {
++		return nil, fmt.Errorf("resolve --bounded-memory-dir: %w", err)
++	}
++	if err := os.MkdirAll(dir, 0755); err != nil {
++		return nil, fmt.Errorf("create --bounded-memory-dir: %w", err)
++	}
++	realDir, err := filepath.EvalSymlinks(dir)
++	if err != nil {
++		return nil, fmt.Errorf("resolve --bounded-memory-dir: %w", err)
++	}
++	BoundedMemoryDir = dir
++
++	within := func(root, path string) bool {
++		rel, err := filepath.Rel(root, path)
++		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
++	}
++	return func(path string) bool {
++		abs, err := filepath.Abs(path)
++		if err != nil {
++			return false
++		}
++		if within(dir, abs) || within(realDir, abs) {
++			return true
++		}
++		realPath, err := filepath.EvalSymlinks(abs)
++		return err == nil && within(realDir, realPath)
++	}, nil
++}
++
+ func Process() {
++	inSpillDirectory, err := prepareSpillDirectory()
++	if err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(1)
++	}
++
+ 	if Languages {
+ 		printLanguages()
+ 		return
+@@ -593,6 +657,9 @@ func Process() {
+ 	// Check if the paths or files added exist and exit if not
+ 	for _, f := range DirFilePaths {
+ 		fpath := filepath.Clean(f)
++		if inSpillDirectory(fpath) {
++			continue
++		}
+ 
+ 		s, err := os.Stat(fpath)
+ 		if err != nil {
+@@ -615,7 +682,11 @@ func Process() {
+ 
+ 	potentialFilesQueue := make(chan *gocodewalker.File, FileListQueueSize) // files that pass the .gitignore checks
+ 	fileListQueue := make(chan *FileJob, FileListQueueSize)                 // Files ready to be read from disk
+-	fileSummaryJobQueue := make(chan *FileJob, FileSummaryJobQueueSize)     // Files ready to be summarised
++	summaryQueueSize := FileSummaryJobQueueSize
++	if BoundedMemory {
++		summaryQueueSize = 0
++	}
++	fileSummaryJobQueue := make(chan *FileJob, summaryQueueSize) // Files ready to be summarised
+ 
+ 	fileWalker := gocodewalker.NewParallelFileWalker(dirPaths, potentialFilesQueue)
+ 	fileWalker.SetErrorHandler(func(e error) bool {
+@@ -666,6 +737,9 @@ func Process() {
+ 		}
+ 
+ 		for fi := range potentialFilesQueue {
++			if inSpillDirectory(fi.Location) {
++				continue
++			}
+ 			shouldExclude := false
+ 			for _, re := range excludePathRegexes {
+ 				if re.MatchString(fi.Location) {
+@@ -695,6 +769,9 @@ func Process() {
+ 	go fileProcessorWorker(fileListQueue, fileSummaryJobQueue)
+ 
+ 	result := fileSummarize(fileSummaryJobQueue)
++	if BoundedMemory {
++		return
++	} // bounded formatter writes directly to the destination
+ 	if FileOutput == "" {
+ 		fmt.Print(result)
+ 	} else {
