@@ -10,6 +10,13 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.103
+
+### Models
+
+- Add GPT-6.3 Astra to the OpenAI API and ChatGPT sign-in model catalogs, make it the new sign-in default, and preserve it when the per-account model list omits it.
+- Include published API pricing and keep the signed-in plan's context within its established subscription limits.
+
 ## v0.302.74.101
 
 ### Providers and subagents

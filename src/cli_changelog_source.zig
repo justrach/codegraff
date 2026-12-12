@@ -6,6 +6,10 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.103
+    \\  • Add GPT-6.3 Astra to OpenAI and the ChatGPT plan, preserve it when an account model list omits it, and make it the new sign-in default.
+    \\  • Include published API prices while respecting the plan's existing context limits.
+    \\
     \\0.302.74.101
     \\  • Keep `qwen4-coding` deferred tool loads in the wire `tools` array (preserving `additional_tools` on cached `qwen4-35b-a3b`) and keep Qwen4 subagents local on `qwen4-35b-a3b` (ADR 0404).
     \\

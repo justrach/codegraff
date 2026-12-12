@@ -46,28 +46,40 @@ test "providerFor: a ChatGPT sign-in outranks a stored OpenAI key for the same b
     var both: Keys = .{ .values = @splat(null) };
     try std.testing.expect(both.set("chatgpt-new", "plan-token", .login));
     try std.testing.expect(both.set("openai", "sk-rejected", .stored));
-    const signed_in = try both.providerFor("gpt-6.2-sol");
+    const signed_in = try both.providerFor("gpt-6.3-astra");
     try std.testing.expectEqualStrings("chatgpt-new", signed_in.id);
     try std.testing.expectEqual(Keys.CredentialSource.login, signed_in.source);
 
     var api_only: Keys = .{ .values = @splat(null) };
     try std.testing.expect(api_only.set("openai", "sk-rejected", .stored));
-    const no_plan = try api_only.providerFor("gpt-6.2-sol");
+    const no_plan = try api_only.providerFor("gpt-6.3-astra");
     try std.testing.expectEqualStrings("openai", no_plan.id);
     try std.testing.expectEqual(Keys.CredentialSource.stored, no_plan.source);
 
     var keyed_not_signed: Keys = .{ .values = @splat(null) };
     try std.testing.expect(keyed_not_signed.set("chatgpt-new", "leftover", .stored));
     try std.testing.expect(keyed_not_signed.set("openai", "sk", .stored));
-    try std.testing.expectEqualStrings("openai", (try keyed_not_signed.providerFor("gpt-6.2-sol")).id);
+    try std.testing.expectEqualStrings("openai", (try keyed_not_signed.providerFor("gpt-6.3-astra")).id);
 
     // The old `codex` name writes and reads the same seat (ADR 0400).
     var old_name: Keys = .{ .values = @splat(null) };
     try std.testing.expect(old_name.set("codex", "plan-token", .login));
     try std.testing.expect(old_name.set("openai", "sk", .stored));
-    try std.testing.expectEqualStrings("chatgpt-new", (try old_name.providerFor("gpt-6.2-sol")).id);
+    try std.testing.expectEqualStrings("chatgpt-new", (try old_name.providerFor("gpt-6.3-astra")).id);
 
-    try std.testing.expectEqualStrings("openai", (try both.providerById("openai", "gpt-6.2-sol")).id);
+    try std.testing.expectEqualStrings("openai", (try both.providerById("openai", "gpt-6.3-astra")).id);
+}
+
+test "GPT-6.3 Astra becomes the signed-in default without changing saved selections" {
+    var keys: Keys = .{ .values = @splat(null) };
+    try std.testing.expect(keys.set("chatgpt-new", "plan-token", .login));
+    const plan = try keys.defaultProvider();
+    try std.testing.expectEqualStrings("gpt-6.3-astra", plan.model);
+    try std.testing.expectEqualStrings("chatgpt-new", plan.id);
+
+    const saved = try keys.providerById("codex", "gpt-6.2-sol");
+    try std.testing.expectEqualStrings("gpt-6.2-sol", saved.model);
+    try std.testing.expectEqualStrings("chatgpt-new", saved.id);
 }
 
 test "codex is an alias for the ChatGPT sign-in: prefix, saved id, and credential slot (ADR 0400)" {
@@ -100,6 +112,8 @@ test "defaultProvider: a ChatGPT sign-in is seated before the OpenAI key, a bare
     const plan = try both.defaultProvider();
     try std.testing.expectEqualStrings("chatgpt-new", plan.id);
     try std.testing.expectEqualStrings("plan-token", plan.api_key);
+    try std.testing.expectEqualStrings("gpt-6.3-astra", plan.model);
+    try std.testing.expect(plan.kind == .responses);
     try std.testing.expectEqualStrings(provider.specFor("chatgpt-new").?.default_model, plan.model);
     // Naming the key route explicitly still means the key.
     const explicit = try both.providerById("openai", "gpt-6-sol");

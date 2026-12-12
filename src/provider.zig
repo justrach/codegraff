@@ -129,7 +129,7 @@ pub const provider_specs = [_]ProviderSpec{
     // the only ChatGPT route; `codex` is an alias for it (ADR 0400). A signed-in
     // plan also outranks a stored OpenAI API key for the same bare model id
     // (ADR 0396); `chatgpt/` is that route, `openai/` stays the API key.
-    .{ .id = "chatgpt-new", .display_name = "ChatGPT plan (new sign-in)", .kind = .responses, .auth = .bearer, .url = "https://api.openai.com/v1/responses", .env_key = "CHATGPT_NEW_DISABLED", .default_model = "gpt-6.1-sol", .login = .chatgpt_browser, .sub_login = true, .catalog = .openai, .models_url = "https://api.openai.com/v1/models?client_version=0.170.0" },
+    .{ .id = "chatgpt-new", .display_name = "ChatGPT plan (new sign-in)", .kind = .responses, .auth = .bearer, .url = "https://api.openai.com/v1/responses", .env_key = "CHATGPT_NEW_DISABLED", .default_model = "gpt-6.3-astra", .login = .chatgpt_browser, .sub_login = true, .catalog = .openai, .models_url = "https://api.openai.com/v1/models?client_version=0.170.0" },
     // claude-agent (ADR 0309): Claude through the user's own `claude` and its login, opted into with
     // `graff login claude-agent`. No URL: claude_agent.zig drives the child. The "key" is its path.
     .{ .id = "claude-agent", .display_name = "Claude Agent", .kind = .anthropic, .auth = .bearer, .url = "stdio:claude", .env_key = "GRAFF_CLAUDE_AGENT", .default_model = "claude-opus-5-5", .login = .claude_cli, .sub_login = true, .takes_effort = true },
