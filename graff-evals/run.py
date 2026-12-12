@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """graff-evals: a self-contained eval environment for coding harnesses.
 
-Every task is a JSON file under tasks/ that declares its fixture files, the
+Each task (from tasks/ or the trajectory catalog) declares fixture files, the
 prompt, and a deterministic shell check. The runner materializes a sandbox,
 drives any configured harness (harnesses.json) with any model, captures wall
 time / first-output latency / token usage / peak RSS / CPU, verifies the
@@ -35,16 +35,14 @@ GRAFF_USAGE_RE = re.compile(
     r"\[usage\] (?:known subtotal: )?(\d+) api call\(s\) · (\d+) in \((\d+) cached(?:, (\d+) cache writes)?\) \+ (\d+) out tokens")
 
 
-def load_tasks():
-    tasks = {}
-    for name in sorted(os.listdir(TASKS_DIR)):
-        if not name.endswith(".json"):
-            continue
+def load_tasks(include_trajectory=False):
+    from trajectory import catalog
+    tasks = catalog.tasks() if include_trajectory else {}
+    for name in sorted(n for n in os.listdir(TASKS_DIR) if n.endswith(".json")):
         with open(os.path.join(TASKS_DIR, name)) as f:
             t = json.load(f)
         tasks[t["id"]] = t
     return tasks
-
 
 def load_harnesses():
     with open(os.path.join(ROOT, "harnesses.json")) as f:
@@ -88,7 +86,8 @@ def _resolve_model(harness, model):
 
 
 def build_cmd(harness, task, model, sandbox=""):
-    subst = {"prompt": task["prompt"], "model": _resolve_model(harness, model), "repo": REPO, "sandbox": sandbox}
+    from trajectory.catalog import input_prompt
+    subst = {"prompt": input_prompt(task, harness), "model": _resolve_model(harness, model), "repo": REPO, "sandbox": sandbox}
     cmd = [part.format(**subst) for part in harness["cmd"]]
     if harness.get("_provider"):
         cmd = measurement.provider_command(cmd)
@@ -546,7 +545,7 @@ def main():
     ap.add_argument("--model", default=None, help="model id (default: per-harness default_model)")
     ap.add_argument("--task", action="append", help="task id filter (repeatable)")
     ap.add_argument("--suite", default="all",
-                    help="core, rlm, swe, mcp, inhouse, live, comma-mix, or all (core+rlm+swe; mcp/inhouse/live are opt-in)")
+                    help="core, rlm, swe, mcp, inhouse, live, trajectory, comma-mix, or all (core+rlm+swe)")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--interleave", action="store_true",
                     help="order runs task by task across harnesses, so A/B arms see the same backend conditions")
@@ -555,7 +554,7 @@ def main():
     ap.add_argument("--interactive", action="store_true", help="pick a task+harness, watch it live")
     args = ap.parse_args()
 
-    tasks = load_tasks()
+    tasks = load_tasks('trajectory' in map(str.strip, args.suite.split(',')))
     harnesses = load_harnesses()
     if args.interactive:
         interactive(tasks, harnesses)

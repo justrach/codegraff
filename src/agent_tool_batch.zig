@@ -34,6 +34,7 @@ pub fn isSequential(name: []const u8) bool {
     if (std.mem.eql(u8, name, @import("jev_tool.zig").name)) return true;
     if (std.mem.eql(u8, name, "write_file")) return true;
     if (std.mem.eql(u8, name, "edit_file")) return true;
+    if (std.mem.eql(u8, name, "rlm")) return true; // a script can contain edits
     if (std.mem.eql(u8, name, imagegen.tool_name)) return true;
     return false;
 }
@@ -75,6 +76,7 @@ pub fn context(self: *Agent) ToolCtx {
         .image_sink = &self.tool_images,
         .nanocua_turn = self.nanocua_turn,
         .from_sub = self.sub,
+        .worker_batch = @import("worker_policy.zig").eligible(self),
         .interactive_children = !self.sub and @import("subagent_interactive.zig").enabled.load(.acquire),
         .session_name = self.session_name,
         .worker_family = self.worker_family orelse @import("http_headers.zig").sessionId(self.io),
