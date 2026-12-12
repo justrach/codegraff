@@ -1,6 +1,7 @@
 //! Offline direct-provider prices; gateway rates live separately.
 const ModelPrice = @import("pricing.zig").ModelPrice;
 pub const rows = [_]ModelPrice{
+    .{ .name = "gpt-6.3-astra", .in = 8, .out = 40, .cache = 0.4, .high_at = 272_001, .high_in = 16, .high_out = 60, .high_cache = 0.8, .cache_write_multiplier = 1.25 },
     .{ .name = "gpt-6-astra", .in = 10, .out = 50, .cache = 1, .high_at = 272_000, .high_in = 20, .high_out = 75, .high_cache = 2 },
     .{ .name = "gpt-6-sol", .in = 2, .out = 10, .cache = 0.2, .high_at = 272_000, .high_in = 4, .high_out = 15, .high_cache = 0.4 },
     .{ .name = "gpt-6.1-sol", .in = 2, .out = 10, .cache = 0.1, .cache_write_multiplier = 1.25, .high_at = 272_000, .high_in = 4, .high_out = 15, .high_cache = 0.2 },

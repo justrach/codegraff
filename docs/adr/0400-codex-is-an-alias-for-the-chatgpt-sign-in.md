@@ -53,3 +53,15 @@ preferred the plan (ADR 0396).
   transport switches that carry its name.
 - The provider table's mirrors (Lean, the Python and JSON specs, the
   generated SDKs) lose the row in the same change.
+
+## GPT-6.3 Astra addendum (2026-12-11)
+
+Ship GPT-6.3 Astra in the built-in ChatGPT and OpenAI model catalogs, and
+make it the default for new sessions on the signed-in plan. The authenticated
+model-list response can lag a model release, so keep the built-in Astra row
+when activating a live or cached plan catalog that omits it. Do not raise the
+catalog's client-version query solely to make this known model selectable. A
+live Astra row, when present, remains authoritative. Subscription context
+stays capped by the existing conservative subscription policy. The OpenAI API
+row uses the model's published API context and does not alter the sign-in
+route's window, pricing, or feature behavior.

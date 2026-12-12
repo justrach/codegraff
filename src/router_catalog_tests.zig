@@ -53,6 +53,34 @@ test "parseModels reads the ChatGPT plan's Codex-shaped list and skips hidden ro
     try std.testing.expectEqualStrings("https://api.openai.com/v1/models?client_version=0.170.0", modelsUrl(spec));
 }
 
+test "ChatGPT catalog keeps the baked Astra fallback without a client-version bump" {
+    const saved = pricing.active_model_table;
+    defer pricing.active_model_table = saved;
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const spec = provider.specFor("chatgpt-new") orelse return error.TestUnexpectedResult;
+
+    const without_astra = parseModels(arena, "chatgpt-new",
+        \\{"models":[{"slug":"gpt-6.1-sol","visibility":"list","context_window":272000}]}
+    ) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(activate(arena, spec, without_astra.models));
+    try std.testing.expect(pricing.providerModelInTable("chatgpt-new", "gpt-6.1-sol"));
+    try std.testing.expect(pricing.providerModelInTable("chatgpt-new", "gpt-6.3-astra"));
+    try std.testing.expectEqual(pricing.codex_context_window, pricing.contextFor("chatgpt-new", "gpt-6.3-astra"));
+    try std.testing.expect(@import("service_tier.zig").supportsFast("chatgpt-new"));
+    try std.testing.expect(!@import("service_tier.zig").supportsUltrafast("chatgpt-new", "gpt-6.3-astra"));
+
+    const listed_astra = parseModels(arena, "chatgpt-new",
+        \\{"models":[{"slug":"gpt-6.3-astra","visibility":"list","context_window":272000,"max_context_window":872000}]}
+    ) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u64, 272_000), listed_astra.models[0].context);
+    try std.testing.expect(activate(arena, spec, listed_astra.models));
+    try std.testing.expectEqual(@as(u64, 272_000), pricing.modelInfoFor("chatgpt-new", "gpt-6.3-astra").?.context);
+    try std.testing.expectEqual(pricing.codex_context_window, pricing.contextFor("chatgpt-new", "gpt-6.3-astra"));
+    try std.testing.expect(!@import("service_tier.zig").supportsUltrafast("chatgpt-new", "gpt-6.3-astra"));
+}
+
 test "parseModels reads Vercel context_window and skips non-language types" {
     var state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer state.deinit();

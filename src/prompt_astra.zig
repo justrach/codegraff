@@ -93,6 +93,7 @@ test "guidance headings follow the Astra and Sol tiers across GPT-6 versions" {
         .{ "gpt-6.1-sol", "# GPT-6.1 Sol working guidance" },
         .{ "gpt-6.2-sol", "# GPT-6.2 Sol working guidance" },
         .{ "openai/gpt-6.2-astra", "# GPT-6.2 Astra working guidance" },
+        .{ "gpt-6.3-astra", "# GPT-6.3 Astra working guidance" },
         // A release that is not in the catalog yet still gets its tier's guidance.
         .{ "gpt-6.3-sol", "# GPT-6.3 Sol working guidance" },
         .{ "gpt-6.10-astra-2027-01-15", "# GPT-6.10 Astra working guidance" },

@@ -34,8 +34,8 @@ PROVIDER_KEYS = (
     "CODEX_DISABLED",
     "CHATGPT_NEW_DISABLED",
 )
-# The ChatGPT sign-in's default model; `codex` is that sign-in's alias (ADR 0400).
-MODEL = "gpt-6.1-sol"
+# The ChatGPT sign-in's built-in default; `codex` is its alias (ADR 0400).
+MODEL = "gpt-6.3-astra"
 # What the sign-in's model list is checked against (router_catalog cache "source").
 MODELS_URL = "https://api.openai.com/v1/models?client_version=0.170.0"
 

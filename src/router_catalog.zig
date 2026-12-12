@@ -365,10 +365,24 @@ fn cachedSnapshot(io: Io, arena: Allocator, home: []const u8, spec: provider.Pro
 
 /// Activate one router's catalog. Fresh cache short-circuits the network; stale
 /// cache remains an offline fallback. No failure is fatal.
-/// Swap the provider's slice for the discovered rows — the active list stays
-/// 1:1 with the provider's own catalog; baked rows return only when no live
-/// or cached snapshot exists (no key, offline first run).
+/// Swap in discovered rows, retaining the baked GPT-6.3 Astra fallback when
+/// the ChatGPT subscription catalog does not list it. This keeps availability
+/// independent of the client-version filter on that live catalog.
 pub fn activate(arena: Allocator, spec: provider.ProviderSpec, discovered: []const pricing.ModelInfo) bool {
+    if (discovered.len == 0) return false;
+    if (std.mem.eql(u8, spec.id, "chatgpt-new")) {
+        for (discovered) |model| {
+            if (std.mem.eql(u8, model.provider, spec.id) and std.mem.eql(u8, model.name, "gpt-6.3-astra"))
+                return pricing.activateProviderModels(arena, spec.id, discovered);
+        }
+        for (pricing.model_table) |model| {
+            if (!std.mem.eql(u8, model.provider, spec.id) or !std.mem.eql(u8, model.name, "gpt-6.3-astra")) continue;
+            const combined = arena.alloc(pricing.ModelInfo, discovered.len + 1) catch return false;
+            @memcpy(combined[0..discovered.len], discovered);
+            combined[discovered.len] = model;
+            return pricing.activateProviderModels(arena, spec.id, combined);
+        }
+    }
     return pricing.activateProviderModels(arena, spec.id, discovered);
 }
 

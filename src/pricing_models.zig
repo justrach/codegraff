@@ -54,6 +54,7 @@ pub const rows = [_]ModelInfo{
     .{ .provider = "deepseek", .name = "deepseek-v4-flash", .context = 1_000_000 },
     .{ .provider = "deepseek", .name = "deepseek-chat", .context = 1_000_000 },
     .{ .provider = "deepseek", .name = "deepseek-reasoner", .context = 1_000_000 },
+    .{ .provider = "openai", .name = "gpt-6.3-astra", .context = 1_050_000 },
     .{ .provider = "openai", .name = "gpt-6.2-astra", .context = 1_050_000 },
     .{ .provider = "openai", .name = "gpt-6.2-sol", .context = 1_050_000 },
     .{ .provider = "openai", .name = "gpt-6-astra", .context = 1_050_000 },
@@ -85,6 +86,7 @@ pub const rows = [_]ModelInfo{
     .{ .provider = "meta", .name = "muse-spark-1.2-contributor", .context = 1_048_576 },
     // The ChatGPT plan through the new sign-in (ADR 0221): subscription
     // defaults, with GPT-6.1 Sol at 500k (ADR 0292). Offline fallback rows.
+    .{ .provider = "chatgpt-new", .name = "gpt-6.3-astra", .context = 272_000 },
     .{ .provider = "chatgpt-new", .name = "gpt-6.2-sol", .context = 500_000, .supports_ultrafast = true },
     .{ .provider = "chatgpt-new", .name = "gpt-6.2-astra", .context = 500_000 },
     .{ .provider = "chatgpt-new", .name = "gpt-6.1-sol", .context = 500_000 },
