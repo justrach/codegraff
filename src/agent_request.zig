@@ -382,7 +382,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     if (self.tracer) |tr| tr.api(self.label, self.sub, self.provider.model, 0, body.len, 0, 0, 0, true);
                     if (self.compaction_request and http.dnsFailure(err)) return err;
                     // Preflight records one boundary on the live history only if it ends the turn.
-                    if (!self.compaction_request) try scratch.preserveFailedRequest(self);
+                    if (!self.compaction_request) try scratch.preserveTransportFailure(self, err);
                     return error.ApiError;
                 }
             }

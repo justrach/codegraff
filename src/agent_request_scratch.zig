@@ -27,7 +27,17 @@ pub fn reset(scratch: *std.heap.ArenaAllocator) void {
 /// replay. Keep a truthful boundary in history so an identical retry works,
 /// including after saving and loading the conversation.
 pub fn preserveFailedRequest(self: *Agent) !void {
-    try self.messages.append(try @import("messages.zig").textMessage(self.arena, "assistant", "[The model request failed before a complete response was received. Earlier work remains in this conversation. Retry when the connection or service is available.]"));
+    return preserveTransportFailure(self, null);
+}
+
+pub fn preserveTransportFailure(self: *Agent, failure: ?anyerror) !void {
+    // History can surface in place of the live error after a reload. Keep
+    // the actionable cause without copying URLs, credentials or peer text.
+    const text = if (failure != null and @import("http.zig").dnsFailure(failure.?))
+        "[The last connection attempt failed because DNS could not resolve the service address. Earlier work remains in this conversation. Check your connection, then resend your message.]"
+    else
+        "[The model request failed before a complete response was received. Earlier work remains in this conversation. Retry when the connection or service is available.]";
+    try self.messages.append(try @import("messages.zig").textMessage(self.arena, "assistant", text));
 }
 
 /// Detached recaps are cosmetic: keep recovered transport details in the trace,

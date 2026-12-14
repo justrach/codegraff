@@ -73,6 +73,52 @@ fn failLookup(_: ?*anyopaque, host: Io.net.HostName, queue: *Io.Queue(Io.net.Hos
     return error.UnknownHostName;
 }
 
+fn loopbackLookup(_: ?*anyopaque, host: Io.net.HostName, queue: *Io.Queue(Io.net.HostName.LookupResult), options: Io.net.HostName.LookupOptions) Io.net.HostName.LookupError!void {
+    std.debug.assert(std.mem.eql(u8, host.bytes, "resolver-test.invalid"));
+    defer queue.close(std.testing.io);
+    queue.putOneUncancelable(std.testing.io, .{ .address = .{ .ip4 = .loopback(options.port) } }) catch unreachable;
+}
+
+test "terminal DNS failure keeps the cause and accepts an identical explicit retry after recovery" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    const prior_delay = RetryPlan.flake_base_ms;
+    RetryPlan.flake_base_ms = 1;
+    defer RetryPlan.flake_base_ms = prior_delay;
+    var address = try Io.net.IpAddress.parseLiteral("127.0.0.1:0");
+    var server = try Io.net.IpAddress.listen(&address, io, .{});
+    defer server.deinit(io);
+    var accepted: std.atomic.Value(usize) = .init(0);
+    const replies = [_]transport.Reply{.{ .body = transport.chat_body }};
+    var peer = try io.concurrent(transport.serveReplies, .{ io, &server, &replies, &accepted });
+    defer peer.await(io);
+    defer transport.releaseAccept(io, &server);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const url = try std.fmt.allocPrint(a, "http://resolver-test.invalid:{d}/v1/chat/completions", .{server.socket.address.getPort()});
+    var vtable = io.vtable.*;
+    vtable.netLookup = failLookup;
+    var client: std.http.Client = .{ .allocator = gpa, .io = .{ .userdata = io.userdata, .vtable = &vtable } };
+    defer client.deinit();
+    var budget: budget_mod.RunBudget = .{ .max_model_calls = 2 };
+    var agent = agentFor(a, &client, transport.provider(url), &budget);
+    const dedup = @import("turn_dedup.zig");
+    defer dedup.resetForTest();
+    lookups.store(0, .release);
+    try std.testing.expectEqual(.started, try dedup.enqueue(&agent, a, null, "continue the fixture"));
+    try std.testing.expectError(error.ApiError, agent.request(null));
+    try std.testing.expectEqual(RetryPlan.maxAttempts(false), lookups.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), accepted.load(.acquire));
+    const marker = agent.messages.items[agent.messages.items.len - 1].object.get("content").?.string;
+    try std.testing.expect(std.mem.indexOf(u8, marker, "DNS") != null);
+    try std.testing.expect(std.mem.indexOf(u8, marker, "resolver-test.invalid") == null);
+    vtable.netLookup = loopbackLookup;
+    try std.testing.expectEqual(.started, try dedup.enqueue(&agent, a, null, "continue the fixture"));
+    _ = try agent.request(null);
+    try std.testing.expectEqual(@as(usize, 1), accepted.load(.acquire));
+}
+
 test "#1930: terminal DNS failure during server compaction ends the turn without fresh retries" {
     const io = std.testing.io;
     const gpa = std.testing.allocator;
