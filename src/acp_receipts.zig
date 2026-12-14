@@ -101,7 +101,7 @@ pub const Journal = struct {
         var j: Journal = .{ .a = a, .io = io, .dir = try directory(io, .cwd(), sid), .session = hash(sid) };
         errdefer j.deinit();
         const name = "receipts.lock";
-        const file = j.dir.createFile(io, name, .{ .permissions = modes.private_file, .exclusive = true }) catch |err| switch (err) {
+        const file = j.dir.createFile(io, name, .{ .permissions = modes.private_file, .exclusive = true, .read = true }) catch |err| switch (err) {
             error.PathAlreadyExists => try j.dir.openFile(io, name, .{ .mode = .read_write, .follow_symlinks = false, .resolve_beneath = true }),
             else => return err,
         };
@@ -321,7 +321,13 @@ pub const Journal = struct {
         defer tmp.deinit(self.io);
         try tmp.file.writeStreamingAll(self.io, bytes);
         try tmp.file.sync(self.io);
-        const next = try tmp.file.stat(self.io);
+        // Zig's atomic writer opens a write-only handle on Windows. Query
+        // the named sibling with read access before the commit point; a
+        // failed stat after rename could roll back an already published ID.
+        const next = if (builtin.os.tag == .windows)
+            try tmp.dir.statFile(self.io, &std.fmt.hex(tmp.file_basename_hex), .{ .follow_symlinks = false })
+        else
+            try tmp.file.stat(self.io);
         if (self.saved) |previous| {
             const current = try self.dir.statFile(self.io, filename, .{ .follow_symlinks = false });
             try checkFile(current);
