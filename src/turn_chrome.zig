@@ -21,8 +21,37 @@ pub fn parseMaxTurnCalls(raw: []const u8) u64 {
     return std.fmt.parseInt(u64, trimmed, 10) catch 0;
 }
 
-pub fn formatRetryNotice(buf: []u8, class: []const u8, attempt: usize, max_attempts: usize) []const u8 {
-    return std.fmt.bufPrint(buf, "· retry {d}/{d} · {s}", .{ attempt, max_attempts, class }) catch buf[0..0];
+/// Presentation only. The attempt is the one that failed, and the delay is
+/// the actual jittered wait before the next one, not the policy's base.
+pub const RetryNotice = struct {
+    err: anyerror,
+    attempt: usize,
+    limit: usize,
+    delay_ms: u64,
+    server_hint: bool = false,
+    h2_label: ?[]const u8 = null,
+};
+
+pub fn formatRetryNotice(buf: []u8, notice: RetryNotice) []const u8 {
+    const label = switch (notice.err) {
+        error.RateLimited => "rate limited (429)",
+        error.ServerError => "server error (5xx)",
+        error.OpenAiFlaky404 => "model not found (404)",
+        // ADR 0021: mid-turn cuts are lifecycle/trace only. The transport
+        // already reports a cut that actually ends the turn.
+        error.StreamDropped, error.StreamStalled => return "",
+        else => notice.h2_label orelse @errorName(notice.err),
+    };
+    const hint: []const u8 = if (@import("http.zig").dnsFailure(notice.err))
+        " · DNS failed; check your connection"
+    else if (notice.server_hint) " · server Retry-After" else "";
+    var time: [32]u8 = undefined;
+    const ms = notice.delay_ms;
+    const wait = if (ms < 1000)
+        std.fmt.bufPrint(&time, "{d}ms", .{ms}) catch return ""
+    else
+        std.fmt.bufPrint(&time, "{d}.{d:0>3}s", .{ ms / 1000, ms % 1000 }) catch return "";
+    return std.fmt.bufPrint(buf, "· retry {d}/{d} · {s}{s} · in {s}", .{ notice.attempt, notice.limit, label, hint, wait }) catch return "";
 }
 
 pub fn formatTurnPulse(buf: []u8, call_n: u64, cap: u64, tools: u64) []const u8 {
@@ -36,9 +65,9 @@ pub fn formatTurnPulse(buf: []u8, call_n: u64, cap: u64, tools: u64) []const u8 
     return "";
 }
 
-pub fn emitRetryNotice(io: Io, class: []const u8, attempt: usize, max_attempts: usize) void {
-    var buf: [120]u8 = undefined;
-    const text = formatRetryNotice(&buf, class, attempt, max_attempts);
+pub fn emitRetryNotice(io: Io, notice: RetryNotice) void {
+    var buf: [160]u8 = undefined;
+    const text = formatRetryNotice(&buf, notice);
     if (text.len == 0) return;
     tool_pulse.emitNotice(io, "{s}", .{text});
 }
@@ -82,10 +111,18 @@ test "default inner-loop cap is unlimited / 0 unless an explicit override parses
     try std.testing.expectEqual(@as(u64, 16), parseMaxTurnCalls(" 16 "));
 }
 
-test "formatRetryNotice names HungRequest and UnknownHostName with attempt n/N" {
-    var buf: [80]u8 = undefined;
-    try std.testing.expectEqualStrings("· retry 3/6 · HungRequest", formatRetryNotice(&buf, "HungRequest", 3, 6));
-    try std.testing.expectEqualStrings("· retry 1/6 · UnknownHostName", formatRetryNotice(&buf, "UnknownHostName", 1, 6));
+test "formatRetryNotice gives the actual backoff, DNS guidance and server hint" {
+    var buf: [160]u8 = undefined;
+    try std.testing.expectEqualStrings("· retry 3/6 · HungRequest · in 1.005s", formatRetryNotice(&buf, .{ .err = error.HungRequest, .attempt = 3, .limit = 6, .delay_ms = 1005 }));
+    try std.testing.expectEqualStrings("· retry 1/6 · UnknownHostName · DNS failed; check your connection · in 270ms", formatRetryNotice(&buf, .{ .err = error.UnknownHostName, .attempt = 1, .limit = 6, .delay_ms = 270 }));
+    try std.testing.expectEqualStrings("· retry 2/5 · rate limited (429) · server Retry-After · in 3.250s", formatRetryNotice(&buf, .{ .err = error.RateLimited, .attempt = 2, .limit = 5, .delay_ms = 3250, .server_hint = true }));
+}
+
+test "stream reconnects do not print mid-turn retry lines (ADR 0021)" {
+    var buf: [160]u8 = undefined;
+    for ([_]anyerror{ error.StreamStalled, error.StreamDropped }) |err| {
+        try std.testing.expectEqualStrings("", formatRetryNotice(&buf, .{ .err = err, .attempt = 1, .limit = 3, .delay_ms = 750 }));
+    }
 }
 
 test "retry chrome stays out of ACP JSON and one-shot answer writers" {
@@ -104,14 +141,16 @@ test "retry chrome stays out of ACP JSON and one-shot answer writers" {
     for ([_][2]bool{ .{ true, false }, .{ false, true }, .{ true, true } }) |mode| {
         main_mod.json_mode = mode[0];
         main_mod.unattended = mode[1];
-        emitRetryNotice(undefined, "UnknownHostName", 1, 6);
-        emitRetryNotice(undefined, "HungRequest", 2, 6);
+        emitRetryNotice(undefined, .{ .err = error.UnknownHostName, .attempt = 1, .limit = 6, .delay_ms = 270 });
+        emitRetryNotice(undefined, .{ .err = error.HungRequest, .attempt = 2, .limit = 6, .delay_ms = 550 });
+        emitRetryNotice(undefined, .{ .err = error.RateLimited, .attempt = 1, .limit = 5, .delay_ms = 3200, .server_hint = true });
+        emitRetryNotice(undefined, .{ .err = error.OpenAiFlaky404, .attempt = 1, .limit = 3, .delay_ms = 280 });
         try std.testing.expectEqualStrings("", output.written());
     }
     main_mod.json_mode = false;
     main_mod.unattended = false;
-    emitRetryNotice(undefined, "UnknownHostName", 1, 6);
-    emitRetryNotice(undefined, "HungRequest", 2, 6);
+    emitRetryNotice(undefined, .{ .err = error.UnknownHostName, .attempt = 1, .limit = 6, .delay_ms = 270 });
+    emitRetryNotice(undefined, .{ .err = error.HungRequest, .attempt = 2, .limit = 6, .delay_ms = 550 });
     const text = output.written();
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "\n"));
     try std.testing.expect(std.mem.indexOf(u8, text, "· retry 1/6 · UnknownHostName") != null);
@@ -144,11 +183,11 @@ test "hosted retry chrome is one dim presentation notice, not a durable answer" 
     const vt: sinks.VTable = .{ .emit = Capture.emit, .durable = false };
     sinks.bindTurnSink(.{ .ctx = &capture, .vt = &vt });
     defer sinks.unbindTurnSink();
-    emitRetryNotice(undefined, "HungRequest", 3, 6);
+    emitRetryNotice(undefined, .{ .err = error.HungRequest, .attempt = 3, .limit = 6, .delay_ms = 1005 });
     try std.testing.expectEqual(@as(usize, 1), capture.count);
     try std.testing.expect(capture.dim);
     try std.testing.expect(!capture.durable);
-    try std.testing.expectEqualStrings("· retry 3/6 · HungRequest", capture.text[0..capture.len]);
+    try std.testing.expectEqualStrings("· retry 3/6 · HungRequest · in 1.005s", capture.text[0..capture.len]);
 }
 
 test "formatTurnPulse stays off the transcript (ADR 0021)" {

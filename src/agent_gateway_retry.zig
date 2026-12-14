@@ -30,7 +30,7 @@ const util = @import("util.zig");
 const policy = @import("agent_request_policy.zig");
 const quota = @import("agent_request_quota.zig");
 const telemetry = @import("telemetry.zig");
-const main_mod = @import("main.zig");
+const lifecycle = @import("turn_lifecycle.zig");
 
 /// Per-request gateway-retry state; a fresh value lives for one request()
 /// call, so concurrent agents never share counters.
@@ -171,7 +171,7 @@ pub fn retryDegenerateBody(self: *Agent, body: []const u8, retries: *usize) !boo
     self.partial_text.clearRetainingCapacity();
     const delay_ms = jitter.ms(self.io, RetryPlan.delayMs(true, retries.* - 1));
     const what: []const u8 = if (policy.sseKeepAliveOnly(body)) "keep-alive only, no tokens" else "truncated gateway body";
-    try self.say("[provider queued the request ({s}) — retrying in {d}s ({d}/{d})]\n", .{ what, delay_ms / 1000, retries.*, max_short_flake_retries });
+    announceRetry(self, error.IncompleteResponse, delay_ms, retries.*, max_short_flake_retries);
     if (self.tracer) |tr| tr.note("retry", what);
     self.sleepInterruptible(delay_ms) catch return error.Interrupted;
     return true;
@@ -183,7 +183,7 @@ fn retryShortGatewayFlake(self: *Agent, etype: []const u8, code: ?[]const u8, ms
     retries.* += 1;
     self.partial_text.clearRetainingCapacity();
     const delay_ms = jitter.ms(self.io, RetryPlan.delayMs(true, retries.* - 1));
-    try self.say("[gateway flake — retrying in {d}s ({d}/{d})]\n", .{ delay_ms / 1000, retries.*, max_short_flake_retries });
+    announceRetry(self, error.GatewayFlake, delay_ms, retries.*, max_short_flake_retries);
     if (self.tracer) |tr| tr.note("retry", "short gateway flake");
     self.sleepInterruptible(delay_ms) catch return error.Interrupted;
     return true;
@@ -263,19 +263,11 @@ fn serverRetryDelayMs(msg: []const u8) ?u64 {
     return secs * 1000;
 }
 
-/// REPL: say(). TUI: session_notice on the bound sink (ADR 0041). ACP/--json:
-/// a `text` event, which EventSink already turns into agent_message_chunk.
-fn announceTransientRetry(self: *Agent, label: []const u8, delay_ms: u64, attempt: usize) !void {
-    var buf: [160]u8 = undefined;
-    const line = std.fmt.bufPrint(&buf, "[{s} — retrying in {d}s ({d}/{d})]", .{
-        label, delay_ms / 1000, attempt, max_server_retries,
-    }) catch {
-        try self.say("[{s} — retrying in {d}s ({d}/{d})]\n", .{ label, delay_ms / 1000, attempt, max_server_retries });
-        return;
-    };
-    try self.say("{s}\n", .{line});
-    if (self.sink) |s| s.emit(self.io, .{ .session_notice = .{ .text = line, .tone = .dim } });
-    if (main_mod.json_mode and !self.sub) self.emit(.{ .type = "text", .text = line });
+/// Gateway retries are progress too, never model-authored answer chunks.
+fn announceRetry(self: *Agent, err: anyerror, delay_ms: u64, attempt: usize, retries: usize) void {
+    lifecycle.retry(self, @errorName(err), attempt, retries + 1, delay_ms, false, true);
+    if (@import("agent_request_scratch.zig").showRecoveredTransportRetry(self.call_kind))
+        @import("turn_chrome.zig").emitRetryNotice(self.io, .{ .err = err, .attempt = attempt, .limit = retries + 1, .delay_ms = delay_ms });
 }
 
 /// If an in-stream error names a transient server condition, back off and retry
@@ -286,12 +278,15 @@ fn announceTransientRetry(self: *Agent, label: []const u8, delay_ms: u64, attemp
 /// error.Interrupted. #opencode-parity.
 pub fn retryTransientServerError(self: *Agent, etype: []const u8, code: ?[]const u8, msg: []const u8, retries: *usize) !bool {
     if (!isTransientServerError(etype, code, msg)) return false;
-    if (retries.* >= max_server_retries) return false;
+    if (retries.* >= max_server_retries) {
+        lifecycle.retry(self, "TransientServerError", retries.* + 1, max_server_retries + 1, 0, false, false);
+        return false;
+    }
     retries.* += 1;
     self.partial_text.clearRetainingCapacity(); // fresh re-stream after the retry, no concat
     const delay_ms = jitter.ms(self.io, serverRetryDelayMs(msg) orelse RetryPlan.delayMs(true, retries.* - 1)); // 1·2·4s, or the provider's wait; +jitter (#1274)
     const label = if (quota.isPlanTransient(code)) "ChatGPT plan temporarily unavailable" else transientServerLabel(etype, code, msg);
-    try announceTransientRetry(self, label, delay_ms, retries.*);
+    announceRetry(self, error.TransientServerError, delay_ms, retries.*, max_server_retries);
     if (self.tracer) |tr| tr.note("retry", label);
     if (telemetry.g_telem) |t| t.errorEvent("server_overloaded", if (msg.len > 0) msg else etype);
     self.sleepInterruptible(delay_ms) catch return error.Interrupted;
@@ -306,7 +301,7 @@ fn retryBodyParseAfterTimeouts(self: *Agent, msg: []const u8, state: *GatewayRet
     state.parse_retries += 1;
     self.partial_text.clearRetainingCapacity(); // fresh re-stream after the retry, no concat
     const delay_ms = jitter.ms(self.io, RetryPlan.delayMs(true, state.parse_retries - 1)); // 1·2s
-    try self.say("[gateway answered after {d} timeouts with a body-parse rejection — retrying in {d}s ({d}/{d})]\n", .{ state.transport_timeouts, delay_ms / 1000, state.parse_retries, max_gateway_parse_retries });
+    announceRetry(self, error.GatewayParseRejected, delay_ms, state.parse_retries, max_gateway_parse_retries);
     if (self.tracer) |tr| tr.note("retry", "body-parse rejection after transport timeouts (gateway artifact?)");
     self.sleepInterruptible(delay_ms) catch return error.Interrupted;
     return true;

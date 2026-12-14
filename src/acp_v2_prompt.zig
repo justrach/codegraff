@@ -28,7 +28,7 @@ pub fn promptTurn(d: *engine.Dispatch, arena: Allocator, w: *Io.Writer, req: pro
     // Before slash handling: an agent's room line must not run as a command.
     const text = try @import("acp_room.zig").frame(arena, req.params, try proto.flattenPrompt(arena, prompt));
     var id_buf: [48]u8 = undefined;
-    const message_id = v2.mint(&id_buf, "user");
+    const message_id = d.admitted_id orelse v2.mint(&id_buf, "user");
     if (req.id != null) try proto.writeResult(w, req.id, .{ .messageId = message_id });
     try v2.writeUserMessage(w, sid, message_id, prompt, text);
     try v2.writeRunning(w, sid);

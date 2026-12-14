@@ -62,7 +62,16 @@ fn injectEntry(self: *Agent, entry: repl_glue.SteerEntry) void {
         _ = @import("subagent_steer.zig").handleSteerLine(self, self.arena, main_mod.g_out, entry.text) catch "";
         return;
     }
+    const before = self.messages.items.len;
     session_wake.injectSteer(self, entry.text);
+    if (self.messages.items.len > before) applied(self, entry.text);
+}
+
+/// Both queued and native follow-ups commit at a history append, not when
+/// taken off the queue or accepted by the transport.
+pub fn applied(self: *Agent, text: []const u8) void {
+    @import("turn_lifecycle.zig").phase(self, .steering);
+    @import("turn_lifecycle.zig").applied(self, text);
 }
 
 test "deliverSteers injects a burst in order and leaves force queued" {

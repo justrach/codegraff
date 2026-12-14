@@ -53,7 +53,11 @@ pub fn waitForeground(gpa: Allocator, io: Io, id: u64, wait_ms: u64) !FgWait {
             g_jobs.mutex.unlock(io);
             return result;
         }
-        if (job_wait.shouldPromote(waited >= deadline, job_wait.followup_pending.load(.acquire))) {
+        // A follow-up may predate the job (e.g. waiting for permission).
+        // Give a fast command the normal initial ramp to finish before
+        // turning its result into a second, unsolicited background turn.
+        const yield_to_input = waited >= 100 and job_wait.followup_pending.load(.acquire);
+        if (job_wait.shouldPromote(waited >= deadline, yield_to_input)) {
             const pair = takeUnread(gpa, job) catch {
                 g_jobs.mutex.unlock(io);
                 return error.OutOfMemory;

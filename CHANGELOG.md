@@ -10,6 +10,15 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.106
+
+### Reliable follow-ups and turn recovery
+
+- A follow-up sent during retry backoff now joins the scheduled retry instead of triggering a second upload with stale input.
+- Fast shell commands get a chance to finish after approval, avoiding unnecessary background turns when a follow-up is waiting.
+- Opted-in ACP clients can show live turn phases and retry delays, target a specific turn, and check delivery receipts after cancellation or restart. Repeating a message ID does not rerun the work. Distinct IDs keep intentional repeats separate.
+- Interrupted work stays available for inspection without automatically replaying prompts or tools. See the [ACP client contract](https://github.com/justrach/codegraff/blob/v0.302.74.106/docs/acp-compatibility.md#opt-in-turn-lifecycle).
+
 ## v0.302.74.105
 
 ### Follow-ups and recovery

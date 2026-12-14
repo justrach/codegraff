@@ -47,9 +47,16 @@ pub fn join(self: *Agent) !void {
         Agent.drainStdin();
         tty.restore(saved);
     };
+    // Early tools overlap the response. Only the owner waiting on a worker
+    // has left the stream; worker threads never publish turn transitions.
+    var waiting = false;
     for (state.jobs.items) |job| if (job.future) |*f| {
         while (!job.done.load(.acquire)) {
             if (Agent.esc_cancel.load(.acquire)) return error.Interrupted;
+            if (!waiting) {
+                @import("turn_lifecycle.zig").phase(self, .tool);
+                waiting = true;
+            }
             try std.Io.sleep(self.io, .fromMilliseconds(10), .awake);
         }
         f.await(self.io);

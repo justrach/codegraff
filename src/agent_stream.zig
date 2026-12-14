@@ -495,7 +495,7 @@ pub fn printDelta(self: *Agent, raw_line: []const u8) void {
 /// Protocol envelopes (response.created, ping, usage) are not tokens. These
 /// are the first event families that contain model-authored prose, reasoning,
 /// or function-call bytes across the three streaming wires.
-fn modelOutputStarted(kind: @import("provider.zig").Provider.Kind, obj: std.json.ObjectMap) bool {
+pub fn modelOutputStarted(kind: @import("provider.zig").Provider.Kind, obj: std.json.ObjectMap) bool {
     return switch (kind) {
         // The first step.start/step.delta is the first model-authored byte,
         // thought steps included (they are what the model is doing first).

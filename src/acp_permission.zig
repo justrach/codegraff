@@ -88,7 +88,11 @@ pub const Bridge = struct {
             if (v2.on()) v2.writeRequiresAction(self.out, self.session) catch return .deny;
             self.out.flush() catch return .deny;
         }
+        // Only a flushed request can block on consent. Lifecycle updates also
+        // write to the client, so never issue one under the output locks.
+        if (req.agent) |agent| @import("turn_lifecycle.zig").phase(agent, .approval);
         while (self.decision == null and !self.closed) self.ready.waitUncancelable(io, &self.mutex);
+        if (!self.closed) if (req.agent) |agent| @import("turn_lifecycle.zig").phase(agent, .tool);
         if (v2.on() and !self.closed) {
             const main = @import("main.zig");
             main.g_gui_mu.lockUncancelable(io);

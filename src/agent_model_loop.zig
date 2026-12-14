@@ -11,6 +11,7 @@ const main_mod = @import("main.zig");
 pub const marker = "stopped: model loop";
 
 pub const Stream = struct {
+    output_started: bool = false,
     detector: Detector = .{},
     reasoning_detector: Detector = .{},
     /// This reply's size before any tool call (agent_length_cutoff.zig).
@@ -26,6 +27,12 @@ pub const Stream = struct {
         const text = delta(agent.provider.kind, parsed.value);
         if (self.size.feed(agent, parsed.value, text.len)) return error.ReplyRunaway;
         if (agent.compaction_request) return;
+        // One transition per live stream, including a reconnect. Protocol
+        // envelopes alone are still waiting for the model, not output.
+        if (!self.output_started and parsed.value == .object and @import("agent_stream.zig").modelOutputStarted(agent.provider.kind, parsed.value.object)) {
+            self.output_started = true;
+            @import("turn_lifecycle.zig").phase(agent, .streaming);
+        }
         const enabled = agent.output_schema == null;
         if (enabled and !self.size.tool_seen and text.len == 0) {
             const r_text = @import("agent_length_cutoff.zig").reasoningDelta(agent.provider.kind, parsed.value);

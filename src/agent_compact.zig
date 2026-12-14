@@ -174,6 +174,7 @@ pub fn compact(self: *Agent) anyerror!usize {
         },
         .proceed => {},
     }
+    @import("turn_lifecycle.zig").phase(self, .compacting);
     const recent_start = plan.start;
     if (plan.pin_over_budget) self.compact_pin_degraded = true;
     const recent_messages = live_messages.items[recent_start..];

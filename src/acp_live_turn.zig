@@ -16,6 +16,8 @@ const turn_trace = @import("mainloop_trace.zig");
 const proto = @import("acp_protocol.zig");
 const followups = @import("followups.zig");
 const steer_now = @import("steer_now.zig");
+const lifecycle = @import("acp_lifecycle.zig");
+const events = @import("turn_lifecycle.zig");
 
 fn steerAcpPrompt(ctx: *anyopaque, arena: Allocator, out: *Io.Writer, output_lock: *Io.Mutex, req: proto.Request, text: []const u8) bool {
     const self: *LiveTurn = @ptrCast(@alignCast(ctx));
@@ -23,6 +25,9 @@ fn steerAcpPrompt(ctx: *anyopaque, arena: Allocator, out: *Io.Writer, output_loc
     if (params != .object) return false;
     const sid = @import("util.zig").strFieldObj(params.object, "sessionId") orelse return false;
     if (!std.mem.eql(u8, sid, self.session_id)) return false;
+    const explicit = std.mem.eql(u8, req.method, "_session/steering");
+    const can_steer = followups.applies(self.root.provider) and (explicit or !followups.queue);
+    if (lifecycle.handleLive(self, arena, out, output_lock, req, text, can_steer)) |handled| return handled;
     if (@import("subagent_steer.zig").isSubagentSteer(text)) {
         const reply = @import("subagent_steer.zig").handleSteerLine(self.root, arena, null, text) catch return false;
         output_lock.lockUncancelable(self.root.io);
@@ -43,24 +48,23 @@ fn steerAcpPrompt(ctx: *anyopaque, arena: Allocator, out: *Io.Writer, output_loc
         if (self.root.tracer) |tr| tr.note("steer", "an ACP prompt steered a live subagent");
         return true;
     }
-    const explicit = std.mem.eql(u8, req.method, "_session/steering");
-    if (!followups.applies(self.root.provider) or (!explicit and followups.queue)) return false;
-    if (!steer_now.send(text)) return false;
-    @import("job_wait.zig").noteFollowup();
+    if (!can_steer or !steer_now.sendFollowup(text)) return false;
+    // Already enqueued. A broken acknowledgement is not permission to
+    // enqueue the same prompt again on the idle dispatcher.
     output_lock.lockUncancelable(self.root.io);
     defer output_lock.unlock(self.root.io);
-    if (std.mem.eql(u8, req.method, "_session/steering")) {
-        proto.writeResult(out, req.id, .{ .outcome = "injected" }) catch return false;
+    if (explicit) {
+        proto.writeResult(out, req.id, .{ .outcome = "injected" }) catch return true;
     } else if (@import("acp_v2.zig").on()) {
         var id_buf: [48]u8 = undefined;
         const message_id = @import("acp_v2.zig").mint(&id_buf, "user");
         const prompt = params.object.get("prompt");
-        proto.writeResult(out, req.id, .{ .messageId = message_id }) catch return false;
-        @import("acp_v2.zig").writeUserMessage(out, self.session_id, message_id, prompt, text) catch return false;
+        proto.writeResult(out, req.id, .{ .messageId = message_id }) catch return true;
+        @import("acp_v2.zig").writeUserMessage(out, self.session_id, message_id, prompt, text) catch return true;
     } else {
-        proto.writeResult(out, req.id, .{ .stopReason = "end_turn" }) catch return false;
+        proto.writeResult(out, req.id, .{ .stopReason = "end_turn" }) catch return true;
     }
-    out.flush() catch return false;
+    out.flush() catch return true;
     if (self.root.tracer) |tr| tr.note("steer", "an ACP follow-up joined the live turn");
     return true;
 }
@@ -76,6 +80,7 @@ pub const LiveTurn = struct {
     prev_prompt_fp: [16]u8 = @splat(0),
     inbox: ?*@import("acp_inbox.zig").Inbox = null,
     dispatch: ?*@import("acp_engine.zig").Dispatch = null,
+    lifecycle: ?*lifecycle.Turn = null,
     /// Launch `--model`: outranks a loaded session's saved model, as on CLI resume.
     model_override: ?provider_mod.Provider = null,
     /// The context count the last mid-turn meter carried.
@@ -228,7 +233,7 @@ pub const LiveTurn = struct {
         // the root must never put that bare text on the JSON-RPC transport.
         var notices: Io.Writer.Allocating = .init(arena);
         defer notices.deinit();
-        const enqueued = try @import("turn_dedup.zig").enqueue(self.root, arena, &notices.writer, prompt);
+        const enqueued = try @import("turn_dedup.zig").enqueuePrompt(self.root, arena, &notices.writer, prompt, self.lifecycle != null);
         if (enqueued != .stuck and notices.written().len != 0)
             try self.writeNotice(arena, &output_lock, notices.written(), "");
         switch (enqueued) {
@@ -281,6 +286,12 @@ pub const LiveTurn = struct {
         // a duplicate or a command returning without a delivery boundary.
         self.root.steer_inbox = self.inbox;
         defer self.root.steer_inbox = null;
+        if (self.lifecycle != null) try session.saveSession(self.root, self.root.arena, self.root.session_name);
+        const prior = events.install(if (self.lifecycle) |turn| turn.begin(self, &output_lock) else null);
+        defer _ = events.install(prior);
+        defer if (self.lifecycle) |turn| {
+            if (!turn.settled) turn.finish(.failed);
+        };
         if (self.inbox) |inbox| inbox.setSteer(steerAcpPrompt, self, self.out, &output_lock);
         const result = providers.runTurnWithFallback(self.root, self.keys, arena, null);
         // Stop accepting steers and join any acknowledgement still in flight
@@ -352,7 +363,10 @@ pub const LiveTurn = struct {
             // #753: an API interruption is a failed turn, not a dead ACP
             // process. Save so the next prompt (and a respawn --resume) still
             // sees the tool results and the background-agent ledger.
-            session.saveSession(self.root, self.root.arena, self.root.session_name) catch {};
+            session.saveSession(self.root, self.root.arena, self.root.session_name) catch |save_err| {
+                if (self.lifecycle != null) return save_err;
+            };
+            if (self.lifecycle) |turn| turn.finish(if (self.cancelled_source != null) .cancelled else if (self.root.last_request_ladder_spent or turn.retry != null) .recoverable else .failed);
             return err;
         };
         // The REPL checkpoints after every turn (mainloop); an ACP host's
@@ -364,11 +378,12 @@ pub const LiveTurn = struct {
             try self.root.messages.append(try messages.textMessage(msg_alloc, "assistant", final));
         // A v2 host may tear down the process as soon as it sees idle and
         // resume the session in a different process for the very next prompt.
-        if (@import("acp_v2.zig").on()) {
+        if (self.lifecycle != null or @import("acp_v2.zig").on()) {
             try session.saveSession(self.root, self.root.arena, self.root.session_name);
         } else {
             session.saveSessionAsync(self.root, self.root.arena, self.root.session_name) catch {};
         }
+        if (self.lifecycle) |turn| turn.finish(if (cancelled() or @import("acp_engine.zig").cancel_flag.load(.acquire)) .cancelled else if (self.root.yielded != null) .yielded else .completed);
         // saw_text is "the LAST streamed event was answer text" (tool events
         // reset it in the sink): a turn that ended mid-text already delivered
         // the answer; one that ended on tools (attempt_completion flows) has

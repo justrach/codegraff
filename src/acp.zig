@@ -190,6 +190,7 @@ pub fn runAcpCommand(gpa: Allocator, io: Io, environ_map: anytype, root: *agent_
         .bind_session = LiveTurn.bindSession,
         .meter = liveMeter,
         .extra = liveModels,
+        .before_prompt = @import("acp_lifecycle.zig").admit,
         .mcp_servers = @import("acp_mcp_servers.zig").attach,
         .workspace = .{ .gpa = gpa, .io = io },
         .draft_subagents_enabled = std.mem.eql(u8, environ_map.get("GRAFF_ACP_DRAFT_SUBAGENTS") orelse "", "1"),
@@ -218,6 +219,11 @@ pub fn runAcpCommand(gpa: Allocator, io: Io, environ_map: anytype, root: *agent_
                 std.debug.print("acp: idle wake failed: {t}\n", .{err});
             },
             .line => |line| {
+                defer if (live.lifecycle) |turn| {
+                    turn.deinit();
+                    live.lifecycle = null;
+                    d.admitted_id = null;
+                };
                 const phase = handshake.before(io, line); // #1837
                 handleLine(&d, line_arena, if (replay != null) &replay_sink.writer else wire, line) catch |err| {
                     std.debug.print("acp: dispatch failed: {t}\n", .{err});
