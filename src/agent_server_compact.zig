@@ -371,6 +371,7 @@ pub fn manualCompact(self: *Agent) anyerror!usize {
     if (!main_mod.json_mode and @import("repl.zig").g_debug) try self.say("[compacting ~{d} tokens with OpenAI…]\n", .{pending_tokens});
     var progress = @import("compact_status.zig").begin(self);
     defer progress.end(self);
+    @import("turn_lifecycle.zig").phase(self, .compacting);
     var acp_run = @import("acp_compaction.zig").start(!self.sub and self.call_kind != .title);
     const result = switch (route) {
         .standalone => compactStandalone(self),
@@ -541,6 +542,7 @@ pub fn explicitCompact(self: *Agent) bool {
     }
     const body = buildCompactBody(self) catch return false;
     defer self.gpa.free(body);
+    @import("turn_lifecycle.zig").phase(self, .compacting);
     var acp_run = @import("acp_compaction.zig").start(!self.sub and self.call_kind != .title);
     defer acp_run.finish(.failed, null, "server compaction was refused or failed");
     var cp = self.provider;

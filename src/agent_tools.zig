@@ -75,6 +75,7 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
     const results = try self.historyAlloc().alloc(ExecResult, calls.len);
     if (try @import("turn_handoff.zig").rejectMixedBatch(self, calls, results)) return results;
     if (try @import("orchestrator_mode.zig").rejectMixedBatch(self, calls, results)) return results;
+    if (calls.len != 0) @import("turn_lifecycle.zig").phase(self, .tool);
     const eval_index = eval_control.evalCallIndex(calls);
     // ADR 0256: only a batch that completes needs the model family.
     const writes_complete = eval_control.completionIndex(calls) != null and @import("gemini_turns.zig").family(self.provider.model);

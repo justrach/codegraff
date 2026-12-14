@@ -88,6 +88,9 @@ pub const Dispatch = struct {
     durable_name: ?*const fn (ctx: *anyopaque) ?[]const u8 = null,
     meter: ?MeterFn = null,
     extra: ?ExtraFn = null,
+    // Optional durable admission before v2 acknowledges insertion or v1 runs.
+    before_prompt: ?ExtraFn = null,
+    admitted_id: ?[]const u8 = null,
     config: ?ConfigFn = null,
     set_config: ?SetConfigFn = null,
     /// The `model` option; only T3 Code's profile offers it (acp_model_option.zig).
@@ -228,7 +231,7 @@ fn promptTurn(d: *Dispatch, arena: Allocator, w: *Io.Writer, req: proto.Request)
     // #1285: a resent prompt this session already ran answers with that turn's
     // stop reason instead of starting another. A failed turn is not recorded.
     const resend = @import("resend.zig");
-    const resend_key: ?u64 = if (obj) |o| (if (resend.acpId(o)) |mid| resend.Ledger.keyOf(sid, mid) else null) else null;
+    const resend_key: ?u64 = if (d.admitted_id != null) null else if (obj) |o| (if (resend.acpId(o)) |mid| resend.Ledger.keyOf(sid, mid) else null) else null;
     if (resend_key) |key| if (resent.finished(key)) |prior| return respond(w, req, .{ .stopReason = prior.stopReason() });
     if (resend_key) |key| resent.begin(key, 0);
     if (d.bind_session) |bind| bind(d.ctx, sid);
@@ -452,6 +455,11 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         const options = configOptions(d, arena) catch |err| return respondError(w, req, err_internal, @errorName(err));
         if (v2.on()) return respond(w, req, .{ .configOptions = v2_setup.configOptions(options) });
         return respond(w, req, .{ .configOptions = options });
+    }
+    if (d.before_prompt) |admit| {
+        if (std.mem.eql(u8, req.method, "session/prompt") or std.mem.eql(u8, req.method, "_session/steering") or std.mem.eql(u8, req.method, "graff/status")) {
+            if (try admit(d.ctx, arena, w, req)) return;
+        }
     }
     // Live steering is consumed by acp_inbox; an idle, queued-mode or
     // attachment-bearing request returns ownership to the client for a prompt.

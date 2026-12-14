@@ -87,6 +87,11 @@ pub fn stepResponses(self: *Agent, response: std.json.ObjectMap) !?[]const u8 {
         if (item != .object) continue;
         if (@import("agent_async_tools.zig").duplicateItem(self, item)) continue;
         try self.messages.append(item); // valid as next-turn input
+        // A native WS steer is provisional in the stream: a failed reply
+        // requeues it. Report the original text only once it joins history.
+        if (@import("session_wake.zig").isSteer(item)) {
+            if (util.strFieldObj(item.object, "content")) |text| @import("turn_inbox.zig").applied(self, text);
+        }
         const itype = if (item.object.get("type")) |t| (if (t == .string) t.string else "") else "";
         if (@import("codex_tool_search.zig").isServerSideItem(itype)) {
             continue;

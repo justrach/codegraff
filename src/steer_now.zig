@@ -130,6 +130,15 @@ fn settleCut(self: *Agent, messages_before: usize, depth_before: usize) void {
 /// The TUI hands a mid-turn follow-up to the running turn. Page-allocated,
 /// like the line REPL's entries (turn_inbox frees them the same way).
 pub fn send(text: []const u8) bool {
+    return enqueue(text, false);
+}
+
+/// Set the wake flag before the turn can take and clear the queue entry.
+pub fn sendFollowup(text: []const u8) bool {
+    return enqueue(text, true);
+}
+
+fn enqueue(text: []const u8, wake: bool) bool {
     const owned = std.heap.page_allocator.dupe(u8, text) catch return false;
     repl_glue.steerLock();
     defer repl_glue.steerUnlock();
@@ -137,6 +146,7 @@ pub fn send(text: []const u8) bool {
         std.heap.page_allocator.free(owned);
         return false;
     };
+    if (wake) @import("job_wait.zig").noteFollowup();
     return true;
 }
 

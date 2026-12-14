@@ -428,6 +428,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0407](0407-steering-during-compaction.md) | A fitting follow-up can yield an automatic in-stream preflight to the answer request. ACP checkpoints accepted, unconsumed text before ending the turn. |
 | [0408](0408-steering-quiet-turns.md) | Wake quiet reads for follow-ups and coordinate normal ACP completion with the prompt pump. |
 | [0409](0409-upload-reset-retry.md) | After a fresh HTTP/2 upload protocol reset, use HTTPS over HTTP/1.1 on an already authorized retry, scoped to the request. |
+| [0410](0410-acp-turn-receipts.md) | Opted-in ACP clients address live turns, deduplicate by session and message ID, and recover receipts without replaying work. |
 
 ## When to write one
 

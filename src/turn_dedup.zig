@@ -32,6 +32,11 @@ pub const Outcome = enum { started, skipped, stuck };
 /// duplicate. The same words after an assistant reply are a new ask
 /// (learn-auto sends one prompt per model call).
 pub fn enqueue(root: *Agent, arena: Allocator, out: ?*Io.Writer, text: []const u8) !Outcome {
+    return enqueuePrompt(root, arena, out, text, false);
+}
+
+/// A fresh durable message ID already passed identity-based deduplication.
+pub fn enqueuePrompt(root: *Agent, arena: Allocator, out: ?*Io.Writer, text: []const u8, admitted: bool) !Outcome {
     if (@import("subagent_interactive.zig").line_notice) {
         // ADR 0247: a parked session resuming on its own says what woke it.
         if (out) |w| {
@@ -54,7 +59,7 @@ pub fn enqueue(root: *Agent, arena: Allocator, out: ?*Io.Writer, text: []const u
         _ = try @import("subagent_steer.zig").handleSteerLine(root, arena, out, text);
         return .skipped;
     }
-    if (messages.trailingUserIs(root.messages.items, text)) {
+    if (!admitted and messages.trailingUserIs(root.messages.items, text)) {
         hits +|= 1;
         if (hits >= max_replays) {
             // A skipped turn runs no model call and records no trajectory

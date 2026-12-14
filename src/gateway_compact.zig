@@ -162,6 +162,7 @@ pub fn run(self: *Agent) anyerror!?usize {
     if (!main_mod.json_mode and @import("repl.zig").g_debug) try self.say("[compacting {d} messages on the gateway…]\n", .{msgs.len});
     var progress = @import("compact_status.zig").begin(self);
     defer progress.end(self);
+    @import("turn_lifecycle.zig").phase(self, .compacting);
     var acp_run = acp_compaction.start(!self.sub and self.call_kind != .title);
     defer acp_run.finish(.failed, null, "hosted compaction did not complete"); // no-op once finished
 

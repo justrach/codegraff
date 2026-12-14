@@ -183,6 +183,9 @@ jobs:
       - name: ACP follow-ups reach the provider and survive cancellation (#2044)
         run: python3 scripts/replay-acp-followups.py zig-out/bin/graff
 
+      - name: ACP lifecycle, message identity and interruption recovery
+        run: python3 scripts/test-acp-lifecycle.py zig-out/bin/graff
+
       - name: Over-cap tool output spills to a session artifact (#409)
         run: python3 scripts/test-spill-artifact.py zig-out/bin/graff
 

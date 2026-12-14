@@ -58,7 +58,7 @@ const codex_chain = @import("codex_chain.zig");
 
 const req_stats = @import("req_stats.zig"); // GRAFF_REQ_STATS anatomy (session_settings arms req_stats.g_armed)
 const scratch = @import("agent_request_scratch.zig");
-const jitter = @import("retry_jitter.zig"); // #1274: every computed backoff is jittered upward
+const Failure = @import("agent_request_retry.zig").Failure;
 
 const budget_gate = @import("agent_request_budget.zig"); // #390 landing + #1932 per-send attempt ceiling
 pub const landing_note = budget_gate.landing_note;
@@ -176,7 +176,8 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
         const live = self.usesLiveTransport();
         self.streamed_text = false;
         self.streamed_args = .none;
-        const body = try @import("extension_runtime.zig").prepare(self, try self.buildBody(tools, force, live, stream_usage), &extensions);
+        const steer = @import("steer_now.zig");
+        var body = try @import("extension_runtime.zig").prepare(self, try self.buildBody(tools, force, live, stream_usage), &extensions);
         defer self.gpa.free(body);
         if (!self.sub) {
             const hud = @import("prompt_cache_hud.zig");
@@ -208,6 +209,14 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
             var retry_limit: ?usize = null;
             while (true) {
                 if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
+                // Steering during backoff belongs on the already scheduled
+                // retry. Preserve this ladder's budget and H1 fallback rather
+                // than sending a stale body, cutting it, and starting again.
+                if (attempts.sent != 0 and steer.pending(self) and steer.supersede(self)) {
+                    const updated = try @import("extension_runtime.zig").prepare(self, try self.buildBody(tools, force, live, stream_usage), &extensions);
+                    self.gpa.free(body);
+                    body = updated;
+                }
                 ordinary_attempts += 1;
                 var conv_buf: [96]u8 = undefined;
                 const conv = http_headers.requestCacheKey(self.io, self.label, self, self.provider, &conv_buf);
@@ -219,6 +228,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                 usage_attempts.begin();
                 self.h2_reset.clear();
                 self.retry_after_ms = 0; // #1795: clear per attempt so a prior Retry-After cannot leak
+                @import("turn_lifecycle.zig").phase(self, .requesting);
                 const attempt_body = if (live)
                     self.postLive(body)
                 else
@@ -264,8 +274,9 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                         const stalled = err == error.StreamStalled;
                         const what: []const u8 = if (stalled) "stream stalled" else "stream dropped";
                         const retries = if (stalled) &stall_retries else &drop_retries;
+                        const retry = Failure{ .err = err, .attempt = retries.* + 1, .limit = if (allow_resend) reconnect.maxRetries(stalled) + 1 else 1 };
                         if (allow_resend and retries.* < reconnect.maxRetries(stalled)) {
-                            try attempts.beforeRetry(self); // #1932: no send left, so no reconnect backoff either
+                            try retry.beforeRetry(self, &attempts);
                             retries.* += 1;
                             // #56: give a fresh WS one reconnect; if it stalls again,
                             // fall back to the reliable SSE transport for the rest of
@@ -276,10 +287,10 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                             if (telemetry.g_telem) |t| t.errorEvent("stream_retry", what);
                             @import("agent_stream.zig").noteStallRetry(self, stall_retries); // #680: clears the partial (fresh stream, no concat) + widens the between-lines budget (stalls only)
                             self.closeCodexWs(); // tear down the dead WS + null codex_prev_id for a full re-send (no-op off codex WS)
-                            self.sleepInterruptible(jitter.ms(self.io, reconnect.backoffMs(stalled, retries.*))) catch return error.Interrupted; // #1274: desync parallel reconnects
+                            try retry.wait(self, reconnect.backoffMs(stalled, retries.*));
                             continue :rebuild;
                         }
-                        // Budget gone: the turn is ending. Mid-turn cuts stayed silent.
+                        retry.exhausted(self);
                         self.last_request_ladder_spent = true; // #1930
                         @import("engine_sink.zig").forAgent(self).emit(self.io, .{ .transport_aborted = .{ .reason = if (stalled) .stalled else .dropped, .turn_ending = true } });
                         if (stalled) {
@@ -307,14 +318,15 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     // model-not-found, so surface it (with the body) as an ApiError whose
                     // message drives cross-provider failover, not a generic flake give-up.
                     if (err == error.OpenAiFlaky404) {
+                        const retry = Failure{ .err = err, .attempt = openai404_retries + 1, .limit = if (allow_resend) max_openai404_retries + 1 else 1 };
                         if (allow_resend and openai404_retries < max_openai404_retries) {
-                            try attempts.beforeRetry(self); // #1932
+                            try retry.beforeRetry(self, &attempts);
                             openai404_retries += 1;
-                            try self.say("[openai 404 (often spurious) — retrying ({d}/{d})]\n", .{ openai404_retries, max_openai404_retries });
                             if (self.tracer) |tr| tr.note("retry", "openai 404");
-                            self.sleepInterruptible(jitter.ms(self.io, RetryPlan.delayMs(false, openai404_retries - 1))) catch return error.Interrupted;
+                            try retry.wait(self, RetryPlan.delayMs(false, openai404_retries - 1));
                             continue;
                         }
+                        retry.exhausted(self);
                         self.last_api_error = std.fmt.allocPrint(self.arena, "openai 404 (model not found?): {s}", .{if (main_mod.g_5xx_body_len > 0) main_mod.g_5xx_body_buf[0..main_mod.g_5xx_body_len] else "not found"}) catch "openai 404: model not found";
                         if (telemetry.g_telem) |t| t.errorEvent("openai_404", self.last_api_error orelse "openai 404");
                         return error.ApiError;
@@ -337,42 +349,25 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                         "tls_request_construction",
                         if (err == error.TlsRequestConstructionCaWarmFailed) "rotated shared HTTP client generation; replacement CA prewarm failed" else "rotated shared HTTP client generation",
                     );
+                    const retry = Failure{ .err = err, .attempt = attempt + 1, .limit = max_attempts };
                     if (attempt + 1 < max_attempts) {
-                        try attempts.beforeRetry(self); // no send left: end now, not after the backoff
+                        try retry.beforeRetry(self, &attempts);
                         // ADR 0409: only switch protocol on an already admitted retry.
                         if (self.h2_reset.retryUploadOnH1(err)) {
                             self.http1_retry = true;
                             if (self.tracer) |tr| tr.note("transport", "retrying this upload over HTTPS with HTTP/1.1");
                         }
                         if (throttled) {
-                            // #retry-after: prefer the provider's Retry-After
-                            // (429/503) over our computed backoff, capped — like
-                            // opencode, so we wait at least as long as the server asked.
-                            // #1274: jitter only adds on top, so parallel agents desync.
-                            const server_ra = self.retry_after_ms;
-                            const delay_ms = jitter.ms(self.io, if (server_ra > 0) server_ra else RetryPlan.delayMs(throttled, attempt));
-                            const ra_note: []const u8 = if (server_ra > 0) " (server retry-after)" else "";
-                            const what: []const u8 = if (err == error.RateLimited) "rate limited (429)" else "server error (5xx)";
-                            // Never echo the captured 429/5xx body. Envelopes from
-                            // OpenRouter and similar include user ids, BYOK/settings
-                            // URLs, and routing docs. Classifiers still read g_5xx_body_buf.
-                            try self.say("[{s}{s} — retrying in {d}s ({d}/{d})]\n", .{ what, ra_note, delay_ms / 1000, attempt + 1, max_attempts });
-                            policy.noteRetry(self, what);
-                            self.sleepInterruptible(delay_ms) catch return error.Interrupted;
+                            policy.noteRetry(self, if (err == error.RateLimited) "rate limited (429)" else "server error (5xx)");
                         } else {
-                            // Ordinary flakes keep six attempts; only construction TLS gets a longer outage window.
-                            const delay_ms = jitter.ms(self.io, RetryPlan.delayMs(throttled, attempt));
-                            var h2_buf: [192]u8 = undefined;
-                            if (scratch.showRecoveredTransportRetry(self.call_kind))
-                                @import("turn_chrome.zig").emitRetryNotice(self.io, self.h2_reset.errorLabel(err, &h2_buf), attempt + 1, max_attempts);
-                            // Same trace breadcrumb the 429/5xx branch leaves: a
-                            // transport-flake retry is otherwise invisible in the
-                            // session trace, hiding how flaky a provider really is.
                             policy.noteFlake(self, &gw_retry, err);
-                            self.sleepInterruptible(delay_ms) catch return error.Interrupted;
                         }
+                        // Prefer capped Retry-After on 429/5xx. Never echo the captured body.
+                        const server_ra = if (throttled) self.retry_after_ms else 0;
+                        try retry.wait(self, if (server_ra > 0) server_ra else RetryPlan.delayMs(throttled, attempt));
                         continue;
                     }
+                    retry.exhausted(self);
                     // A refused loopback connection means the local server (oMLX, LM Studio, mlx-lm) is not running: name it.
                     const down: []const u8 = if (err == error.ConnectionRefused and @import("keys_cli.zig").isLocalUrl(self.provider.url)) self.provider.url else "";
                     try @import("provider_error_copy.zig").reportTransportGiveUp(self, err, max_attempts, main_mod.g_5xx_body_buf[0..main_mod.g_5xx_body_len], down);

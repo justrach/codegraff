@@ -144,14 +144,17 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
                 // The terminal frame can win the race with a read watchdog.
                 // Keep the completed reply, then answer the new input at the
                 // normal step boundary, without resetting budgets or tools.
-                if (!self.sub) if (self.steer_inbox) |inbox| {
+                if (!self.sub) {
                     const orch = @import("orchestrator_mode.zig");
                     const handing_off = orch.handoff_active and (orch.g_phase == .planning or orch.g_replan_reason != null);
-                    if (!handing_off and !try inbox.tryFinishSteering()) {
-                        self.completed = null;
-                        continue;
+                    if (!handing_off) {
+                        if (self.steer_inbox) |inbox| if (!try inbox.tryFinishSteering()) {
+                            self.completed = null;
+                            continue;
+                        };
+                        @import("turn_lifecycle.zig").phase(self, .settling);
                     }
-                };
+                }
                 settleFinal(self);
                 return review_deadline.finish(text);
             }

@@ -6,6 +6,11 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.106
+    \\  • Follow-ups during backoff now join the scheduled retry. Fast commands can finish after approval.
+    \\  • ACP clients can opt into live turn progress, message IDs and durable delivery receipts.
+    \\  • Inspect interrupted work after a restart without automatically replaying it.
+    \\
     \\0.302.74.105
     \\  • Follow-ups can redirect quiet replies and interrupt automatic compaction when there's room.
     \\  • ACP keeps accepted messages across cancellation and reload, including at the end of a reply.

@@ -18,6 +18,41 @@ The upstream schema is authoritative when a secondary explanation differs.
 Optional capabilities must be negotiated; supporting ACP does not mean every
 optional feature or draft extension is enabled.
 
+## Opt-in turn lifecycle
+
+For a plain-text `session/prompt` on an active durable session, send
+`params._meta["graff/lifecycle"] = true` or supply `params.clientUserMessageId`
+(a nonempty string up to 1024 bytes). Use a fresh ID per intentional message,
+even if the words repeat; reuse the ID only to retry the same delivery.
+Without a supplied ID the worker generates one. Legacy turns send no extra
+events. Commands, room posts, side requests and attachments use ordinary ACP.
+
+- `graff/turn` carries `sessionId`, `turnId`, increasing per-turn `seq` and
+  `phase`. Phases include `preparing`, `compacting`, `requesting`, `streaming`,
+  `tool`, `approval`, `steering`, `retrying`, `offline`, and `settling`.
+  Retry events add `reason`, `attempt` (failed attempt, starting at one),
+  `limit`, `delayMs` and `willRetry`. These are progress, not answer text.
+  Terminal phases are `completed`, `cancelled`, `yielded`, `failed` and
+  `recoverable`. Keep using the standard ACP reply or v2 idle as the wire
+  boundary; a terminal phase is not an instruction to send another prompt.
+- For a live update, use `expectedTurnId` on `session/prompt` or explicit
+  `_session/steering`. A stale or unavailable target and a conflicting message
+  ID fail with `-32602`. In queue mode use explicit steering for Send now, or
+  omit the target on a normal prompt to wait for the next turn.
+- `graff/receipt` carries `sessionId`, `turnId`, `messageId` and `state`.
+  `queued` records acceptance, `submitted` means local request admission or
+  incorporation of a steer into history, and `answered` follows a successful
+  checkpoint. None proves remote execution. Duplicate delivery acknowledges
+  without re-running; ACP v2 uses the admitted ID in the insertion reply.
+- Request `graff/status` with `{sessionId}` during execution or after load for
+  `{turnId, phase, seq, retry, receipts}` of the latest tracked turn and the
+  session's receipts. `retry` is populated during backoff. A process lost
+  before settlement reports `recoverable`; `interrupted` or `uncertain`
+  receipts can be inspected with `includePendingText: true`. Check saved history
+  and tool effects before explicitly continuing with a new ID. There is no
+  automatic retry on load. The private journal is capped at 8192 entries or
+  8 MiB per session; admission fails rather than evicting accepted IDs.
+
 ## Release contract
 
 | Surface | Behavior and scope | Regression coverage |

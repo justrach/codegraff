@@ -17,7 +17,7 @@ pub const SteerFn = *const fn (ctx: *anyopaque, arena: std.mem.Allocator, out: *
 
 /// Steering carries text only: images and embedded resources must remain in
 /// the ordinary queued prompt so their payload is not silently dropped.
-fn plainPrompt(prompt: ?std.json.Value) bool {
+pub fn plainPrompt(prompt: ?std.json.Value) bool {
     const p = prompt orelse return false;
     if (p == .string) return p.string.len > 0;
     if (p != .array or p.array.items.len == 0) return false;
@@ -277,6 +277,14 @@ pub const Inbox = struct {
                 };
             }
             if ((std.mem.eql(u8, r.method, "session/prompt") or std.mem.eql(u8, r.method, "_session/steering")) and self.trySteer(arena.allocator(), r)) return;
+            if (std.mem.eql(u8, r.method, "graff/status")) {
+                if (self.enterSteer()) |target| {
+                    defer self.leaveSteer();
+                    if (target.func) |func| if (target.ctx) |ctx| {
+                        if (func(ctx, arena.allocator(), target.out, target.output_lock, r, "")) return;
+                    };
+                }
+            }
             if (std.mem.eql(u8, r.method, "graff/agents") and self.tryLiveAgents(arena.allocator(), r)) return;
         }
         self.mutex.lockUncancelable(self.io);
