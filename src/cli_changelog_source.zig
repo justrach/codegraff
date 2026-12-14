@@ -6,6 +6,11 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.105
+    \\  • Follow-ups can redirect quiet replies and interrupt automatic compaction when there's room.
+    \\  • ACP keeps accepted messages across cancellation and reload, including at the end of a reply.
+    \\  • Recover from HTTP/2 upload resets within the retry budget and identify DNS failures in saved turns.
+    \\
     \\0.302.74.104
     \\  • Writable subagents can batch edits and checks without sharing bindings across workers.
     \\  • Select native calls, ordered batches or first-read hints with GRAFF_WORKER_POLICY.
