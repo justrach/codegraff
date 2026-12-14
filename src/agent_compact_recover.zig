@@ -145,6 +145,10 @@ pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ ApiError, R
         if (err == error.RunBudgetExhausted) return error.RunBudgetExhausted;
         if (@import("http.zig").dnsFailure(err)) return error.ApiError;
         switch (err) {
+            error.Steered => {
+                if (self.tracer) |tr| tr.note("steer", "preflight yielded to a follow-up; compact in the answer request");
+                return; // not a failed summary: never trim or retry it
+            },
             error.Interrupted => {
                 self.compact_transport_failures = 0;
                 return; // user hit Esc mid-compaction

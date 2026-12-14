@@ -219,6 +219,7 @@ pub const Agent = struct {
     last_api_reauth: ?@import("auth_recovery.zig").Recovery = null,
     last_api_error_detail: ?@import("provider_error_copy.zig").Detail = null,
     h2_reset: @import("http2_reset.zig").Diag = .{},
+    http1_retry: bool = false, // ADR 0409: scoped to one request body, not the origin
     retry_after_ms: u64 = 0, // #retry-after: this attempt's provider Retry-After (429/503), cleared per attempt; 0 = computed backoff
     /// Text streamed so far in the current request — on Esc-interrupt this is
     /// what survives into history (with an "[interrupted]" marker appended).
@@ -226,7 +227,9 @@ pub const Agent = struct {
     stream_quiet: bool = false, // mute live paint (one-shot / compact); transport still streams
     compaction_request: bool = false, // the current model call is the synthetic compaction-summary request
     steer_idle_depth: usize = 0, // steer_now: queue depth at a follow-up cut that delivered nothing; no cut until it grows (per turn)
+    steer_inbox: ?*@import("acp_inbox.zig").Inbox = null, // live root only: join ACP acknowledgements before settling a final
     server_compaction_request: bool = false, // force one explicit Codex in-stream compaction pass
+    compact_steer_room: u64 = 0, // #2043: only the pre-send gate may yield to a fitting follow-up
     compaction_window: @import("compaction_window.zig").State = .{}, // durable standalone-window provenance
     responses_output_limit: ?u32 = null, // auxiliary override (title=64); compaction always uses 4096
     last_request_context_overflow: bool = false, // explicit provider rejection, not an inferred meter threshold
@@ -276,7 +279,6 @@ pub const Agent = struct {
     // 600-line goal); member-aliased so `self.prompt()` still reads as one
     // of Agent's own methods.
     pub const prompt = prompt_ui.prompt;
-
     // say()/sayApiError() human-facing lines and emit() — the structured
     // --json JSONL writer — live in agent_output.zig (#422, 600-line cap).
     // Member-aliased so `self.say(...)`/`self.emit(...)` resolve unchanged.

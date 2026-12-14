@@ -10,6 +10,15 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.105
+
+### Follow-ups and recovery
+
+- Follow-ups can redirect a quiet reply without waiting for another response event. Automatic compaction can also yield when there's room for the new input.
+- ACP answers follow-ups that arrive as a reply ends and keeps accepted messages in order across cancellation and reload.
+- After an HTTP/2 protocol reset during upload on a fresh connection, an allowed retry uses HTTP/1.1 over TLS. Retry limits and `--no-model-resends` still apply.
+- Saved turns now identify DNS failures so you know when to check connectivity before retrying.
+
 ## v0.302.74.104
 
 ### Subagents

@@ -203,6 +203,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
         // few times with a fresh connection; on persistent failure surface
         // error.ApiError so the REPL returns to the prompt, never crashes.
         const resp_body = blk: {
+            defer self.http1_retry = false;
             var ordinary_attempts: usize = 0;
             var retry_limit: ?usize = null;
             while (true) {
@@ -239,7 +240,9 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     // detached title must not launch a replacement request.
                     if (err == error.Interrupted) return error.Interrupted;
                     if (err == error.Steered) {
-                        if (!allow_resend) return err;
+                        // Never rebuild with tools disabled: unwind the quiet pass first.
+                        if (self.compaction_request or !allow_resend) return err;
+                        @import("engine_sink.zig").forAgent(self).emit(self.io, .{ .stream_aborted = .steered });
                         if (@import("steer_now.zig").supersede(self)) continue :rebuild;
                     }
                     if (err == error.Canceled) return error.Canceled;
@@ -336,6 +339,11 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     );
                     if (attempt + 1 < max_attempts) {
                         try attempts.beforeRetry(self); // no send left: end now, not after the backoff
+                        // ADR 0409: only switch protocol on an already admitted retry.
+                        if (self.h2_reset.retryUploadOnH1(err)) {
+                            self.http1_retry = true;
+                            if (self.tracer) |tr| tr.note("transport", "retrying this upload over HTTPS with HTTP/1.1");
+                        }
                         if (throttled) {
                             // #retry-after: prefer the provider's Retry-After
                             // (429/503) over our computed backoff, capped — like
@@ -374,7 +382,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     if (self.tracer) |tr| tr.api(self.label, self.sub, self.provider.model, 0, body.len, 0, 0, 0, true);
                     if (self.compaction_request and http.dnsFailure(err)) return err;
                     // Preflight records one boundary on the live history only if it ends the turn.
-                    if (!self.compaction_request) try scratch.preserveFailedRequest(self);
+                    if (!self.compaction_request) try scratch.preserveTransportFailure(self, err);
                     return error.ApiError;
                 }
             }

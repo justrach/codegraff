@@ -38,7 +38,8 @@ const tty = term.tty;
 const http = @import("http.zig");
 const http_stall = @import("http_stall.zig");
 const WatchdogFired = http.WatchdogFired;
-const deadlineStallTask = @import("agent_interrupt.zig").deadlineStallTask;
+const steering = @import("agent_ws_steer.zig");
+const Wake = @import("steer_now.zig").Wake;
 const watchdogError = http.watchdogError;
 
 /// (#401) The tokens-flowing classifier: its own module (this file is at the
@@ -175,8 +176,13 @@ pub fn wssUrl(arena: std.mem.Allocator, https_url: []const u8) ![]u8 {
     return arena.dupe(u8, https_url);
 }
 
-fn wsReadTask(client: *ws.WsClient, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) ws.Error!ws.Opcode {
-    return client.readMessage(gpa, out);
+fn wsReadTask(client: *ws.WsClient, gpa: std.mem.Allocator, out: *std.ArrayList(u8), prefetch: bool) ws.Error!void {
+    // On a live steerable socket, race only a non-consuming raw peek. Never
+    // interrupt TLS decoding, a partial frame, or a control-frame write and
+    // then try to reuse the same socket. The owner joins before sending.
+    if (prefetch) {
+        _ = try client.rd.interface.peekByte();
+    } else _ = try client.readMessage(gpa, out);
 }
 
 // Socket operations live in a separate module to keep this file within the
@@ -366,7 +372,7 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
     var loop_guard: @import("agent_model_loop.zig").Stream = .{};
     var sig: TokenSignal = .{};
     var text_seen = false;
-    var steer_st: @import("agent_ws_steer.zig").Session = .{};
+    var steer_st: steering.Session = .{};
     defer steer_st.settle(gpa); // a steer the returned body does not carry goes back on the queue
 
     stream: while (true) {
@@ -387,13 +393,16 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
         //     http_stall.budgetMs is what streamStallWatch asks the SSE reader's
         //     budget of on every tick; it cannot change mid-wait, so deciding it
         //     here is equivalent and lets both regimes share one watchdog arm.
+        const native = steering.steers(self);
+        const prefetch = native and steer_st.canFlush() and client.r.bufferedLen() == 0 and client.rd.interface.bufferedLen() == 0;
+        const wake: Wake = if (prefetch) .{ .reply = 0 } else if (!native or steer_st.phase == .waiting) .forRead(self) else .off;
         read: {
             const head_wait = reused and frames_seen == 0;
             const budget = if (head_wait) http.head_stall_ms else http_stall.interFrameBudgetMs(http.stream_stall_ms, frames_seen > 0, text_seen and sig.open, self.stall.widen);
-            const ReadDone = union(enum) { msg: ws.Error!ws.Opcode, stall: WatchdogFired };
+            const ReadDone = union(enum) { msg: ws.Error!void, stall: WatchdogFired };
             var rd_buf: [2]ReadDone = undefined;
             var rsel: Io.Select(ReadDone) = .init(self.io, &rd_buf);
-            rsel.concurrent(.msg, wsReadTask, .{ client, gpa, &fbuf }) catch {
+            rsel.concurrent(.msg, wsReadTask, .{ client, gpa, &fbuf, prefetch }) catch {
                 // #56 Fix-B: pool exhausted — mirror the SSE line-read fail-safe. A bare
                 // blocking readMessage can hang forever on a half-open ws with no
                 // watchdog; end the turn as StreamStalled (never a hang, never a user
@@ -402,7 +411,7 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
                 if (self.tracer) |tr| tr.note("ws", "stall");
                 return error.StreamStalled;
             };
-            rsel.concurrent(.stall, deadlineStallTask, .{ self.io, orig_tio != null, budget, @import("agent_interrupt.zig").childHandle(self) }) catch {
+            rsel.concurrent(.stall, @import("agent_interrupt.zig").deadlineOrSteer, .{ self.io, orig_tio != null, budget, @import("agent_interrupt.zig").childHandle(self), wake }) catch {
                 if (@import("agent_interrupt.zig").childHandle(self) != null) {
                     rsel.cancelDiscard();
                     return error.StreamStalled;
@@ -422,7 +431,11 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
             rsel.cancelDiscard();
             switch (first) {
                 .msg => |m| _ = m catch |e| return e,
-                .stall => |w| if (head_wait) {
+                .stall => |w| if (w == .steered) {
+                    if (!prefetch) return error.Steered;
+                    steering.flush(self, client, &steer_st);
+                    continue :stream;
+                } else if (head_wait) {
                     // A reused socket that answered NOTHING is a transport
                     // failure, not the end of the turn: no user-facing "ending
                     // turn" line (postLive retries a fresh socket, as for a send
@@ -438,6 +451,7 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
                 },
             }
         }
+        if (prefetch) continue :stream; // the ordinary frame reader now has buffered input
         // A frame landed: the peer is alive, which retires the head budget — but
         // it is NOT the tokens-flowing signal (the first frames of a turn are
         // protocol events that arrive before the model has thought). Counted
@@ -476,16 +490,13 @@ pub fn postResponsesWs(self: *Agent, body: []const u8) ![]u8 {
             if (self.tracer) |tr| tr.note("ws", "terminal API error frame");
             break :stream;
         }
-        if (try @import("agent_ws_steer.zig").tick(self, client, fbuf.items, &steer_st, &full.writer, &text_seen)) {
+        if (try steering.tick(self, client, fbuf.items, &steer_st, &full.writer, &text_seen)) {
             if (self.tracer) |tr| tr.note("ws", "completed");
             break :stream;
         }
         if ((orig_tio != null and escPressed(true)) or (self.sub and @import("agent_interrupt.zig").foregroundInterrupted(self))) return error.Interrupted;
         // GPT-6 on Codex/OpenAI steers server-side (tick above); anything else supersedes the reply.
-        if (!@import("agent_ws_steer.zig").steers(self) and @import("steer_now.zig").pending(self)) {
-            engine_sink.forAgent(self).emit(self.io, .{ .stream_aborted = .steered });
-            return error.Steered;
-        }
+        if (!steering.steers(self) and Wake.forRead(self).ready()) return error.Steered;
     }
     self.traceFirstToken(); // tool-only responses fall back to completion time
     self.codex_ws_used_ms = nowAwakeMs(self.io); // completed turn — restart the idle window (#codex-ws)

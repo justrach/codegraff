@@ -380,6 +380,55 @@ test "FrameTap over real http_zig.Conn classifies HTTP_1_1_REQUIRED, REFUSED_STR
     try std.testing.expect(!h2_buf.bufferedRedialFreshH2(false, true, error.RstStream));
 }
 
+test "#1730: loopback HTTP2 upload reset changes only the next admitted request attempt" {
+    const ca = std.c.getenv("GRAFF_UPLOAD_TEST_CA") orelse return error.SkipZigTest;
+    const port = try std.fmt.parseInt(u16, std.mem.span(std.c.getenv("GRAFF_UPLOAD_TEST_PORT") orelse return error.SkipZigTest), 10);
+    const main = @import("main.zig");
+    const plan = @import("http.zig").RetryPlan;
+    const old_h2 = main.g_http2;
+    const old_strict = plan.no_model_resends;
+    defer main.g_http2 = old_h2;
+    defer plan.no_model_resends = old_strict;
+    main.g_http2 = true;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    defer @import("http2_pool.zig").shutdown(io);
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    const now = Io.Clock.real.now(io);
+    try client.ca_bundle.rescan(gpa, io, now);
+    try client.ca_bundle.addCertsFromFilePathAbsolute(gpa, io, now, std.mem.span(ca));
+    client.now = now;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const repl = @import("repl_turn.zig");
+    var ctx = repl.testCtx(&client);
+    ctx.provider = ict.provider(try std.fmt.allocPrint(a, "https://localhost:{d}/reset-upload", .{port}));
+    var output: Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var approvals: @import("approvals.zig").Approvals = .{ .yolo = true };
+    var root = try repl.turnAgent(&ctx, gpa, a, .{}, &output.writer, &approvals);
+    defer root.tools_used.deinit(gpa);
+    defer @import("agent_render.zig").deinitMarkdown(&root);
+    const large = try a.alloc(u8, 1024 * 1024);
+    @memset(large, 'x');
+    try root.messages.append(try @import("messages.zig").textMessage(a, "user", large));
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_model_attempts = 2 };
+    root.run_budget = &budget;
+    plan.no_model_resends = false;
+    _ = try root.request(null);
+    try std.testing.expectEqual(@as(u64, 2), budget.model_attempts.load(.acquire));
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "OK") != null);
+    // A new request probes H2 again. Neither limit permits a hidden H1 POST.
+    budget.max_model_attempts = 3;
+    try std.testing.expectError(error.RunBudgetExhausted, root.request(null));
+    budget.max_model_attempts = 5;
+    plan.no_model_resends = true;
+    try std.testing.expectError(error.ApiError, root.request(null));
+    try std.testing.expectEqual(@as(u64, 4), budget.model_attempts.load(.acquire));
+}
+
 test "#1903: captureErrorBody reads bounded chunks without crossing connection and request allocators" {
     const main_mod = @import("main.zig");
     const stream_h2 = @import("agent_stream_h2.zig");

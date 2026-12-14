@@ -81,6 +81,20 @@ pub const Inbox = struct {
         self.setSteer(null, null, null, null);
     }
 
+    /// Linearize a normal final answer against the pump. A prompt which
+    /// already copied our target gets to finish enqueueing first. Once the
+    /// queue is empty, later prompts must go through normal dispatch instead
+    /// of being acknowledged by a turn that can no longer answer them.
+    pub fn tryFinishSteering(self: *Inbox) error{Interrupted}!bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (self.steering > 0) self.steer_idle.waitUncancelable(self.io, &self.mutex);
+        if (self.cancelled) return error.Interrupted;
+        if (@import("steer_now.zig").queued()) return false;
+        self.steer_fn = null;
+        return true;
+    }
+
     const Target = struct { func: ?SteerFn, ctx: ?*anyopaque, out: *Io.Writer, output_lock: *Io.Mutex };
 
     /// The live turn's steer target, counted in `steering` until leaveSteer;

@@ -163,7 +163,7 @@ fn postRetry(gpa: Allocator, client: *std.http.Client, provider: Provider, body:
 /// stream, root `-p` (ADR 0046) and subagents (#682) included: not this path.
 pub var post_deadline_ms: u64 = 5 * 60 * 1000;
 
-pub const WatchdogFired = enum { esc, deadline };
+pub const WatchdogFired = enum { esc, deadline, steered };
 
 /// Classify a fired stream/head watchdog into an error. A user Esc is a
 /// deliberate cancel — error.Interrupted, which request()'s retry loop never
@@ -173,7 +173,11 @@ pub const WatchdogFired = enum { esc, deadline };
 /// turn). This is the seam that keeps a stall from being mislabeled as an
 /// Esc — the root cause of #134.
 pub fn watchdogError(w: WatchdogFired, on_deadline: anyerror) anyerror {
-    return if (w == .esc) error.Interrupted else on_deadline;
+    return switch (w) {
+        .esc => error.Interrupted,
+        .deadline => on_deadline,
+        .steered => error.Steered,
+    };
 }
 
 test "watchdogError (#134): Esc -> Interrupted; a deadline is the caller's error, never Interrupted" {

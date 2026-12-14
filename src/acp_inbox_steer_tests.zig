@@ -115,6 +115,35 @@ test "a steer that arrives after the turn cleared its target is queued for the n
     try std.testing.expectEqual(@as(usize, 1), inbox.lines.items.len);
 }
 
+test "#2044: a pending steer prevents settlement; later prompts queue after the final" {
+    // The prompt queued after sealing interrupts background waits. This test
+    // has no next root turn to consume that process-wide signal.
+    const pending = &@import("job_wait.zig").followup_pending;
+    const saved = pending.load(.acquire);
+    defer pending.store(saved, .release);
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    var reader: Io.Reader = .fixed("");
+    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = io, .reader = &reader };
+    defer inbox.deinit();
+    var turn: Turn = .{ .inbox = &inbox, .out = &aw.writer };
+    inbox.setSteer(Turn.steer, &turn, &aw.writer, &turn.output_lock);
+    defer inbox.clearSteer();
+    inbox.begin();
+    defer inbox.end();
+    try std.testing.expect(@import("steer_now.zig").send("finish this too"));
+    try std.testing.expect(!try inbox.tryFinishSteering());
+    try inbox.accept(prompt_line);
+    try std.testing.expectEqual(@as(u32, 1), turn.steered.load(.acquire));
+    const entry = @import("turn_inbox.zig").popSteerSoft().?;
+    defer std.heap.page_allocator.free(entry.text);
+    try std.testing.expectEqualStrings("finish this too", entry.text);
+    try std.testing.expect(try inbox.tryFinishSteering());
+    try inbox.accept(prompt_line);
+    try std.testing.expectEqual(@as(u32, 1), turn.steered.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 1), inbox.lines.items.len);
+}
+
 test "steers racing turn ends from several threads are each delivered or queued once" {
     var aw: Io.Writer.Allocating = .init(std.testing.allocator);
     defer aw.deinit();

@@ -108,6 +108,10 @@ pub const Session = struct {
     committed: bool = false,
     steers: std.ArrayList(Steer) = .empty,
 
+    pub fn canFlush(st: *const Session) bool {
+        return st.phase == .running and !st.paused and st.live_id.len != 0;
+    }
+
     fn count(st: *const Session, state: State) usize {
         var n: usize = 0;
         for (st.steers.items) |s| n += @intFromBool(s.state == state);
@@ -233,7 +237,7 @@ pub fn tick(self: anytype, client: anytype, frame: []const u8, st: *Session, bod
         .broke => return true, // not committed: settle hands every steer back
         .other => {},
     }
-    if (st.phase == .running and !st.paused and st.live_id.len > 0) flush(self, client, st);
+    if (st.canFlush()) flush(self, client, st);
     return finished(self, st, body);
 }
 
@@ -250,21 +254,27 @@ fn finished(self: anytype, st: *Session, body: *Io.Writer) !bool {
 
 /// Send each queued soft follow-up as a steer on the live response. A force
 /// entry stays queued for the interrupt path, as in turn_inbox.
-fn flush(self: anytype, client: anytype, st: *Session) void {
+pub fn flush(self: anytype, client: anytype, st: *Session) void {
     while (@import("turn_inbox.zig").popSteerSoft()) |entry| {
         if (entry.text.len == 0) {
             std.heap.page_allocator.free(entry.text);
             continue;
         }
-        const frame = buildSteerFrame(self.gpa, st.live_id, entry.text) catch return steer_now.requeue(&.{entry.text});
+        const frame = buildSteerFrame(self.gpa, st.live_id, entry.text) catch return deferSteer(st, entry.text);
         defer self.gpa.free(frame);
-        st.steers.append(self.gpa, .{ .text = entry.text }) catch return steer_now.requeue(&.{entry.text});
+        st.steers.append(self.gpa, .{ .text = entry.text }) catch return deferSteer(st, entry.text);
         client.sendText(frame) catch {
             _ = st.steers.pop(); // a dead socket: the read loop fails next
-            return steer_now.requeue(&.{entry.text});
+            return deferSteer(st, entry.text);
         };
         note(self, "a follow-up went out as response.steer");
     }
+}
+
+// Do not immediately wake and repeat a failed send on the same response.
+fn deferSteer(st: *Session, text: []const u8) void {
+    st.paused = true;
+    steer_now.requeue(&.{text});
 }
 
 /// Write each accepted steer into the body where the server applied it, and
