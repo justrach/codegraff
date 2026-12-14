@@ -34,6 +34,7 @@ pub const Progress = struct {
     last_ms: std.atomic.Value(i64),
     assembly_expired: bool = false, // read only after the watchdog has joined
     child: ?@import("agent_interrupt.zig").ChildHandle = null,
+    compact_steer_room: u64 = 0,
 
     pub fn init(io: Io, limits: Limits) Progress {
         const now = nowMs(io);
@@ -52,6 +53,7 @@ pub const Progress = struct {
                 return .esc;
             }
             if (@import("agent_interrupt.zig").interrupted(self.io, self.child)) return .esc;
+            if (@import("steer_now.zig").compactPending(self.compact_steer_room)) return .steered;
         }
         const elapsed: u64 = @intCast(@max(nowMs(self.io) - self.started_ms, 0));
         self.assembly_expired = elapsed >= @max(self.limits.total_ms, self.limits.idle_ms);

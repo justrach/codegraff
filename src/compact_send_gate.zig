@@ -33,7 +33,15 @@ pub fn compact(self: *Agent, recovery_meter: u64) !void {
     const rewrites = self.history_rewrites;
     self.last_request_ladder_spent = false; // only this compaction's request may set it
     const server = @import("agent_server_compact.zig");
-    server.autocompactForRequest(self, recovery_meter, server.armFor(self)) catch |err| switch (err) {
+    // Only a preflight with a real answer request immediately behind it can
+    // yield. That request carries the in-stream directive too. Reserve space
+    // for the answer; manual compaction and over-window recovery must finish.
+    const arm = server.armFor(self);
+    if (arm and !self.sub and self.call_kind == .root and server.manualRoute(self.provider) == .in_stream and
+        !@import("http.zig").RetryPlan.no_model_resends)
+        self.compact_steer_room = self.provider.context -| recovery_meter -| 4096;
+    defer self.compact_steer_room = 0;
+    server.autocompactForRequest(self, recovery_meter, arm) catch |err| switch (err) {
         // A terminal resolver error on a standalone POST has no request() ladder.
         error.ApiError => self.last_request_ladder_spent = true,
         error.RunBudgetExhausted => return err,

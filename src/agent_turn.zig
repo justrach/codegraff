@@ -97,6 +97,11 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             try @import("compact_send_gate.zig").compact(self, recovery_meter);
             if (self.history_rewrites != generation)
                 @import("compact_backoff.zig").compacted(&self.compact_backoff, self.history_rewrites, self.inputOverCompactThreshold());
+            // A steer can race either a completed pass or its cancellation.
+            // Count it before sending, including any lines that raced the cut.
+            if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
+            if (turn_inbox.afterCompact(self) and self.inputOverCompactThreshold() and
+                self.presend_context_tokens >= self.provider.context) continue;
         }
         // ADR 0030: showcase rlm once the existing compact meter is
         // actually large. Schema rides the tail; head bytes stay put.

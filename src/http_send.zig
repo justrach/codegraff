@@ -82,6 +82,7 @@ pub const Watch = struct {
     stage_ms: std.atomic.Value(i64),
     last_ms: std.atomic.Value(i64),
     child: ?@import("agent_interrupt.zig").ChildHandle = null,
+    compact_steer_room: u64 = 0,
 
     pub fn init(io: Io, budget: Budget) Watch {
         const now = nowMs(io);
@@ -111,6 +112,7 @@ pub const Watch = struct {
                 return .esc;
             }
             if (@import("agent_interrupt.zig").interrupted(self.io, self.child)) return .esc;
+            if (@import("steer_now.zig").compactPending(self.compact_steer_room)) return .steered;
         }
     }
 };
@@ -138,6 +140,7 @@ pub const H1 = struct {
     uri: std.Uri,
     options: std.http.Client.RequestOptions,
     body: []const u8,
+    compact_steer_room: u64 = 0,
     capture_errors: bool = false,
     openai_404: bool = false,
     req: ?std.http.Client.Request = null,
@@ -182,6 +185,7 @@ pub fn raceH1(io: Io, h: *H1, poll_stdin: bool, budget: Budget) !void {
 pub fn raceH1Owned(io: Io, h: *H1, poll_stdin: bool, budget: Budget, child: ?@import("agent_interrupt.zig").ChildHandle) !void {
     var w: Watch = .init(io, budget);
     w.child = child;
+    w.compact_steer_room = h.compact_steer_room;
     const Done = union(enum) { sent: anyerror!void, stall: http.WatchdogFired };
     var buf: [2]Done = undefined;
     var sel: Io.Select(Done) = .init(io, &buf);

@@ -425,6 +425,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0404](0404-qwen4-wire-effort-and-worker-routing.md) | Deduplicate identical `reasoning` and `reasoning_content` on OpenAI-chat assembly/replay, trim completed-turn reasoning on uncached `codegraff/qwen4-coding`, wire Qwen4 gateway effort (`none`/`low`/`medium`/`high` with `hidesMax` guarding auto-ultracode), enable `additional_tools` on cached gateway Qwen seats (keeping `qwen4-coding` on wire `tools`) and `completion_tokens_details.reasoning_tokens` traces, allow keyed dynamic catalogs to resolve bare models shadowed only by unkeyed baked rows, and keep Qwen4 workers/orchestrator handoff local on `qwen4-coding` → `qwen4-35b-a3b`. |
 | [0405](0405-cli-releases-bundle-the-nanoui-tui.md) | Stable and beta macOS/Linux CLI builds embed a pinned, verified NanoUI client. `graff tui` uses an absolute override, then the bundle; unbundled builds look beside `graff`, then on `PATH`. The bundle is unpacked to a private cache on first use, without runtime downloads or changes to other installations. |
 | [0406](0406-worker-batches-are-call-local.md) | Versioned worker execution policies keep ordered batches call-local and score alternatives with child evidence. |
+| [0407](0407-steering-during-compaction.md) | A fitting follow-up can yield an automatic in-stream preflight to the answer request. ACP checkpoints accepted, unconsumed text before ending the turn. |
 
 ## When to write one
 

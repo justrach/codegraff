@@ -227,6 +227,7 @@ pub const Agent = struct {
     compaction_request: bool = false, // the current model call is the synthetic compaction-summary request
     steer_idle_depth: usize = 0, // steer_now: queue depth at a follow-up cut that delivered nothing; no cut until it grows (per turn)
     server_compaction_request: bool = false, // force one explicit Codex in-stream compaction pass
+    compact_steer_room: u64 = 0, // #2043: only the pre-send gate may yield to a fitting follow-up
     compaction_window: @import("compaction_window.zig").State = .{}, // durable standalone-window provenance
     responses_output_limit: ?u32 = null, // auxiliary override (title=64); compaction always uses 4096
     last_request_context_overflow: bool = false, // explicit provider rejection, not an inferred meter threshold

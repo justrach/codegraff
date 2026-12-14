@@ -15,6 +15,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -182,6 +183,109 @@ def run(surface, mode, window):
     return window
 
 
+def followup_case(stage):
+    """Acknowledge a steer while forced compaction is blocked, not between requests."""
+    started, release = threading.Event(), threading.Event()
+    script = Script()
+    steer = "prioritize the small fixture change"
+    cancel = stage == "cancel"
+
+    def hold():
+        started.set()
+        release.wait(12)
+
+    def raw(req):
+        if forced(req) and stage == "headers":
+            hold()
+        return None
+
+    def events(req):
+        if forced(req) and stage != "headers":
+            # Slow SSE consumes this iterator only after sending headers.
+            def body():
+                yield {"type": "response.created", "response": {"id": "quiet"}}
+                hold()
+                yield from script(req)
+            return body()
+        return script(req)
+
+    mock = CodexMock(events_for_request=events, raw_for_request=raw,
+                     delay_for_request=lambda q: .01 if forced(q) else 0)
+    port = mock.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="graff-compact-steer-") as tmp:
+            cwd, env, unset = fixture(Path(tmp), port)
+            env = {**{k: v for k, v in os.environ.items() if k not in unset}, **env}
+            acp = Acp(cwd, env, MODEL)
+            try:
+                init = {"protocolVersion": 1, "clientCapabilities": {"session": {"compaction": {}}}}
+                new = {"cwd": str(cwd), "mcpServers": []}
+                acp.request("initialize", init)
+                sid = acp.request("session/new", new)["result"]["sessionId"]
+                _, window = acp.prompt(sid, "start fixture conversation")[-1]
+                script.input_tokens = window * 95 // 100 - 100
+                acp.prompt(sid, "second fixture turn")
+                acp.prompt(sid, "third fixture turn")
+                mark, before = len(acp.events), len(mock.recorded_requests())
+                script.mode, script.input_tokens = "recovery", 10_000
+                acp.next_id += 1
+                target = acp.next_id
+
+                def send(method, params, **fields):
+                    frame = {"jsonrpc": "2.0", "method": method, "params": {"sessionId": sid, **params}, **fields}
+                    acp.proc.stdin.write((json.dumps(frame) + "\n").encode())
+                    acp.proc.stdin.flush()
+
+                send("session/prompt", {"prompt": [{"type": "text", "text": PROMPT}]}, id=target)
+                assert started.wait(8), "did not reach forced compaction"
+                # A large steer cannot fit the remaining space. It must wait
+                # for the pass, or survive a stop and a process restart.
+                if stage in ("complete", "cancel"):
+                    steer += " sample" * 12_000
+                ack = acp.request("_session/steering", {"sessionId": sid, "prompt": steer}, timeout=3)
+                assert ack.get("result", {}).get("outcome") == "injected", ack
+                if stage in ("complete", "cancel"):
+                    ack = acp.request("session/prompt", {"sessionId": sid, "prompt": "second update"}, timeout=3)
+                    assert ack["result"]["stopReason"] == "end_turn", ack
+                    if cancel:
+                        send("session/cancel", {})
+                    else:
+                        release.set()
+                reply = acp.until(lambda r: r.get("id") == target, "steer during " + stage, timeout=5)
+                assert reply["result"]["stopReason"] == ("cancelled" if cancel else "end_turn"), reply
+                updates = [u for e in acp.events[mark:] for u in [e.get("params", {}).get("update", {})]
+                           if u.get("sessionUpdate") == "compaction_update"]
+                status = "completed" if stage == "complete" else "cancelled"
+                assert [u["status"] for u in updates] == ["in_progress", status], updates
+                assert updates[0]["compactionId"] == updates[1]["compactionId"]
+                if cancel:
+                    assert len(mock.recorded_requests()) == before + 1
+                    acp.close()
+                    release.set()
+                    acp = Acp(cwd, env, MODEL)
+                    acp.request("initialize", init)
+                    acp.request("session/new", new)
+                    acp.request("session/load", {"sessionId": sid, **new})
+                    acp.prompt(sid, "resume fixture")
+                sent = mock.recorded_requests()[before:]
+                assert forced(sent[0]) and not forced(sent[-1])
+                assert len(sent) == (3 if cancel else 2), len(sent)
+                items = json.dumps(sent[1].body["input"])
+                assert items.count(steer) == 1, f"{stage}: acknowledged follow-up missing or duplicated"
+                assert has_blob(sent[1], RECOVERED if stage == "complete" else BLOB), "wrong state after preflight"
+                if stage in ("complete", "cancel"):
+                    assert items.count("second update") == 1 and items.index(steer) < items.index("second update")
+                else:
+                    assert threshold(sent[1].body), "answer lost the in-stream compaction directive"
+                assert sent[-1].body.get("tool_choice") == "auto" and ANSWER in json.dumps(acp.events[mark:] if not cancel else acp.events)
+                print(f"PASS ACP follow-up during compaction: {stage}", flush=True)
+            finally:
+                release.set()
+                acp.close()
+    finally:
+        mock.stop()
+
+
 def main():
     # Ask ACP for the actual model window once on a working path and reuse it in REPL.
     window = run("ACP", "unusable", None)
@@ -191,6 +295,11 @@ def main():
             run(surface, "outage", window)
         except AssertionError as err:
             problems.append(f"{surface}: {err}")
+    for stage in ("headers", "body", "complete", "cancel"):
+        try:
+            followup_case(stage)
+        except AssertionError as err:
+            problems.append(f"{stage}: {err}")
     if problems:
         sys.exit("\n".join(problems))
 

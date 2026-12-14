@@ -239,7 +239,8 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     // detached title must not launch a replacement request.
                     if (err == error.Interrupted) return error.Interrupted;
                     if (err == error.Steered) {
-                        if (!allow_resend) return err;
+                        // Never rebuild with tools disabled: unwind the quiet pass first.
+                        if (self.compaction_request or !allow_resend) return err;
                         if (@import("steer_now.zig").supersede(self)) continue :rebuild;
                     }
                     if (err == error.Canceled) return error.Canceled;

@@ -42,9 +42,24 @@ pub fn softHead(items: []const repl_glue.SteerEntry) bool {
     return !repl_glue.isSlashCommandLine(std.mem.trim(u8, items[0].text, " \t\r\n"));
 }
 
+/// Nothing may be injected into a temporary compaction history. Once the
+/// pass has unwound, put all waiting soft lines on the actual request.
+pub fn afterCompact(self: *Agent) bool {
+    if (self.sub) return false;
+    var delivered = false;
+    while (popSteerSoft()) |entry| {
+        injectEntry(self, entry);
+        delivered = true;
+    }
+    return delivered;
+}
+
 fn deliverSteer(self: *Agent) void {
     if (self.sub) return;
-    const entry = popSteerSoft() orelse return;
+    injectEntry(self, popSteerSoft() orelse return);
+}
+
+fn injectEntry(self: *Agent, entry: repl_glue.SteerEntry) void {
     defer std.heap.page_allocator.free(entry.text);
     @import("job_wait.zig").followup_pending.store(false, .release);
     if (@import("subagent_steer.zig").isSubagentSteer(entry.text)) {

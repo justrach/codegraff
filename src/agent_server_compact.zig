@@ -378,6 +378,10 @@ pub fn manualCompact(self: *Agent) anyerror!usize {
         .local => unreachable,
     } catch |err| {
         progress.end(self);
+        if (err == error.Steered) {
+            acp_run.finish(.cancelled, null, null);
+            return err;
+        }
         acp_run.finish(if (err == error.Interrupted or err == error.Canceled) .cancelled else .failed, null, @errorName(err));
         return fallbackLocal(self, err);
     };

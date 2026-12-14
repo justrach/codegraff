@@ -35,6 +35,43 @@ pub fn queued() bool {
     return @import("turn_inbox.zig").softHead(main_mod.g_steer_queue.items);
 }
 
+/// A quiet preflight cannot take a steer itself. Its transport can yield
+/// to the real request only when the waiting text fits. Watchdogs get the
+/// immutable headroom, never a pointer to the agent or its history.
+pub fn compactPending(room: u64) bool {
+    if (room == 0) return false;
+    repl_glue.steerLock();
+    defer repl_glue.steerUnlock();
+    const items = main_mod.g_steer_queue.items;
+    const softHead = @import("turn_inbox.zig").softHead;
+    var left = room;
+    for (items, 0..) |entry, i| {
+        if (!softHead(items[i..])) break;
+        // Conservatively charge a token per byte, plus message framing.
+        const cost = entry.text.len +| 32;
+        if (cost > left) return false;
+        left -= cost;
+    }
+    return left < room;
+}
+
+test "#2043: preflight steering checks the entire deliverable prefix and leaves it queued" {
+    clearQueue();
+    defer clearQueue();
+    try std.testing.expect(!compactPending(1000));
+    try std.testing.expect(send("change direction"));
+    try std.testing.expect(!compactPending(0));
+    try std.testing.expect(compactPending(60));
+    try std.testing.expect(send("check the result"));
+    try std.testing.expect(!compactPending(60));
+    try std.testing.expect(send("/compact"));
+    try std.testing.expect(compactPending(100)); // the command is not model input
+    try std.testing.expectEqual(@as(usize, 3), depth());
+    clearQueue();
+    try std.testing.expect(send("/compact"));
+    try std.testing.expect(!compactPending(100));
+}
+
 fn depth() usize {
     repl_glue.steerLock();
     defer repl_glue.steerUnlock();
