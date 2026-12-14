@@ -426,6 +426,8 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0405](0405-cli-releases-bundle-the-nanoui-tui.md) | Stable and beta macOS/Linux CLI builds embed a pinned, verified NanoUI client. `graff tui` uses an absolute override, then the bundle; unbundled builds look beside `graff`, then on `PATH`. The bundle is unpacked to a private cache on first use, without runtime downloads or changes to other installations. |
 | [0406](0406-worker-batches-are-call-local.md) | Versioned worker execution policies keep ordered batches call-local and score alternatives with child evidence. |
 | [0407](0407-steering-during-compaction.md) | A fitting follow-up can yield an automatic in-stream preflight to the answer request. ACP checkpoints accepted, unconsumed text before ending the turn. |
+| [0408](0408-steering-quiet-turns.md) | Wake quiet reads for follow-ups and coordinate normal ACP completion with the prompt pump. |
+| [0409](0409-upload-reset-retry.md) | After a fresh HTTP/2 upload protocol reset, use HTTPS over HTTP/1.1 on an already authorized retry, scoped to the request. |
 
 ## When to write one
 

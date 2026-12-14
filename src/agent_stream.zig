@@ -128,7 +128,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
         },
         .extra_headers = extra,
     } };
-    head.compact_steer_room = self.compact_steer_room;
+    head.steer = .forRead(self);
     defer head.deinit();
     // A failed SEND leaves reader.state == .ready, which Request.deinit
     // reads as "connection still clean" and returns it to the keep-alive
@@ -224,7 +224,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
             const stall_budget = if (saw_done) http_stall.interFrameBudgetMs(http.stream_stall_ms, got_body, prose_open, self.stall.widen) else policy.interFrameBudgetMs(got_body, prose_open, self.stall.widen);
             var progress = stream_progress.Progress.init(self.io, .{ .idle_ms = stall_budget });
             progress.child = @import("agent_interrupt.zig").childHandle(self);
-            progress.compact_steer_room = self.compact_steer_room;
+            progress.steer = .forRead(self);
             rsel.concurrent(.line, streamLineTask, .{ reader, &line.writer, &progress }) catch {
                 // #56 Fix-B: pool exhausted — no idle-stall watchdog for this read.
                 // A bare blocking streamDelimiterEnding here is the last forever-hang:
@@ -331,12 +331,7 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
             if (req.connection) |conn| conn.closing = true;
             return error.Interrupted;
         }
-        if (@import("steer_now.zig").compactPending(self.compact_steer_room)) return error.Steered;
-        if (@import("steer_now.zig").pending(self)) { // a follow-up supersedes this reply
-            sink.emit(self.io, .{ .stream_aborted = .steered });
-            if (req.connection) |conn| conn.closing = true;
-            return error.Steered;
-        }
+        if (@import("steer_now.zig").Wake.forRead(self).ready()) return error.Steered;
         if (!more) break;
         reader.toss(1);
     }

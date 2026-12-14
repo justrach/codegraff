@@ -123,9 +123,14 @@ pub fn turnInterrupted(self: *const Agent) bool {
 /// Deadline watchdog for scoped transports. The bounded sleep is the same
 /// select-arm strategy used by the existing root watchdog, not a spin loop.
 pub fn deadlineStallTask(io: Io, poll_stdin: bool, budget_ms: u64, child: ?ChildHandle) @import("http.zig").WatchdogFired {
+    return deadlineOrSteer(io, poll_stdin, budget_ms, child, .off);
+}
+
+pub fn deadlineOrSteer(io: Io, poll_stdin: bool, budget_ms: u64, child: ?ChildHandle, wake: @import("steer_now.zig").Wake) @import("http.zig").WatchdogFired {
     var waited: u64 = 0;
     while (waited < budget_ms) {
         if (interrupted(io, child)) return .esc;
+        if (wake.ready()) return .steered;
         io.sleep(.fromMilliseconds(50), .awake) catch return .deadline;
         waited += 50;
         if (poll_stdin and Agent.drainSteerStdin(true)) {

@@ -162,7 +162,6 @@ pub const LiveTurn = struct {
         self.cancelled_source = null;
         var output_lock: Io.Mutex = .init;
         if (self.inbox) |inbox| {
-            inbox.setSteer(steerAcpPrompt, self, self.out, &output_lock);
             if (inbox.permission) |bridge| bridge.setOutputLock(&output_lock);
         }
         // clearSteer waits out a steer still using `output_lock`, so this
@@ -278,6 +277,11 @@ pub const LiveTurn = struct {
         const before = turn_trace.begin(self.root, self.root.io);
         turn_trace.recordLive(self.root, text, turn_id, self.prev_turn_id);
         const started = Io.Timestamp.now(self.root.io, .awake);
+        // Only accept inline prompts once we know this is a model turn, not
+        // a duplicate or a command returning without a delivery boundary.
+        self.root.steer_inbox = self.inbox;
+        defer self.root.steer_inbox = null;
+        if (self.inbox) |inbox| inbox.setSteer(steerAcpPrompt, self, self.out, &output_lock);
         const result = providers.runTurnWithFallback(self.root, self.keys, arena, null);
         // Stop accepting steers and join any acknowledgement still in flight
         // before draining the queue into this session's checkpoint (#2043).

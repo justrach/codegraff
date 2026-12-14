@@ -202,6 +202,7 @@ if wanted shell; then
       python3 scripts/eval/process_guard.py --timeout 90 python3 scripts/test-acp-session-load.py zig-out/bin/graff &&
       python3 scripts/eval/process_guard.py --timeout 120 python3 scripts/test-acp-reload-compaction-count.py zig-out/bin/graff &&
       python3 scripts/eval/process_guard.py --timeout 240 python3 scripts/test-acp-compaction-failure-resend.py zig-out/bin/graff &&
+      python3 scripts/eval/process_guard.py --timeout 150 python3 scripts/replay-acp-followups.py zig-out/bin/graff &&
       python3 scripts/eval/process_guard.py --timeout 90 python3 scripts/test-acp-session-fork.py zig-out/bin/graff &&
       python3 scripts/eval/process_guard.py --timeout 120 python3 scripts/test-acp-conformance.py zig-out/bin/graff &&
       python3 scripts/eval/process_guard.py --timeout 90 python3 scripts/test-acp-resume-identity.py zig-out/bin/graff &&

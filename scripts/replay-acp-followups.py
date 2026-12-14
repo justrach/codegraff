@@ -38,7 +38,7 @@ def result(name, text, tool=False):
             'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
     if tool:
         item = {'type': 'function_call', 'id': 'fc_unit', 'call_id': 'call_unit', 'status': 'completed',
-                'name': 'shell', 'arguments': json.dumps({'command': 'read value < fixture.pipe; echo TOOL_FINISHED'})}
+                'name': 'shell', 'arguments': json.dumps({'command': 'echo started >> fixture.runs; read value < fixture.pipe; echo TOOL_FINISHED'})}
     response = {'id': name, 'output': [item], 'usage': {'input_tokens': 2000, 'output_tokens': 10, 'total_tokens': 2010}}
     return [{'type': 'response.output_item.done', 'output_index': 0, 'item': item},
             {'type': 'response.completed', 'response': response}]
@@ -132,21 +132,22 @@ def replay(binary, case):
                 pipe = os.open(cwd / 'fixture.pipe', os.O_RDWR | os.O_NONBLOCK)
             acp = gate.Acp(cwd, env, gate.MODEL)
 
-            def send(method, text=None):
+            def send(method, text=None, flush=True):
                 frame = {'jsonrpc': '2.0', 'method': method, 'params': {'sessionId': sid}}
                 if text is not None:
                     acp.next_id += 1
                     frame['id'] = acp.next_id
                     frame['params']['prompt'] = [{'type': 'text', 'text': text}]
                 acp.proc.stdin.write((json.dumps(frame) + '\n').encode())
-                acp.proc.stdin.flush()
+                if flush:
+                    acp.proc.stdin.flush()
                 return frame.get('id')
 
-            def wait_for(ident):
+            def wait_for(ident, field='stopReason'):
                 reply = next((e for e in acp.events if e.get('id') == ident and 'method' not in e), None)
                 if reply is None:
                     reply = acp.until(lambda e: e.get('id') == ident and 'method' not in e, 'reply', timeout=8)
-                return reply.get('result', {}).get('stopReason', 'error')
+                return reply.get('result', {}).get(field, 'error')
 
             try:
                 acp.request('initialize', {'protocolVersion': 1})
@@ -158,15 +159,18 @@ def replay(binary, case):
                 else:
                     assert ready.wait(6), 'did not reach blocked state'
                 start = time.monotonic()
-                follow = send('session/prompt', FIRST)
+                # Write bursts and immediate cancellation as one batch. Otherwise
+                # a round trip per ACK can let a new request start before cancel.
+                follow = send('session/prompt', FIRST, flush=not two)
+                if two:
+                    second = send('_session/steering', SECOND, flush=not cancel)
+                if cancel:
+                    send('session/cancel')
                 if case != 'queue':
                     assert wait_for(follow) == 'end_turn', 'follow-up not acknowledged'
                 if two:
-                    ack = acp.request('_session/steering', {'sessionId': sid, 'prompt': SECOND}, timeout=3)
-                    assert ack.get('result', {}).get('outcome') == 'injected', 'second input not accepted'
-                if cancel:
-                    send('session/cancel')
-                elif case == 'tool':
+                    assert wait_for(second, 'outcome') == 'injected', 'second input not accepted'
+                if case == 'tool':
                     os.write(pipe, b'continue\n')
                 elif case in ('headers', 'quiet-body', 'ws-quiet'):
                     delivered.wait(1.5)
@@ -196,7 +200,10 @@ def replay(binary, case):
                 ms = round((times[0] - start) * 1000) if times else None
                 texts = ''.join(update(e).get('content', {}).get('text', '') for e in acp.events
                                 if update(e).get('sessionUpdate') == 'agent_message_chunk')
+                if ws:
+                    assert len(requests) == len(frames) == 1, 'expected one live steer, not a new request'
                 if case == 'tool':
+                    assert (cwd / 'fixture.runs').read_text().splitlines() == ['started'], 'tool replayed'
                     assert any(x.get('type') == 'function_call_output' and 'TOOL_FINISHED' in str(x.get('output'))
                                for batch in inputs for x in batch), 'missing tool result'
                 if not counts or counts[-1] != expect:
@@ -211,8 +218,10 @@ def replay(binary, case):
                     status = 'NO UPDATED ANSWER'
                 else:
                     status = 'OK'
-                snapshots = list((cwd / '.graff/sessions').glob('*.session.json'))
-                saved = occurrences(json.loads(snapshots[0].read_text())['messages']) if snapshots else None
+                session = cwd / '.graff/sessions' / f'{sid}.session.json'
+                saved = occurrences(json.loads(session.read_text())['messages']) if session.exists() else None
+                if status == 'OK' and saved != expect:
+                    status = 'HISTORY MISMATCH'
                 return f'{case:14} {status:19} provider_ms={str(ms):5} calls={len(requests)} frames={len(frames)} inputs={counts} saved={saved}'
             finally:
                 release.set()

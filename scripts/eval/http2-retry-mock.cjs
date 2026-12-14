@@ -25,6 +25,14 @@ server.on('session', session => {
 server.on('stream', (stream, headers) => {
   const session = stream.session.fixtureId;
   stream.on('error', () => {});
+  if (headers[':path'] === '/reset-upload') {
+    // Reset while the upload is flow-controlled, not after its END_STREAM.
+    stream.once('data', () => {
+      record({event:'reset', session, atMs:Number(process.hrtime.bigint() / 1000000n)});
+      stream.close(http2.constants.NGHTTP2_PROTOCOL_ERROR);
+    });
+    return;
+  }
   let body = '';
   stream.on('data', chunk => { body += chunk; });
   stream.on('end', () => {

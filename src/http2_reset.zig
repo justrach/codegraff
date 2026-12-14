@@ -77,6 +77,13 @@ pub const Diag = struct {
         self.* = .{};
     }
 
+    /// A fresh connection already failed during the upload. Not a resend
+    /// permit: only the outer request policy can authorize another attempt.
+    pub fn retryUploadOnH1(self: Diag, err: anyerror) bool {
+        return err == error.RstStream and self.active and !self.reused and
+            self.stage == .send and self.rst_code == err_protocol_error;
+    }
+
     pub fn formatSummary(self: Diag, buf: []u8) ?[]const u8 {
         if (!self.active) return null;
         const conn_kind: []const u8 = if (self.reused) "reused" else "fresh";

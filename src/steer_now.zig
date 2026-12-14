@@ -14,16 +14,38 @@ const Agent = @import("agent.zig").Agent;
 const main_mod = @import("main.zig");
 const repl_glue = @import("repl_glue.zig");
 
-/// A soft follow-up is waiting, and this request is the root's own turn
-/// request (not compaction, a title, a judge or a child), so it may be
-/// superseded. A force follow-up interrupts the turn instead.
+/// Snapshot the eligibility of this blocking read on the turn thread. The
+/// watchdog only consults the locked queue, never the agent or its tools.
+/// Take a fresh snapshot per event: an early tool may now own the stream.
+pub const Wake = union(enum) {
+    off,
+    reply: usize,
+    compact: u64,
+
+    pub fn forRead(self: *const Agent) Wake {
+        if (self.sub or self.call_kind != .root) return .off;
+        if (self.compaction_request) return .{ .compact = self.compact_steer_room };
+        if (@import("agent_async_tools.zig").started(self)) return .off;
+        if (@import("http.zig").RetryPlan.no_model_resends) return .off;
+        return .{ .reply = self.steer_idle_depth };
+    }
+
+    pub fn ready(wake: Wake) bool {
+        switch (wake) {
+            .off => return false,
+            .compact => |room| return compactPending(room),
+            .reply => |idle_depth| {
+                repl_glue.steerLock();
+                defer repl_glue.steerUnlock();
+                const items = main_mod.g_steer_queue.items;
+                return items.len > idle_depth and @import("turn_inbox.zig").softHead(items);
+            },
+        }
+    }
+};
+
 pub fn pending(self: *const Agent) bool {
-    if (self.sub or self.call_kind != .root or self.compaction_request) return false;
-    // Early-started tools (ADR 0177) own this stream's results; let it finish.
-    if (@import("agent_async_tools.zig").started(self)) return false;
-    // A cut that delivered nothing: only a newly queued line may cut again.
-    if (self.steer_idle_depth != 0 and depth() <= self.steer_idle_depth) return false;
-    return queued();
+    return !self.compaction_request and Wake.forRead(self).ready();
 }
 
 /// The head of the follow-up queue is one delivery will take: soft, and not

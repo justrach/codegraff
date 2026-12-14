@@ -100,7 +100,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             // A steer can race either a completed pass or its cancellation.
             // Count it before sending, including any lines that raced the cut.
             if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
-            if (turn_inbox.afterCompact(self) and self.inputOverCompactThreshold() and
+            if (turn_inbox.deliverSteers(self) and self.inputOverCompactThreshold() and
                 self.presend_context_tokens >= self.provider.context) continue;
         }
         // ADR 0030: showcase rlm once the existing compact meter is
@@ -141,6 +141,17 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             if (try @import("named_work.zig").handle(self, final_text)) continue;
             if (try pending_work.finish(self, bounced_answer.finish(self, final_text))) |text| {
                 if (self.feedback) |inbox| if (!inbox.tryFinish(self.io)) continue;
+                // The terminal frame can win the race with a read watchdog.
+                // Keep the completed reply, then answer the new input at the
+                // normal step boundary, without resetting budgets or tools.
+                if (!self.sub) if (self.steer_inbox) |inbox| {
+                    const orch = @import("orchestrator_mode.zig");
+                    const handing_off = orch.handoff_active and (orch.g_phase == .planning or orch.g_replan_reason != null);
+                    if (!handing_off and !try inbox.tryFinishSteering()) {
+                        self.completed = null;
+                        continue;
+                    }
+                };
                 settleFinal(self);
                 return review_deadline.finish(text);
             }

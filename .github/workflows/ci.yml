@@ -177,6 +177,12 @@ jobs:
       - name: A compaction that spent its retries does not resend the turn (#1930)
         run: python3 scripts/test-acp-compaction-failure-resend.py zig-out/bin/graff
 
+      - name: Recover HTTP/2 upload resets within the request budget (#1730)
+        run: python3 scripts/test-http2-upload-retry.py
+
+      - name: ACP follow-ups reach the provider and survive cancellation (#2044)
+        run: python3 scripts/replay-acp-followups.py zig-out/bin/graff
+
       - name: Over-cap tool output spills to a session artifact (#409)
         run: python3 scripts/test-spill-artifact.py zig-out/bin/graff
 

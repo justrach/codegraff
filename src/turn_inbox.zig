@@ -19,7 +19,7 @@ pub fn deliver(self: *Agent) !void {
     @import("channel_worker.zig").deliver(self);
     @import("hot_context.zig").deliver(self); // #1333: changed ambient keys, before the prompt
     @import("prompt_trim_gui.zig").deliver(self); // ADR 0403: full GUI rules once GUI work is in play
-    deliverSteer(self);
+    _ = deliverSteers(self);
 }
 
 /// Soft steer only: `force` stays at the head of `g_steer_queue` so the
@@ -42,9 +42,10 @@ pub fn softHead(items: []const repl_glue.SteerEntry) bool {
     return !repl_glue.isSlashCommandLine(std.mem.trim(u8, items[0].text, " \t\r\n"));
 }
 
-/// Nothing may be injected into a temporary compaction history. Once the
-/// pass has unwound, put all waiting soft lines on the actual request.
-pub fn afterCompact(self: *Agent) bool {
+/// Deliver the waiting soft prefix together. Otherwise each line left in
+/// the queue can immediately supersede the request built for its predecessor.
+/// During compaction wait until the temporary history has unwound.
+pub fn deliverSteers(self: *Agent) bool {
     if (self.sub) return false;
     var delivered = false;
     while (popSteerSoft()) |entry| {
@@ -52,11 +53,6 @@ pub fn afterCompact(self: *Agent) bool {
         delivered = true;
     }
     return delivered;
-}
-
-fn deliverSteer(self: *Agent) void {
-    if (self.sub) return;
-    injectEntry(self, popSteerSoft() orelse return);
 }
 
 fn injectEntry(self: *Agent, entry: repl_glue.SteerEntry) void {
@@ -69,7 +65,7 @@ fn injectEntry(self: *Agent, entry: repl_glue.SteerEntry) void {
     session_wake.injectSteer(self, entry.text);
 }
 
-test "deliverSteer injects one non-force line and leaves force queued" {
+test "deliverSteers injects a burst in order and leaves force queued" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const drop = struct {
@@ -84,11 +80,13 @@ test "deliverSteer injects one non-force line and leaves force queued" {
 
     const page = std.heap.page_allocator;
     const soft = try page.dupe(u8, "also run the tests");
+    const second = try page.dupe(u8, "then report");
     const force = try page.dupe(u8, "stop");
     repl_glue.steerLock();
     for (main_mod.g_steer_queue.items) |e| page.free(e.text);
     main_mod.g_steer_queue.clearRetainingCapacity();
     try main_mod.g_steer_queue.append(page, .{ .text = soft, .force = false });
+    try main_mod.g_steer_queue.append(page, .{ .text = second, .force = false });
     try main_mod.g_steer_queue.append(page, .{ .text = force, .force = true });
     repl_glue.steerUnlock();
     defer {
@@ -98,9 +96,10 @@ test "deliverSteer injects one non-force line and leaves force queued" {
         repl_glue.steerUnlock();
     }
 
-    deliverSteer(&root);
-    try std.testing.expectEqual(@as(usize, 1), root.messages.items.len);
+    try std.testing.expect(deliverSteers(&root));
+    try std.testing.expectEqual(@as(usize, 2), root.messages.items.len);
     try std.testing.expectEqualStrings("also run the tests", root.messages.items[0].object.get("content").?.string);
+    try std.testing.expectEqualStrings("then report", root.messages.items[1].object.get("content").?.string);
 
     repl_glue.steerLock();
     defer repl_glue.steerUnlock();
@@ -112,10 +111,10 @@ test {
     _ = @import("steer_now.zig");
 }
 
-test "deliverSteer is a no-op on subagents" {
+test "deliverSteers is a no-op on subagents" {
     var root: Agent = undefined;
     root.sub = true;
-    deliverSteer(&root);
+    try std.testing.expect(!deliverSteers(&root));
 }
 
 test "popSteerSoft leaves an empty queue alone" {

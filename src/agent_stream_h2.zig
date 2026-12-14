@@ -35,7 +35,7 @@ const trailing_end_ms: u64 = 500;
 /// agent_stream.postStream before either transport runs), so Esc and steering
 /// keystrokes are polled here exactly as on the HTTP/1.1 path.
 pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
-    if (!http2_pool.want(self.provider.url)) return null;
+    if (!http2_pool.want(self.provider.url) or self.http1_retry) return null;
     const origin = http2_pool.parseOrigin(self.provider.url) catch return null;
     if (http2_pool.knownH1(self.io, origin.host, origin.port)) return null;
     const gpa = self.gpa;
@@ -130,7 +130,7 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
     while (true) {
         // Buffered generation is over once finish_reason arrives; usage trailers keep the normal deadline.
         const stall_budget = if (saw_done) http_stall.interFrameBudgetMs(http.stream_stall_ms, got_body, prose_open, self.stall.widen) else policy.interFrameBudgetMs(got_body, prose_open, self.stall.widen);
-        const got = raceLineOwned(self.io, &reader, &line, gpa, poll_stdin, stall_budget, @import("agent_interrupt.zig").childHandle(self), self.compact_steer_room) orelse {
+        const got = raceLineOwned(self.io, &reader, &line, gpa, poll_stdin, stall_budget, @import("agent_interrupt.zig").childHandle(self), .forRead(self)) orelse {
             // #56 Fix-B: no spare concurrency for the read. Fail safe.
             if (saw_done) break;
             self.stall.tripped_ms = stall_budget;
@@ -188,11 +188,7 @@ pub fn postStream(self: *Agent, body: []const u8, poll_stdin: bool) !?[]u8 {
             sink.emit(self.io, .{ .stream_aborted = .interrupted });
             return error.Interrupted;
         }
-        if (@import("steer_now.zig").compactPending(self.compact_steer_room)) return error.Steered;
-        if (@import("steer_now.zig").pending(self)) { // a follow-up supersedes this reply
-            sink.emit(self.io, .{ .stream_aborted = .steered });
-            return error.Steered;
-        }
+        if (@import("steer_now.zig").Wake.forRead(self).ready()) return error.Steered;
     }
     // A connection the peer is draining (GOAWAY) takes no new streams.
     keep = keep and head.lease.?.session.reusable();
@@ -241,7 +237,7 @@ const ChildHandle = @import("agent_interrupt.zig").ChildHandle;
 fn raceHead(agent: *Agent, head: *Head, poll_stdin: bool, budget: http_send.Budget, child: ?ChildHandle) !HeadResult {
     var watch: http_send.Watch = .init(agent.io, budget);
     watch.child = child;
-    watch.compact_steer_room = agent.compact_steer_room;
+    watch.steer = .forRead(agent);
     var attempts: Attempts = .{ .sent = 1 }; // the caller admitted the first send
     var fresh_only = false;
     while (true) {
@@ -461,15 +457,15 @@ pub const ReadDone = union(enum) { line: anyerror!bool, stall: WatchdogFired };
 /// One readLine raced against the between-lines watchdog. Null when there is
 /// no concurrency slot for the read at all.
 pub fn raceLine(io: Io, reader: *stream_progress.H2Lines, line: *std.ArrayList(u8), gpa: std.mem.Allocator, poll_stdin: bool, budget_ms: u64) ?ReadDone {
-    return raceLineOwned(io, reader, line, gpa, poll_stdin, budget_ms, null, 0);
+    return raceLineOwned(io, reader, line, gpa, poll_stdin, budget_ms, null, .off);
 }
 
-fn raceLineOwned(io: Io, reader: *stream_progress.H2Lines, line: *std.ArrayList(u8), gpa: std.mem.Allocator, poll_stdin: bool, budget_ms: u64, child: ?ChildHandle, compact_steer_room: u64) ?ReadDone {
+fn raceLineOwned(io: Io, reader: *stream_progress.H2Lines, line: *std.ArrayList(u8), gpa: std.mem.Allocator, poll_stdin: bool, budget_ms: u64, child: ?ChildHandle, steer: @import("steer_now.zig").Wake) ?ReadDone {
     var rd_buf: [2]ReadDone = undefined;
     var rsel: Io.Select(ReadDone) = .init(io, &rd_buf);
     var progress = stream_progress.Progress.init(io, .{ .idle_ms = budget_ms });
     progress.child = child;
-    progress.compact_steer_room = compact_steer_room;
+    progress.steer = steer;
     rsel.concurrent(.line, stream_progress.H2Lines.readLine, .{ reader, line, gpa, &progress }) catch return null;
     rsel.concurrent(.stall, stream_progress.Progress.watch, .{ &progress, poll_stdin }) catch {
         if (child != null) {
@@ -493,7 +489,7 @@ fn settleAfterEnd(io: Io, reader: *stream_progress.H2Lines, gpa: std.mem.Allocat
     var junk: std.ArrayList(u8) = .empty;
     defer junk.deinit(gpa);
     while (true) {
-        const got = raceLineOwned(io, reader, &junk, gpa, false, trailing_end_ms, child, 0) orelse return false;
+        const got = raceLineOwned(io, reader, &junk, gpa, false, trailing_end_ms, child, .off) orelse return false;
         switch (got) {
             .line => |r| if (!(r catch return false)) return reader.source.ended,
             .stall => return false,
