@@ -429,6 +429,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0408](0408-steering-quiet-turns.md) | Wake quiet reads for follow-ups and coordinate normal ACP completion with the prompt pump. |
 | [0409](0409-upload-reset-retry.md) | After a fresh HTTP/2 upload protocol reset, use HTTPS over HTTP/1.1 on an already authorized retry, scoped to the request. |
 | [0410](0410-acp-turn-receipts.md) | Opted-in ACP clients address live turns, deduplicate by session and message ID, and recover receipts without replaying work. |
+| [0411](0411-progress-and-checkpoints.md) | Report inactivity without driving retries, reduce cold context progressively, and checkpoint proposed tools separately from saved results. |
 
 ## When to write one
 

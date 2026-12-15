@@ -9,6 +9,8 @@ const v2 = @import("acp_v2.zig");
 const LiveTurn = @import("acp_live_turn.zig").LiveTurn;
 const events = @import("turn_lifecycle.zig");
 const receipts = @import("acp_receipts.zig");
+const progress = @import("turn_progress.zig");
+const followups = @import("followups.zig");
 const field = @import("util.zig").strFieldObj;
 const eql = std.mem.eql;
 
@@ -19,7 +21,7 @@ fn nonce(io: Io) [32]u8 {
 }
 
 fn opted(obj: std.json.ObjectMap) bool {
-    if (obj.contains("clientUserMessageId") or obj.contains("expectedTurnId")) return true;
+    if (obj.contains("clientUserMessageId") or obj.contains("expectedTurnId") or obj.contains("resumeFromTurnId")) return true;
     const meta = obj.get("_meta") orelse return false;
     if (meta != .object) return false;
     const flag = meta.object.get("graff/lifecycle") orelse return false;
@@ -35,7 +37,7 @@ fn messageId(obj: std.json.ObjectMap, fallback: []const u8) ![]const u8 {
 
 fn reject(w: *Io.Writer, req: proto.Request, err: anyerror) !bool {
     const code: i32 = switch (err) {
-        error.StaleTurn, error.MessageConflict, error.InvalidReceipt, error.TextPromptRequired, error.InvalidSessionName => -32602,
+        error.StaleTurn, error.ReviewRequired, error.MessageConflict, error.InvalidReceipt, error.TextPromptRequired, error.InvalidSessionName => -32602,
         else => proto.err_internal,
     };
     if (req.id != null) try proto.writeError(w, req.id, code, @errorName(err));
@@ -68,18 +70,23 @@ pub fn admit(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Reques
     const params = req.params orelse return reject(w, req, error.InvalidSessionName);
     if (params != .object) return reject(w, req, error.InvalidSessionName);
     const obj = params.object;
-    if (!status and !opted(obj)) return false;
+    const discard = eql(u8, req.method, "graff/discard");
+    if (!status and !discard and !opted(obj)) return false;
     const sid = field(obj, "sessionId") orelse return reject(w, req, error.InvalidSessionName);
     if (d.closed or d.session_id == null or !eql(u8, d.session_id.?, sid) or !eql(u8, sid, live.root.session_name)) {
         if (req.id != null) try proto.writeUnknownSession(w, req.id, sid);
         return true;
     }
-    if (obj.contains("expectedTurnId")) return reject(w, req, error.StaleTurn);
+    if (!discard and obj.contains("expectedTurnId")) return reject(w, req, error.StaleTurn);
     if (eql(u8, req.method, "_session/steering")) return false;
     var journal = receipts.Journal.open(live.root.gpa, live.root.io, sid) catch |err| return reject(w, req, err);
     var transferred = false;
     defer if (!transferred) journal.deinit();
-    if (status) {
+    if (discard) {
+        if (req.id == null) return true;
+        journal.discard(field(obj, "expectedTurnId") orelse "") catch |err| return reject(w, req, err);
+    }
+    if (status or discard) {
         if (req.id != null) try writeStatus(arena, w, req, &journal, null);
         return true;
     }
@@ -89,6 +96,18 @@ pub fn admit(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Reques
     if (!supported(obj, text)) return reject(w, req, error.TextPromptRequired);
     const generated = nonce(live.root.io);
     const mid = messageId(obj, &generated) catch |err| return reject(w, req, err);
+    // Resume is a new, explicit continuation in the loaded conversation.
+    // Never feed old receipt bodies or reconstruct a tool invocation. A
+    // retried ID still goes through put's normal collision/deduplication.
+    if (!journal.index.contains(mid)) {
+        if (obj.contains("resumeFromTurnId")) {
+            if (!obj.contains("clientUserMessageId") or !journal.interrupted() or
+                !eql(u8, field(obj, "resumeFromTurnId") orelse "", journal.lastTurn())) return reject(w, req, error.StaleTurn);
+            if (journal.reviewRequired()) return reject(w, req, error.ReviewRequired);
+        }
+        if (journal.interrupted() and journal.ledger != null and journal.reviewRequired())
+            return reject(w, req, error.ReviewRequired);
+    }
     const turn = try arena.create(Turn);
     const tid = nonce(live.root.io);
     const first = journal.rows().len;
@@ -110,10 +129,12 @@ pub fn handleLive(live: *LiveTurn, arena: Allocator, w: *Io.Writer, lock: *Io.Mu
     const obj = req.params.?.object;
     const status = eql(u8, req.method, "graff/status");
     const targeted = obj.contains("expectedTurnId");
-    if (!status and !targeted and !opted(obj) and (live.lifecycle == null or !supported(obj, text))) return null;
+    const recovery = obj.contains("resumeFromTurnId") or eql(u8, req.method, "graff/discard");
+    if (!status and !targeted and !recovery and !opted(obj) and (live.lifecycle == null or !supported(obj, text))) return null;
     lock.lockUncancelable(live.root.io);
     defer lock.unlock(live.root.io);
     defer w.flush() catch {};
+    if (recovery) return reject(w, req, error.StaleTurn) catch true;
     const turn = live.lifecycle orelse {
         if (status) {
             // An idle job wake has no client prompt. It must not hide the
@@ -154,7 +175,7 @@ pub fn handleLive(live: *LiveTurn, arena: Allocator, w: *Io.Writer, lock: *Io.Mu
 
 const Row = struct { messageId: []const u8, turnId: []const u8, state: receipts.State, pendingText: ?[]const u8 = null };
 
-fn writeStatus(arena: Allocator, w: *Io.Writer, req: proto.Request, j: *const receipts.Journal, live: ?*const Turn) !void {
+fn writeStatus(arena: Allocator, w: *Io.Writer, req: proto.Request, j: *const receipts.Journal, live: ?*Turn) !void {
     const inspect = req.params.?.object.get("includePendingText");
     const include_text = inspect != null and inspect.? == .bool and inspect.?.bool;
     const rows = j.rows();
@@ -172,7 +193,12 @@ fn writeStatus(arena: Allocator, w: *Io.Writer, req: proto.Request, j: *const re
     }
     const phase: []const u8 = if (live) |t| @tagName(t.phase) else if (rows.len == 0) "idle" else if (j.outcome == .pending) "recoverable" else @tagName(j.outcome);
     try proto.writeResult(w, req.id, .{
-        .turnId = if (rows.len != 0) rows[rows.len - 1].turn else "",
+        .turnId = j.lastTurn(),
+        .progress = if (live) |t| t.snapshot(t.now()) else null,
+        .checkpoint = if (j.ledger) |l| try l.view(arena, @import("util.zig").unixMs(j.io)) else null,
+        .canResume = live == null and j.interrupted() and !j.reviewRequired(),
+        .reviewRequired = live == null and j.interrupted() and j.reviewRequired(),
+        .canDiscard = live == null and j.interrupted(),
         .phase = phase,
         .seq = if (live) |t| t.seq else j.seq,
         .retry = if (live) |t| t.retry else null,
@@ -191,6 +217,60 @@ pub const Turn = struct {
     retry: ?events.Retry = null,
     settled: bool = false,
     failed_write: bool = false,
+    watch: progress.Watch = undefined,
+    agent: *@import("agent.zig").Agent = undefined,
+
+    fn now(self: *const Turn) i64 {
+        return Io.Timestamp.now(self.journal.io, .awake).toMilliseconds();
+    }
+
+    // Called only from the executing thread, never from the inbox timers.
+    fn sample(self: *Turn) void {
+        const a = self.agent;
+        self.watch.window = a.provider.context;
+        self.watch.threshold = a.provider.compactAt();
+        self.watch.tokens = a.effectiveContextTokens();
+        self.watch.can_steer = followups.applies(a.provider) and !followups.queue;
+    }
+
+    fn snapshot(self: *Turn, at: i64) progress.Snapshot {
+        return self.watch.snapshot(at, self.phase, self.retry, @import("acp_ask.zig").isWaiting(self.journal.io));
+    }
+
+    /// Called under the output lock from the live tool event sink.
+    pub fn toolActivity(self: *Turn, used: usize) void {
+        if (self.seq == 0 or self.settled) return;
+        self.watch.last = self.now();
+        self.watch.tokens = used;
+    }
+
+    pub fn tick(self: *Turn) void {
+        self.lock.lockUncancelable(self.journal.io);
+        defer self.lock.unlock(self.journal.io);
+        const at = self.now();
+        if (self.settled or !self.watch.due(at)) return;
+        proto.writeNotification(self.out, "graff/progress", .{
+            .sessionId = self.sid,
+            .turnId = self.root().turn,
+            .seq = self.seq,
+            .phase = self.phase,
+            .progress = self.snapshot(at),
+            .retry = self.retry,
+        }) catch return;
+        self.out.flush() catch {};
+    }
+
+    fn checkpoint(ctx: *anyopaque, names: ?[]const []const u8) anyerror!void {
+        const self: *Turn = @ptrCast(@alignCast(ctx));
+        self.lock.lockUncancelable(self.journal.io);
+        defer self.lock.unlock(self.journal.io);
+        errdefer self.failed_write = true;
+        if (self.failed_write) return error.ReceiptWriteFailed;
+        try self.journal.checkpoint(names);
+        self.sample();
+        self.watch.tools(names != null);
+        self.watch.last = self.now();
+    }
 
     fn root(self: *const Turn) receipts.Entry {
         return self.journal.rows()[self.first];
@@ -212,6 +292,7 @@ pub const Turn = struct {
 
     fn update(self: *Turn, next: events.Phase, retry: ?events.Retry) void {
         if (self.seq != 0 and self.phase == next and retry == null) return;
+        if (self.seq != 0 or next == .preparing) self.watch.transition(self.now(), next);
         self.phase = next;
         self.seq += 1;
         self.retry = retry;
@@ -228,6 +309,17 @@ pub const Turn = struct {
                 .delayMs = r.delayMs,
                 .willRetry = r.willRetry,
             }) catch {};
+        } else if (self.settled and self.seq > 1) {
+            proto.writeNotification(self.out, "graff/turn", .{
+                .sessionId = base.sessionId,
+                .turnId = base.turnId,
+                .seq = base.seq,
+                .phase = next,
+                .contextTokens = self.watch.tokens,
+                .reclaimedBytes = self.watch.reclaimed,
+                .compactedTokens = self.watch.compacted,
+                .toolTokens = self.watch.tool_tokens,
+            }) catch {};
         } else proto.writeNotification(self.out, "graff/turn", base) catch {};
     }
 
@@ -235,10 +327,13 @@ pub const Turn = struct {
         self.lock = lock;
         lock.lockUncancelable(self.journal.io);
         defer lock.unlock(self.journal.io);
+        self.watch = .init(self.now());
+        self.agent = live.root;
+        self.sample();
         self.update(.preparing, null);
         self.receipt(self.root());
         self.out.flush() catch {};
-        return .{ .owner = live.root, .ctx = self, .notify = observe };
+        return .{ .owner = live.root, .ctx = self, .notify = observe, .checkpoint = checkpoint };
     }
 
     fn submitted(self: *Turn, i: usize) void {
@@ -256,7 +351,24 @@ pub const Turn = struct {
         self.lock.lockUncancelable(self.journal.io);
         defer self.lock.unlock(self.journal.io);
         switch (event) {
+            .results => |batch| {
+                self.journal.staged.stage(batch);
+                self.watch.last = self.now();
+                return;
+            },
+            .activity => {
+                self.watch.last = self.now();
+                return;
+            },
+            .reclaimed => |bytes| {
+                self.watch.reclaimed +|= bytes;
+                self.watch.last = self.now();
+                self.sample();
+                return;
+            },
             .phase => |p| {
+                if (p == .compacting) self.watch.compact_room = self.agent.compact_steer_room;
+                if (p == .requesting or p == .settling) self.sample();
                 if (p == .requesting) self.submitted(self.first);
                 self.update(p, null);
             },
@@ -282,7 +394,8 @@ pub const Turn = struct {
         const started = self.seq > 0;
         if (started) self.lock.lockUncancelable(self.journal.io);
         defer if (started) self.lock.unlock(self.journal.io);
-        const outcome = if (self.failed_write) .recoverable else result;
+        const incomplete = self.journal.ledger != null and self.journal.ledger.?.pending != 0;
+        const outcome = if (self.failed_write or (incomplete and (result == .completed or result == .yielded))) .recoverable else result;
         self.settled = true;
         self.journal.settle(self.first, outcome, self.seq + 1) catch {
             self.update(.recoverable, null);
@@ -291,7 +404,7 @@ pub const Turn = struct {
         };
         for (self.journal.rows()[self.first..]) |row| self.receipt(row);
         self.update(switch (outcome) {
-            .pending => unreachable,
+            .pending, .discarded => unreachable,
             .completed => .completed,
             .yielded => .yielded,
             .failed => .failed,

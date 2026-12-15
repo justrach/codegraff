@@ -1,12 +1,9 @@
 //! Phase-1 deterministic tool-result spilling/pruning before LLM compaction.
 //!
-//! Runs only once `autoCompact` / `compactOrRecover` has already decided that
-//! context exceeds `compactAt()`, so ordinary turns never touch historical
-//! tool outputs or perturb prefix caches. Inspects only messages strictly
-//! before the last `keep_recent_messages`, replacing oversized inline tool
-//! outputs (`>= min_inline_bytes`, not already spilled) in-place with a
-//! deterministic structural digest (shape hint + 512B UTF-8 head + 256B UTF-8
-//! tail + byte-count footer).
+//! Below compactAt, only duplicate or superseded reads qualify, and only under
+//! pressure on a cold local history. At compactAt the broader ADR 0326 pass
+//! can preview other large results. Both preserve calls, the latest turn and
+//! unread results, and account for an actual rewrite exactly once.
 
 const std = @import("std");
 const Value = std.json.Value;
@@ -17,6 +14,8 @@ const Agent = @import("agent.zig").Agent;
 const tool_handle = @import("tool_handle.zig");
 const util = @import("util.zig");
 const output_elide = @import("output_elide.zig");
+const cut = @import("compact_cut.zig");
+const repeated = @import("compact_repeated_reads.zig");
 
 pub const default_keep_recent_messages: usize = 6;
 pub const default_min_inline_bytes: usize = 4096;
@@ -130,30 +129,90 @@ fn pruneMessage(gpa: Allocator, arena: Allocator, msg: *Value, min_inline_bytes:
     return reclaimed;
 }
 
-/// Deterministically prune oversized inline tool results strictly before the
-/// last `keep_recent_messages`. Returns the total number of bytes reclaimed
-/// and updates the agent's token estimate when bytes are reclaimed.
-pub fn pruneOldToolResults(agent: *Agent, keep_recent_messages: usize, min_inline_bytes: usize) usize {
-    const items = agent.messages.items;
-    if (items.len <= keep_recent_messages) return 0;
-    const cutoff = items.len - keep_recent_messages;
-    const threshold = if (min_inline_bytes == 0) default_min_inline_bytes else min_inline_bytes;
-    const before_local = agent.fullInputEstimateTokens();
-    const hist_alloc = agent.historyAlloc();
+fn protectedCut(items: []const Value, keep: usize) usize {
+    const tail = items.len -| keep;
+    if (tail == 0) return 0;
+    const tool = @import("tool_spill.zig");
+    // A steer can follow an unread batch before its first send. Look behind
+    // trailing prompts as well as protecting the latest clean turn itself.
+    var end = items.len;
+    while (end > 0 and cut.cleanUserTurn(items[end - 1])) end -= 1;
+    var cutoff = @min(tail, cut.turnOpeningUserIndex(items) orelse tail);
+    if (cut.unreadToolBatch(items[0..end])) |batch| {
+        // Legacy histories with orphan outputs have no requesting model
+        // turn to pin. Keep the existing fixed-tail policy for those.
+        if (!tool.isToolOutputMsg(items[batch])) {
+            cutoff = @min(cutoff, batch);
+        } else if (end == items.len) return tail;
+    }
+    return cutoff;
+}
 
+fn account(agent: *Agent, saved: usize) usize {
+    if (saved == 0) return 0;
+    // Re-pair the current local input with the existing server-only delta.
+    // ADR 0371: one generation invalidates chains, backoff and stale meters.
+    agent.rebaseContextMeter();
+    @import("history_gen.zig").note(agent, .compaction);
+    if (main_mod.g_session_arena != null) agent.reclaimMessages();
+    @import("turn_lifecycle.zig").reclaimed(agent, saved);
+    return saved;
+}
+
+/// Integer-only guard: ordinary turns need neither a history walk nor a new
+/// serialization. Use the provider's configured boundary, not the raw window.
+pub fn nearPressure(used: u64, at: u64) bool {
+    return at != 0 and used >= at - at / 5 and used < at;
+}
+
+/// At 80% fold identical >=8 KiB reads; at 90% include >=4 KiB repeats
+/// and previous whole-file versions superseded by another full read.
+/// Never perturb a warm prefix, a transaction, or a server-owned window to
+/// make speculative room. This pass cannot initiate a model request.
+pub fn reduceRepeatedReads(agent: *Agent, used: u64) usize {
+    const at = agent.provider.compactAt();
+    if (!nearPressure(used, at) or agent.messages.items.len <= default_keep_recent_messages) return 0;
+    if (agent.last_cache_read != 0 or agent.codex_prev_id != null or agent.ix_chain.id() != null or
+        agent.message_mutation_arena != null or agent.compaction_request or agent.server_compaction_request or
+        @import("agent_server_compact.zig").serverOnlyFor(agent) or
+        @import("compaction_window.zig").latestBlob(agent.messages.items) != null or
+        @import("cache_fork.zig").warm(agent)) return 0;
+    const items = agent.messages.items;
+    const cutoff = protectedCut(items, default_keep_recent_messages);
+    if (cutoff == 0) return 0;
+    const min_bytes = if (used >= at - at / 10) default_min_inline_bytes else 2 * default_min_inline_bytes;
+    var copies = repeated.olderCopies(agent.gpa, items, cutoff, min_bytes) catch return 0;
+    defer copies.deinit(agent.gpa);
+    var saved: usize = 0;
+    for (copies.items) |slot| saved += pruneBodyInPlace(agent.gpa, agent.historyAlloc(), slot, min_bytes);
+    return account(agent, saved);
+}
+
+/// ADR 0326: at the compaction line, preview large old tool results even if
+/// unique. Never prune a canonical window or replace a first-party server cut.
+pub fn pruneOldToolResults(agent: *Agent, keep_recent_messages: usize, min_inline_bytes: usize) usize {
+    if (@import("agent_server_compact.zig").serverOnlyFor(agent)) return 0;
+    return prunePlainHistory(agent, keep_recent_messages, min_inline_bytes);
+}
+
+/// A seat switch has expanded foreign ciphertext into plain local history.
+/// Settle that history before the planner's first request, even when future
+/// requests on that seat compact server-side. Never edit a remaining blob.
+pub fn settleExpandedHistory(agent: *Agent) usize {
+    return prunePlainHistory(agent, default_keep_recent_messages, default_min_inline_bytes);
+}
+
+fn prunePlainHistory(agent: *Agent, keep_recent_messages: usize, min_inline_bytes: usize) usize {
+    const items = agent.messages.items;
+    if (items.len <= keep_recent_messages or @import("compaction_window.zig").latestBlob(items) != null) return 0;
+    const cutoff = protectedCut(items, keep_recent_messages);
+    const threshold = if (min_inline_bytes == 0) default_min_inline_bytes else min_inline_bytes;
+    const hist_alloc = agent.historyAlloc();
     var reclaimed: usize = 0;
     for (items[0..cutoff]) |*msg| {
         reclaimed += pruneMessage(agent.gpa, hist_alloc, msg, threshold);
     }
-    if (reclaimed > 0) {
-        const after_local = agent.fullInputEstimateTokens();
-        @import("agent_compact.zig").accountForReclaimedTokens(agent, before_local -| after_local);
-        // Already-sent tool outputs got shorter: a trim to every reader
-        // (backoff, chain, claude-agent, the #318 checklist re-carry), ADR 0371.
-        @import("history_gen.zig").note(agent, .compaction);
-        if (main_mod.g_session_arena != null) agent.reclaimMessages();
-    }
-    return reclaimed;
+    return account(agent, reclaimed);
 }
 
 fn testAgentFixture(arena: Allocator) Agent {
@@ -244,4 +303,156 @@ test "compact_prune: oversized older tool results (>= 4096 B) are compacted with
     const pruned_anth = agent.messages.items[1].object.get("content").?.array.items[0].object.get("content").?.string;
     try std.testing.expectEqualStrings(pruned_openai, pruned_anth);
     try std.testing.expectEqual(@as(usize, 0), pruneOldToolResults(&agent, 6, 4096));
+}
+
+fn testRead(agent: *Agent, body: []const u8) !void {
+    const a = agent.arena;
+    const call = try std.json.parseFromSliceLeaky(Value, a,
+        \\{"role":"assistant","tool_calls":[{"id":"r","type":"function","function":{"name":"read_file","arguments":"{}"}}]}
+    , .{});
+    try agent.messages.append(call);
+    try agent.messages.append(try @import("messages.zig").toolResultMessage(a, .openai, "r", body, false));
+}
+
+fn pressureFixture(a: Allocator) !Agent {
+    const messages = @import("messages.zig");
+    var agent = testAgentFixture(a);
+    const large = try a.alloc(u8, 12_000);
+    @memset(large, 'a');
+    const changed = try a.dupe(u8, large);
+    changed[6_000] = 'b'; // identical head, tail and length, different file
+    try agent.messages.append(try messages.textMessage(a, "user", "Check this file"));
+    try testRead(&agent, large);
+    try testRead(&agent, large[0..6000]);
+    try testRead(&agent, changed);
+    try agent.messages.append(try messages.textMessage(a, "assistant", "Decision: use the local copy"));
+    try agent.messages.append(try messages.textMessage(a, "user", "Correction: use the original"));
+    try testRead(&agent, large);
+    try testRead(&agent, large[0..6000]);
+    try agent.messages.append(try messages.textMessage(a, "assistant", "Done"));
+    try agent.messages.append(try messages.textMessage(a, "user", "Continue"));
+    agent.context_local_tokens = agent.fullRequestEstimateTokens();
+    return agent;
+}
+
+fn content(agent: *const Agent, i: usize) []const u8 {
+    return agent.messages.items[i].object.get("content").?.string;
+}
+
+test "compact_prune: auto and live turn start progressively fold only exact repeats and report real savings once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var agent = try pressureFixture(arena.allocator());
+    const at = agent.provider.compactAt();
+    const lifecycle = @import("turn_lifecycle.zig");
+    const Probe = struct {
+        count: usize = 0,
+        bytes: usize = 0,
+        fn observe(ctx: *anyopaque, event: lifecycle.Event) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (event == .reclaimed) {
+                self.count += 1;
+                self.bytes += event.reclaimed;
+            }
+        }
+    };
+    var probe: Probe = .{};
+    const previous = lifecycle.install(.{ .owner = &agent, .ctx = &probe, .notify = Probe.observe });
+    defer _ = lifecycle.install(previous);
+    agent.presend_context_tokens = 1;
+    agent.last_context_tokens = at - at / 5 - 1;
+    try std.testing.expect(!agent.autoCompact(std.testing.io));
+    try std.testing.expectEqual(@as(u32, 0), agent.history_rewrites);
+    try std.testing.expectEqual(@as(u64, 1), agent.presend_context_tokens);
+    agent.last_context_tokens += 1;
+    const hidden = agent.last_context_tokens - agent.context_local_tokens;
+    try std.testing.expect(agent.autoCompact(std.testing.io));
+    try std.testing.expect(isAlreadySpilled(content(&agent, 2)));
+    try std.testing.expectEqual(@as(usize, 6000), content(&agent, 4).len);
+    try std.testing.expectEqual(@as(u64, 0), agent.presend_context_tokens);
+    try std.testing.expectEqual(agent.fullRequestEstimateTokens() + hidden, agent.effectiveContextTokens());
+    try std.testing.expectEqual(@as(usize, 12_000) - content(&agent, 2).len, probe.bytes);
+
+    agent.last_context_tokens = at - at / 20;
+    @import("agent_compact_recover.zig").turnStarted(&agent);
+    try std.testing.expect(isAlreadySpilled(content(&agent, 4)));
+    try std.testing.expectEqual(@as(usize, 12_000), content(&agent, 6).len);
+    try std.testing.expectEqual(@as(u8, 'b'), content(&agent, 6)[6000]);
+    try std.testing.expectEqualStrings("Decision: use the local copy", content(&agent, 7));
+    try std.testing.expectEqualStrings("Correction: use the original", content(&agent, 8));
+    try std.testing.expectEqual(@as(usize, 12_000), content(&agent, 10).len);
+    try std.testing.expectEqual(@as(usize, 6000), content(&agent, 12).len);
+    try std.testing.expect(!agent.autoCompact(std.testing.io));
+    try std.testing.expectEqual(@as(u32, 2), agent.history_rewrites);
+    try std.testing.expectEqual(@as(usize, 2), probe.count);
+    try std.testing.expectEqual(@as(usize, 18_000) - content(&agent, 2).len - content(&agent, 4).len, probe.bytes);
+}
+
+test "compact_prune: warm caches, chains, opaque history and server-only routes stay byte-identical" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var agent = try pressureFixture(a);
+    agent.last_context_tokens = agent.provider.compactAt() - 10_000; // room for a cache-preserving fork
+    agent.last_cache_read = 200;
+    try std.testing.expect(!agent.autoCompact(std.testing.io));
+    try std.testing.expectEqual(@as(u64, 200), agent.last_cache_read);
+    agent.last_cache_read = 0;
+    agent.codex_prev_id = "anchored";
+    try std.testing.expect(!agent.autoCompact(std.testing.io));
+    agent.codex_prev_id = null;
+    agent.request_started = std.Io.Timestamp.now(std.testing.io, .awake);
+    try std.testing.expect(@import("cache_fork.zig").warm(&agent));
+    try std.testing.expect(!agent.autoCompact(std.testing.io));
+    agent.request_started = null;
+    const server = @import("agent_server_compact.zig");
+    const old = server.g_server_compact_override;
+    defer server.g_server_compact_override = old;
+    server.g_server_compact_override = true;
+    agent.provider.kind = .responses;
+    agent.provider.id = "openai";
+    agent.provider.model = "gpt-6-astra";
+    try std.testing.expect(server.serverOnlyFor(&agent));
+    try std.testing.expect(!agent.autoCompact(std.testing.io));
+    try std.testing.expectEqual(@as(usize, 0), pruneOldToolResults(&agent, 6, 4096));
+    server.g_server_compact_override = false;
+    try agent.messages.append(try std.json.parseFromSliceLeaky(Value, a,
+        \\{"type":"compaction","encrypted_content":"state"}
+    , .{}));
+    try std.testing.expectEqual(@as(usize, 0), reduceRepeatedReads(&agent, agent.last_context_tokens));
+    try std.testing.expectEqual(@as(usize, 0), pruneOldToolResults(&agent, 6, 4096));
+    try std.testing.expectEqual(@as(u32, 0), agent.history_rewrites);
+    try std.testing.expectEqualStrings(content(&agent, 10), content(&agent, 2));
+}
+
+test "compact_prune: preflight can finish under pressure without making a summary request" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var agent = try pressureFixture(arena.allocator());
+    agent.last_context_tokens = agent.provider.compactAt() - 1;
+    try @import("agent_compact_recover.zig").compactBeforeRequest(&agent, false);
+    try std.testing.expectEqual(@as(u32, 1), agent.history_rewrites);
+    try std.testing.expect(isAlreadySpilled(content(&agent, 2)));
+    try std.testing.expect(isAlreadySpilled(content(&agent, 4)));
+    try std.testing.expectEqual(@as(usize, 12_000), content(&agent, 6).len);
+    try std.testing.expectEqual(@as(usize, 15), agent.messages.items.len);
+}
+
+test "compact_prune: protect a full turn and an unread parallel batch longer than the recent tail" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const messages = @import("messages.zig");
+    var agent = testAgentFixture(a);
+    const big = try a.alloc(u8, 10_000);
+    @memset(big, 'x');
+    try agent.messages.append(try messages.textMessage(a, "user", "Work in progress"));
+    for (0..6) |_| try testRead(&agent, big);
+    try std.testing.expectEqual(@as(usize, 0), reduceRepeatedReads(&agent, agent.provider.compactAt() - 1));
+    try std.testing.expectEqual(@as(usize, 0), pruneOldToolResults(&agent, 6, 4096));
+    // Even a steer immediately after a large batch does not make it read.
+    for (0..9) |_| try agent.messages.append(try messages.toolResultMessage(a, .openai, "r", big, false));
+    try agent.messages.append(try messages.textMessage(a, "user", "Actually, stop here"));
+    try std.testing.expect(pruneOldToolResults(&agent, 6, 4096) > 0);
+    for (12..22) |i| try std.testing.expectEqualStrings(big, content(&agent, i));
 }

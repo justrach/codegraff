@@ -457,7 +457,9 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         return respond(w, req, .{ .configOptions = options });
     }
     if (d.before_prompt) |admit| {
-        if (std.mem.eql(u8, req.method, "session/prompt") or std.mem.eql(u8, req.method, "_session/steering") or std.mem.eql(u8, req.method, "graff/status")) {
+        if (std.mem.eql(u8, req.method, "session/prompt") or std.mem.eql(u8, req.method, "_session/steering") or
+            std.mem.eql(u8, req.method, "graff/status") or std.mem.eql(u8, req.method, "graff/discard"))
+        {
             if (try admit(d.ctx, arena, w, req)) return;
         }
     }

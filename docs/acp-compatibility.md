@@ -51,7 +51,40 @@ events. Commands, room posts, side requests and attachments use ordinary ACP.
   receipts can be inspected with `includePendingText: true`. Check saved history
   and tool effects before explicitly continuing with a new ID. There is no
   automatic retry on load. The private journal is capped at 8192 entries or
-  8 MiB per session; admission fails rather than evicting accepted IDs.
+  8 MiB of receipts per session; admission fails rather than evicting accepted IDs.
+- `graff/progress` is a snapshot roughly every three seconds during a live
+  tracked turn. Its `seq` references the current phase; it does not advance it.
+  `graff/status` also returns `progress` while live. Inspect `elapsedMs`,
+  `phaseMs`, `idleMs`, `retryRemainingMs`, `attemptsLeft` and `action`.
+  `state` distinguishes `active`, `awaiting_input`, `backoff`, `offline`,
+  `quiet_tool` and `stalled` (30 s without progress, excluding scheduled waits).
+  Nothing retries because of a heartbeat. `canSteer` describes normal follow-up
+  routing, not permission to interrupt a tool. A nonzero `compactSteerRoom`
+  means preflight can yield to a fitting follow-up. Foreground commands that
+  support backgrounding can yield on a follow-up; cancellation remains explicit.
+  `contextTokens`, `windowTokens` and `compactAt` are sampled on the turn thread.
+  Terminal `graff/turn` also reports final context, `reclaimedBytes` from local
+  pruning, `compactedTokens` and `toolTokens` (estimated changes, not billing).
+- After `session/load`, inspect `graff/status` before continuing. `checkpoint`
+  includes `ageMs`, `resultsSaved`, `unconfirmed`, `possibleEffects` and up to
+  64 `recent` records with `tool`, `readOnly`, and `state` (`unconfirmed`,
+  `result_saved`, `failed`, `not_started`, `cancelled`, `background`). Counts
+  cover all batches in the latest tracked turn. A saved result does not prove
+  success. Review the saved history and actual changes, not just the counters.
+- When `canResume`, send a **new** `session/prompt` with `resumeFromTurnId`
+  matching `turnId`, a fresh `clientUserMessageId` and an explicit continuation.
+  No previous prompt or tool is automatically submitted. Check interrupted
+  receipt text separately; a crash can precede its insertion in saved history.
+  `ReviewRequired` means resolve possible effects first; `StaleTurn` means the
+  checkpoint is no longer eligible. When `canDiscard`, `graff/discard` with
+  `{sessionId, expectedTurnId}` dismisses recovery and scrubs that turn's pending
+  receipt text while retaining ID digests. It does not undo changes or erase
+  conversation history. These controls are for idle sessions only.
+
+In the interactive line REPL, `/checkpoint on` enables tracking, `/checkpoint`
+inspects the current session, `/checkpoint discard TURN_ID` dismisses recovery,
+and `/checkpoint off` stops new tracking. After reviewing a checkpoint, enter
+an explicit new instruction to continue. No commands are replayed on load.
 
 ## Release contract
 

@@ -177,7 +177,36 @@ def run_slash_case(label: str, env_extra: dict[str, str], model: str) -> None:
     print(f"ok    {label}: a slash command typed mid-stream waits for the reply, then runs as a command")
 
 
+def checkpoint_case() -> None:
+    mock = CodexMock(events_for_request=lambda req: events_for_checkpoint(req))
+    with graff_session(mock, {"GRAFF_CODEX_WS": "off"}, "codex") as session:
+        session.wait_for_prompt()
+        for command, expected in (("/checkpoint on", "Execution checkpoints on"),
+                                  ("Inspect the fixture", "TERMINAL_CHECKPOINT_DONE"),
+                                  ("/checkpoint", "1 results saved"),
+                                  ("/checkpoint off", "Execution checkpoints off")):
+            cursor = len(session.raw)
+            session.send_line(command)
+            session.wait_for_literal(expected, start=cursor, timeout=15.0)
+            session.wait_for_prompt(start=cursor)
+        exit_cleanly("checkpoint", session)
+    assert len(model_turns(mock)) == 2, "checkpoint control sent an extra request"
+    print("ok    terminal checkpoint: saved tool result, no replay on inspection")
+
+
+def events_for_checkpoint(request: RecordedRequest) -> list[dict]:
+    done = turn_events(f"resp_checkpoint_{request.ordinal}")
+    if request.ordinal == 1:
+        done[0]['item'] = {'type': 'function_call', 'id': 'fc_fixture', 'call_id': 'call_fixture',
+                           'name': 'shell', 'arguments': json.dumps({'command': 'echo checkpoint-fixture'})}
+    else:
+        assert 'checkpoint-fixture' in json.dumps(request.body['input'])
+        done[0]['item']['content'][0]['text'] = 'TERMINAL_CHECKPOINT_DONE'
+    return done
+
+
 def main() -> None:
+    checkpoint_case()
     run_case("sse", {"GRAFF_CODEX_WS": "off"}, "codex")
     # A model without server-side response.steer: the WebSocket reply is cut too.
     run_case("websocket", {}, "codex/gpt-5.6-sol")

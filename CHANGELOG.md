@@ -10,6 +10,15 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.107
+
+### Clearer progress and safer restarts
+
+- See when a turn is waiting for input, backing off, running a quiet tool, or stalled. Progress notices never trigger a retry.
+- Reduce repeated file reads under context pressure, carry recent corrections into handoffs, and reject unusable summaries. A successful compaction now survives an immediate restart even if it replaced every user message (#1620).
+- Use `/checkpoint on` in the line REPL, then `/checkpoint` to review interrupted work. Unconfirmed tool effects require review rather than automatic replay. Discarding a checkpoint does not undo changes.
+- Opted-in ACP clients can inspect progress, review tool outcomes, and explicitly resume or discard interrupted turns. Older engines cannot read the new checkpoint format. See the [ACP client contract](https://github.com/justrach/codegraff/blob/v0.302.74.107/docs/acp-compatibility.md#opt-in-turn-lifecycle).
+
 ## v0.302.74.106
 
 ### Reliable follow-ups and turn recovery

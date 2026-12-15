@@ -46,16 +46,6 @@ test "optional effort selections serialize in model call order" {
 
 const isShellName = @import("shell_tool.zig").runsCommand;
 
-/// Preserve the async scheduling policy introduced for #1166. This is not
-/// thread affinity: Threaded Io may run async work on its pool too. Safety
-/// relies on owned outputs and joining every future before result cleanup.
-pub fn batchNeedsCooperative(calls: []const ToolCall, idx: []const usize) bool {
-    for (idx) |i| {
-        if (isShellName(calls[i].name)) return true;
-    }
-    return false;
-}
-
 pub fn batchNeedsSerial(calls: []const ToolCall, ext_idx: []const usize) bool {
     for (ext_idx) |i| {
         if (isSequential(calls[i].name)) return true;
@@ -151,7 +141,7 @@ fn skipResult(self: *Agent, call: ToolCall) ExecResult {
         .reason = "aborted",
         .message = skipped_text,
     } });
-    return .{ .text = skipped_text, .is_error = true, .cancelled = true };
+    return .{ .text = skipped_text, .is_error = true, .cancelled = true, .not_started = true };
 }
 
 pub fn takeOutput(self: *Agent, call: ToolCall, output: ToolOutput, handle_threshold: usize, handle_target: tool_handle.Target) !ExecResult {
@@ -246,14 +236,16 @@ fn runParallel(self: *Agent, ctx: ToolCtx, calls: []const ToolCall, ext_idx: []c
     defer self.gpa.free(futures);
     const outputs = try self.gpa.alloc(ToolOutput, spawn_at.items.len);
     defer self.gpa.free(outputs);
-    const cooperative = batchNeedsCooperative(calls, spawn_at.items);
-    for (spawn_at.items, futures) |i, *fut| {
-        // Async may fall back to inline execution under saturation; it does
-        // not guarantee execution on the caller thread (Threaded Io).
-        fut.* = if (cooperative)
-            self.io.async(execTool, .{ at(ctx, i), calls[i] })
+    for (spawn_at.items, futures, 0..) |i, *fut, k| {
+        // The progress and Esc watchers can exhaust the async pool. A shell
+        // running inline would then block dispatch of its siblings (#266).
+        // Only the last shell can safely run inline. Keep the join barrier
+        // below: no result is converted or freed while a sibling runs (#1166).
+        const args = .{ at(ctx, i), calls[i] };
+        fut.* = if (k + 1 == futures.len and isShellName(calls[i].name))
+            self.io.async(execTool, args)
         else
-            self.io.concurrent(execTool, .{ at(ctx, i), calls[i] }) catch self.io.async(execTool, .{ at(ctx, i), calls[i] });
+            self.io.concurrent(execTool, args) catch self.io.async(execTool, args);
     }
     for (futures, outputs) |*fut, *output| output.* = fut.await(self.io);
     defer for (outputs) |output| self.gpa.free(output.text);
@@ -290,10 +282,8 @@ test "batchNeedsSerial: file mutations serialize; bash-only stays parallel" {
     try std.testing.expect(batchNeedsSerial(&only_write, &.{0}));
     const two_bash = [_]ToolCall{ bash, bash };
     try std.testing.expect(!batchNeedsSerial(&two_bash, &.{ 0, 1 }));
-    try std.testing.expect(batchNeedsCooperative(&two_bash, &.{ 0, 1 }));
     const bash_write = [_]ToolCall{ bash, write };
     try std.testing.expect(batchNeedsSerial(&bash_write, &.{ 0, 1 }));
-    try std.testing.expect(!batchNeedsCooperative(&reads, &.{ 0, 1 }));
 }
 
 test "isShellName: bash and shell, not reads" {

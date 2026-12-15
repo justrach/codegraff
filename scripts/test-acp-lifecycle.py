@@ -251,6 +251,16 @@ def reach(client, provider, ready, runs):
     assert isinstance(tid, str) and tid
     status = client.status()
     assert status['phase'] == client.notifications('graff/turn')[-1]['phase'], 'stale live status'
+    progress = status['progress']
+    assert progress['elapsedMs'] >= progress['phaseMs'] and not status['canResume']
+    assert progress['windowTokens'] > 0 and progress['idleMs'] <= progress['elapsedMs']
+    if stage == 'approval':
+        assert progress['state'] == 'awaiting_input' and not progress['canSteer'], progress
+    if stage == 'retrying':
+        assert progress['attemptsLeft'] == active['limit'] - 1
+        assert 0 < progress['retryRemainingMs'] <= active['delayMs']
+    if stage in ('approval', 'tool'):
+        assert status['checkpoint']['unconfirmed'] == status['checkpoint']['possibleEffects'] == 1, status
     states = snapshot(status, tid, {ROOT})
     assert states[ROOT] in ('queued', 'submitted'), states
     calls = provider.calls()
@@ -478,6 +488,73 @@ def recovery_cases(binary):
             print(f'PASS v{version}/crash: two distinct acknowledgements, one retry, no replay', flush=True)
 
 
+def checkpoint_cases(binary):
+    # Stop a real process on either side of the synchronous session save.
+    for saved in (False, True):
+        with ExitStack() as stack:
+            tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='graff-checkpoint-')))
+            provider = Provider('tool')
+            stack.callback(provider.close)
+            cwd, env, _ = gate.fixture(tmp, provider.port)
+            env.update(PATH=os.defpath, TERM='dumb', GRAFF_NO_ADOPT='1', GRAFF_NO_SMOLIFY='1', GRAFF_NO_CODEDB_GUARD='1')
+            pipes = []
+            for name in ('fixture.ready', 'fixture.pipe'):
+                os.mkfifo(cwd / name)
+                pipes.append(os.open(cwd / name, os.O_RDWR | os.O_NONBLOCK))
+                stack.callback(os.close, pipes[-1])
+            client = Client(binary, cwd, env, False)
+            stack.callback(client.close)
+            stack.callback(os.write, pipes[1], b'cleanup\n')
+            client.start()
+            provider.warm(client)
+            prompt = 'Start the synthetic fixture task.'
+            client.post(ROOT, prompt)
+            runs = cwd / 'fixture.runs'
+            tid, _ = reach(client, provider, pipes[0], runs)
+            if saved:
+                os.write(pipes[1], b'continue\n')
+                assert provider.second.wait(TIMEOUT)
+                assert client.status()['checkpoint']['resultsSaved'] == 1
+            else:
+                beat = client.wait(lambda e: e.get('method') == 'graff/progress', 'tool heartbeat')['params']
+                assert beat['phase'] == 'tool' and beat['turnId'] == tid
+                assert beat['progress']['elapsedMs'] >= 3000 and beat['progress']['idleMs'] > 0
+                assert len(provider.calls()) == 1
+            client.proc.kill()
+            assert client.proc.wait(timeout=TIMEOUT) < 0
+            os.write(pipes[1], b'cleanup\n')
+            provider.release.set()
+            fresh = Client(binary, cwd, env, False)
+            stack.callback(fresh.close)
+            fresh.start(client.sid)
+            status = fresh.status()
+            assert status['phase'] == 'recoverable' and status['canResume'] == saved, status
+            assert status['reviewRequired'] != saved and status['canDiscard']
+            ck = status['checkpoint']
+            assert ck['resultsSaved'] == int(saved) and ck['unconfirmed'] == int(not saved) and ck['ageMs'] >= 0
+            assert ck['recent'] == [{'tool': 'shell', 'state': 'result_saved' if saved else 'unconfirmed', 'readOnly': False}], ck
+            fresh.ack(fresh.post(ROOT, prompt))
+            assert len(provider.calls()) == 1 + int(saved)
+            params = {'sessionId': client.sid, 'clientUserMessageId': 'resume', 'prompt': RESUME}
+            bad = fresh.request('session/prompt', dict(params, resumeFromTurnId='wrong'))
+            assert bad['error']['message'] == 'StaleTurn', bad
+            answer = fresh.request('session/prompt', dict(params, resumeFromTurnId=tid))
+            if saved:
+                assert answer['result']['stopReason'] == 'end_turn', answer
+                assert len(provider.calls()) == 3 and 'TOOL_FINISHED' in json.dumps(provider.calls()[-1].body['input'])
+                assert fresh.status()['phase'] == 'completed'
+            else:
+                assert answer['error']['message'] == 'ReviewRequired', answer
+                discard = {'sessionId': client.sid, 'expectedTurnId': tid}
+                assert fresh.request('graff/discard', discard)['result']['phase'] == 'discarded'
+                fresh.ack(fresh.post(ROOT, prompt))
+                assert fresh.status()['receipts'][0]['state'] == 'discarded'
+                assert len(provider.calls()) == 1
+            fresh.finish()
+            assert runs.read_text().splitlines() == ['started'], 'command replayed on recovery'
+            print('PASS checkpoint:', 'resume saved results' if saved else 'review uncertain effects', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('binary', type=Path, nargs='?', default=Path('zig-out/bin/graff'))
@@ -488,6 +565,7 @@ def main():
         parser.error('run without -O: this regression requires assertions')
     binary = args.binary.resolve(strict=True)
     if not args.stage and not args.action:
+        checkpoint_cases(binary)
         recovery_cases(binary)
     for stage in args.stage or STAGES:
         for action in args.action or ACTIONS:

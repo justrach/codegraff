@@ -60,6 +60,7 @@ const read_miss = @import("read_miss.zig");
 pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
     defer @import("agent_async_tools.zig").reset(self);
     defer if (self.approvals) |ap| ap.clearPlanReadOnce(self.io, self);
+    try @import("turn_checkpoint.zig").beforeExecution(self, calls);
     if (!self.sub and calls.len >= 4) {
         var names: [32][]const u8 = undefined;
         const n = @min(calls.len, names.len);
@@ -73,8 +74,13 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
         }
     }
     const results = try self.historyAlloc().alloc(ExecResult, calls.len);
-    if (try @import("turn_handoff.zig").rejectMixedBatch(self, calls, results)) return results;
-    if (try @import("orchestrator_mode.zig").rejectMixedBatch(self, calls, results)) return results;
+    if (try @import("turn_handoff.zig").rejectMixedBatch(self, calls, results) or
+        try @import("orchestrator_mode.zig").rejectMixedBatch(self, calls, results))
+    {
+        for (results) |*result| result.not_started = true;
+        @import("turn_lifecycle.zig").results(self, results);
+        return results;
+    }
     if (calls.len != 0) @import("turn_lifecycle.zig").phase(self, .tool);
     const eval_index = eval_control.evalCallIndex(calls);
     // ADR 0256: only a batch that completes needs the model family.
@@ -188,6 +194,7 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
             }
         }
     }
+    @import("turn_lifecycle.zig").results(self, results);
     // Show a compact ✓/✗ + preview for each non-meta call (no-op for subs).
     for (calls, results) |call, r| self.sayToolResult(call, r);
     try @import("tool_repeat.zig").observe(self, calls, results); // #1706, after display: the notice is for the model

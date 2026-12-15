@@ -30,6 +30,9 @@ pub const Retry = struct {
 pub const Event = union(enum) {
     phase: Phase,
     applied: []const u8,
+    activity,
+    results: []const @import("tools.zig").ExecResult,
+    reclaimed: usize,
     retry: struct { detail: Retry, offline: bool },
 };
 
@@ -37,6 +40,7 @@ pub const Observer = struct {
     owner: *const Agent,
     ctx: *anyopaque,
     notify: *const fn (*anyopaque, Event) void,
+    checkpoint: ?*const fn (*anyopaque, ?[]const []const u8) anyerror!void = null,
 };
 
 threadlocal var current: ?Observer = null;
@@ -51,6 +55,36 @@ fn emit(agent: *const Agent, event: Event) void {
     const target = current orelse return;
     if (target.owner != agent) return;
     target.notify(target.ctx, event);
+}
+
+pub fn watching(agent: *const Agent) bool {
+    const target = current orelse return false;
+    return target.owner == agent;
+}
+
+pub fn observed(agent: *const Agent) bool {
+    return watching(agent) and current.?.checkpoint != null;
+}
+
+/// Non-null is a proposal, null means the results were saved synchronously.
+pub fn beforeTools(agent: *const Agent, names: []const []const u8) !void {
+    if (observed(agent)) try current.?.checkpoint.?(current.?.ctx, names);
+}
+
+pub fn results(agent: *const Agent, batch: []const @import("tools.zig").ExecResult) void {
+    if (observed(agent)) emit(agent, .{ .results = batch });
+}
+
+pub fn afterTools(agent: *const Agent) !void {
+    if (observed(agent)) try current.?.checkpoint.?(current.?.ctx, null);
+}
+
+pub fn activity(agent: *const Agent) void {
+    emit(agent, .activity);
+}
+
+pub fn reclaimed(agent: *const Agent, bytes: usize) void {
+    if (bytes != 0) emit(agent, .{ .reclaimed = bytes });
 }
 
 pub fn phase(agent: *const Agent, p: Phase) void {

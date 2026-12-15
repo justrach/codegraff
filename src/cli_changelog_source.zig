@@ -6,6 +6,11 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.107
+    \\  • Tell a stalled turn from a quiet tool, a retry delay or an approval request.
+    \\  • Keep recent corrections through compaction and save summaries even on immediate exit.
+    \\  • Use /checkpoint on to track tool outcomes and /checkpoint to review interrupted work.
+    \\
     \\0.302.74.106
     \\  • Follow-ups during backoff now join the scheduled retry. Fast commands can finish after approval.
     \\  • ACP clients can opt into live turn progress, message IDs and durable delivery receipts.

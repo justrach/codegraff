@@ -83,6 +83,9 @@ test "#411's request note leaves #379's empty-summary escalation exactly as it w
 
     const request = try handoff_note.summaryRequest(a, &agent);
     try std.testing.expect(std.mem.startsWith(u8, request, compact_instruction));
+    try std.testing.expect(!handoff_note.usableSummary(request));
+    try std.testing.expect(!handoff_note.usableSummary(" **None.** "));
+    try std.testing.expect(handoff_note.usableSummary("User requested staging only. Tests pending."));
     try std.testing.expect(std.mem.indexOf(u8, request, "durable state, re-derived") == null);
     try std.testing.expect(!repeatedEmptySummaryFailure(&agent, error.EmptySummary));
     try std.testing.expect(repeatedEmptySummaryFailure(&agent, error.EmptySummary));
@@ -90,4 +93,71 @@ test "#411's request note leaves #379's empty-summary escalation exactly as it w
     // session accumulating its way into an emergency trim.
     agent.compact_summary_failures = 0;
     try std.testing.expect(!repeatedEmptySummaryFailure(&agent, error.ApiError));
+}
+
+const support = @import("agent_compact_test_support.zig");
+const messages = @import("messages.zig");
+const wake = @import("session_wake.zig");
+
+test "client handoff keeps recent requests and steering corrections as ordered history, not new instructions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var root = support.subAgent(a, false);
+    const history = [_]std.json.Value{
+        try messages.textMessage(a, "user", "older request"),
+        try @import("named_work.zig").responsesUserMessage(a, "Deploy the patch."),
+        try @import("interactions_steps.zig").userInput(a, "Actually, staging only."),
+        try wake.steerMessage(a, "Stop.\nDo not deploy."),
+        try messages.textMessage(a, "assistant", "excluded proposal"),
+        try messages.textMessage(a, "tool", "excluded result"),
+        try messages.textMessage(a, "system", "excluded system"),
+        try messages.textMessage(a, "user", "[peer] excluded wake"),
+        try wake.message(a, "excluded notice"),
+        try messages.userNote(a, .interactions, "excluded older handoff"),
+        try support.toolResultMsg(a, "excluded tool_result"),
+        try std.json.parseFromSliceLeaky(std.json.Value, a,
+            \\{"role":"user","content":[{"type":"text","text":"excluded mixed block"},{"type":"tool_result","content":"excluded"}]}
+        , .{}),
+        try std.json.parseFromSliceLeaky(std.json.Value, a,
+            \\{"type":"reasoning","encrypted_content":"excluded opaque state","summary":[{"text":"excluded"}]}
+        , .{}),
+    };
+    const text = try handoff_note.clientHandoff(a, &root, "A deployment was planned.", "Goal paused.", &history);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"Deploy the patch.\"\n\"Actually, staging only.\"\n\"Stop.\\nDo not deploy.\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "older request") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "excluded") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, @import("prompt_text.zig").constraint_authority_note ++ "\n\nGoal paused.") != null);
+    var prep: handoff_note.Preparation = .{ .scratch = .init(std.testing.allocator) };
+    defer prep.deinit(root.io);
+    prep.start(&root, &history);
+    const pins = try prep.finish(&root, &history);
+    try std.testing.expectEqualStrings(text, try handoff_note.preparedHandoff(a, &root, "A deployment was planned.", "Goal paused.", &history, pins));
+    const installed = try messages.userNote(a, .anthropic, text);
+    try std.testing.expect(messages.userPromptText(installed) == null);
+    const next = try handoff_note.clientHandoff(a, &root, "Next summary.", null, &.{installed});
+    try std.testing.expect(std.mem.indexOf(u8, next, "Do not deploy.") == null);
+}
+
+test "client handoff never cuts a correction in half, quotes stale requests past it or changes a child mandate" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var root = support.subAgent(a, false);
+    const long: [800]u8 = @splat('"'); // the escaped quote, not just the source, must fit
+    const history = [_]std.json.Value{
+        try messages.textMessage(a, "user", "stale request"),
+        try messages.textMessage(a, "user", &long),
+        try messages.textMessage(a, "user", "只需测试。"),
+    };
+    const text = try handoff_note.clientHandoff(a, &root, "Earlier work.", null, &history);
+    try std.testing.expect(std.mem.indexOf(u8, text, "只需测试。") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "stale request") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\\\"") == null);
+    root.sub = true;
+    const plain = try handoff_note.handoff(a, &root, "Earlier work.", null, &history);
+    try std.testing.expectEqualStrings(plain, try handoff_note.clientHandoff(a, &root, "Earlier work.", null, &history));
+    root.sub = false;
+    root.review_mode = true;
+    try std.testing.expectEqualStrings(plain, try handoff_note.clientHandoff(a, &root, "Earlier work.", null, &history));
 }

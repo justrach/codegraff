@@ -169,6 +169,51 @@ test "ACP receipts do not clobber a replaced snapshot or retain failed put and s
     try t.expectEqual(.submitted, current.rows()[0].state);
 }
 
+test "ACP receipts persist tool uncertainty beyond the preview and never replay discarded input" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var j = try openAt(a, io, tmp.dir, "chat");
+        defer j.deinit();
+        try t.expect(try j.put("id", "t", "private", .submitted));
+        try j.checkpoint(&.{ "bash", "read_file" });
+        try t.expectError(error.InvalidToolBatch, j.checkpoint(null));
+        j.staged.stage(&.{ .{ .text = "", .is_error = true, .not_started = true }, .{ .text = "", .is_error = false } });
+        try j.checkpoint(null);
+        try t.expectEqual(.not_started, j.ledger.?.states[0]);
+        var names: [65][]const u8 = @splat("read_file");
+        names[0] = "private-custom-tool";
+        try j.checkpoint(&names);
+        try t.expectError(error.InvalidToolBatch, j.checkpoint(&.{"bash"}));
+        try t.expect(try j.put("later", "t", "follow", .queued));
+    }
+    {
+        var j = try openAt(a, io, tmp.dir, "chat");
+        defer j.deinit();
+        try t.expect(j.interrupted() and j.reviewRequired());
+        const view = try j.ledger.?.view(a, j.ledger.?.updated + 80);
+        defer a.free(view.recent);
+        try t.expectEqual(2, view.resultsSaved);
+        try t.expectEqual(65, view.unconfirmed);
+        try t.expectEqual(1, view.possibleEffects);
+        try t.expectEqual(80, view.ageMs);
+        try t.expectEqual(64, view.recent.len);
+        try t.expectError(error.StaleTurn, j.discard("old"));
+        try j.discard("t");
+    }
+    var restored = try openAt(a, io, tmp.dir, "chat");
+    defer restored.deinit();
+    try t.expectEqual(.discarded, restored.outcome);
+    try t.expect(!try restored.put("id", "t2", "private", .queued));
+    const bytes = try read(tmp.dir);
+    defer a.free(bytes);
+    try t.expect(std.mem.indexOf(u8, bytes, "private") == null);
+    try t.expect(try restored.put("third", "t2", "next", .queued));
+    try restored.checkpoint(&.{"read_file"});
+    try t.expect(!restored.reviewRequired());
+    try t.expectEqual(0, restored.ledger.?.saved);
+}
+
 test "ACP receipts refuse symlinks and insecure files" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var tmp = t.tmpDir(.{});

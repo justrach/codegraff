@@ -10,10 +10,11 @@ const Digest = [Sha.digest_length]u8;
 const modes = @import("credential_store.zig");
 const syncDirectory = @import("learn_store.zig").syncDirectory;
 
-pub const State = enum { queued, submitted, answered, interrupted, uncertain };
+const execution = @import("acp_execution.zig");
+pub const State = enum { queued, submitted, answered, interrupted, uncertain, discarded };
 /// A pending snapshot with no live owner means the process stopped before
 /// settling. Never turn a missing final checkpoint into a successful answer.
-pub const Outcome = enum(u8) { pending, completed, cancelled, recoverable, failed, yielded };
+pub const Outcome = enum(u8) { pending, completed, cancelled, recoverable, failed, yielded, discarded };
 pub const Entry = struct {
     id: []const u8,
     turn: []const u8,
@@ -28,7 +29,8 @@ const max_entries = 8192;
 const max_bytes = 8 * 1024 * 1024;
 const max_key = 1024;
 const filename = "receipts.bin";
-const magic = "GRAFFR01";
+const legacy = "GRAFFR01";
+const magic = "GRAFFR02";
 const frame_bytes = 1 + 2 + 2 + 4 + Sha.digest_length;
 const Index = struct { pos: usize, digest: Digest };
 
@@ -70,7 +72,7 @@ fn directory(io: Io, base: Io.Dir, sid: []const u8) !Io.Dir {
 fn checkFile(st: Io.File.Stat) !void {
     if (st.kind != .file or st.nlink != 1) return error.UnsafeReceiptFile;
     if (builtin.os.tag != .windows and st.permissions.toMode() & 0o077 != 0) return error.InsecurePermissions;
-    if (st.size > max_bytes) return error.ReceiptJournalFull;
+    if (st.size > max_bytes + execution.max_bytes) return error.ReceiptJournalFull;
 }
 
 fn sameFile(a: Io.File.Stat, b: Io.File.Stat) bool {
@@ -91,6 +93,8 @@ pub const Journal = struct {
     size: usize = magic.len + 1 + @sizeOf(u64) + Sha.digest_length,
     outcome: Outcome = .pending,
     seq: u64 = 0,
+    ledger: ?execution.Ledger = null,
+    staged: execution.Results = .{},
 
     /// An empty name means there is no durable session. Refuse the opt-in
     /// rather than acknowledging a write to a shared or process-only journal.
@@ -158,6 +162,42 @@ pub const Journal = struct {
         self.size = size;
     }
 
+    pub fn lastTurn(self: *const Journal) []const u8 {
+        const entries = self.rows();
+        return if (entries.len == 0) "" else entries[entries.len - 1].turn;
+    }
+
+    pub fn interrupted(self: *const Journal) bool {
+        return self.rows().len != 0 and switch (self.outcome) {
+            .pending, .cancelled, .failed, .recoverable => true,
+            else => false,
+        };
+    }
+
+    pub fn reviewRequired(self: *const Journal) bool {
+        return if (self.ledger) |l| l.possible_effects != 0 or l.review != 0 else true;
+    }
+
+    pub fn checkpoint(self: *Journal, names: ?[]const []const u8) !void {
+        const previous = self.ledger orelse return error.InvalidToolBatch;
+        try self.ledger.?.record(names, &self.staged, @import("util.zig").unixMs(self.io));
+        self.staged = .{};
+        self.publish() catch |err| {
+            self.ledger = previous;
+            return err;
+        };
+        try syncDirectory(self.io, self.dir);
+    }
+
+    pub fn discard(self: *Journal, turn: []const u8) !void {
+        if (turn.len == 0 or !std.mem.eql(u8, turn, self.lastTurn())) return error.StaleTurn;
+        if (self.outcome == .discarded) return;
+        if (!self.interrupted()) return error.StaleTurn;
+        var first = self.rows().len;
+        while (first > 0 and std.mem.eql(u8, self.rows()[first - 1].turn, turn)) first -= 1;
+        try self.settle(first, .discarded, self.seq +| 1);
+    }
+
     pub fn put(self: *Journal, id: []const u8, turn: []const u8, text: []const u8, state: State) !bool {
         const digest = hash(text);
         if (self.index.get(id)) |known| {
@@ -165,13 +205,17 @@ pub const Journal = struct {
             return false; // A retry never moves the receipt to the new turn.
         }
         if (state == .answered and !std.unicode.utf8ValidateSlice(text)) return error.InvalidReceipt;
+        const new_turn = !std.mem.eql(u8, turn, self.lastTurn());
+        const previous_ledger = self.ledger;
         const previous_size = self.size;
         try self.append(.{ .id = id, .turn = turn, .text = if (state == .answered) "" else text, .state = state }, digest);
         const previous_outcome = self.outcome;
         const previous_seq = self.seq;
         self.outcome = .pending;
         self.seq = 0;
+        if (new_turn) self.ledger = .{ .updated = @import("util.zig").unixMs(self.io) };
         self.publish() catch |err| {
+            self.ledger = previous_ledger;
             self.outcome = previous_outcome;
             self.seq = previous_seq;
             const row = self.entries.pop().?;
@@ -188,7 +232,7 @@ pub const Journal = struct {
         const known = self.index.get(id) orelse return error.UnknownMessage;
         const row = &self.entries.items[known.pos];
         if (row.state == state) return;
-        if (row.state == .answered) return error.MessageAlreadyAnswered;
+        if (row.state == .answered or row.state == .discarded) return error.MessageAlreadyAnswered;
         const previous = row.*;
         row.state = state;
         if (state == .answered) {
@@ -210,7 +254,15 @@ pub const Journal = struct {
         const prior = try self.a.dupe(Entry, batch);
         defer self.a.free(prior);
         const old_size = self.size;
-        for (batch) |*row| switch (row.state) {
+        const old_outcome = self.outcome;
+        const old_seq = self.seq;
+        const old_ledger = self.ledger;
+        if (self.ledger) |*l| l.updated = @import("util.zig").unixMs(self.io);
+        for (batch) |*row| if (outcome == .discarded) {
+            self.size -= row.text.len;
+            row.text = "";
+            row.state = .discarded;
+        } else switch (row.state) {
             .submitted => if (outcome == .completed or outcome == .yielded) {
                 self.size -= row.text.len;
                 row.text = "";
@@ -226,11 +278,12 @@ pub const Journal = struct {
         self.publish() catch |err| {
             @memcpy(batch, prior);
             self.size = old_size;
-            self.outcome = .pending;
-            self.seq = 0;
+            self.outcome = old_outcome;
+            self.seq = old_seq;
+            self.ledger = old_ledger;
             return err;
         };
-        for (batch, prior) |row, previous| if (row.state == .answered) self.a.free(previous.text);
+        for (batch, prior) |row, previous| if (row.state == .answered or row.state == .discarded) self.a.free(previous.text);
         try syncDirectory(self.io, self.dir);
     }
 
@@ -244,12 +297,13 @@ pub const Journal = struct {
     // A versioned, length-framed snapshot, no allocation driven by an
     // unchecked count. The trailing checksum also binds it to this session.
     fn encode(self: *const Journal) ![]u8 {
-        const bytes = try self.a.alloc(u8, self.size);
+        const bytes = try self.a.alloc(u8, self.size + if (self.ledger) |l| l.size() else 0);
         errdefer self.a.free(bytes);
         var w = Io.Writer.fixed(bytes);
-        try w.writeAll(magic);
+        try w.writeAll(if (self.ledger != null) magic else legacy);
         try w.writeByte(@backingInt(self.outcome));
         try w.writeInt(u64, self.seq, .little);
+        if (self.ledger) |l| try l.write(&w);
         for (self.rows()) |row| {
             try w.writeByte(@backingInt(row.state));
             try w.writeInt(u16, @intCast(row.id.len), .little);
@@ -266,13 +320,16 @@ pub const Journal = struct {
     }
 
     fn decode(self: *Journal, bytes: []const u8) !void {
-        if (bytes.len <= magic.len + Sha.digest_length or !std.mem.startsWith(u8, bytes, magic)) return error.BadReceiptJournal;
+        const current = std.mem.startsWith(u8, bytes, magic);
+        if (bytes.len <= magic.len + Sha.digest_length or (!current and !std.mem.startsWith(u8, bytes, legacy))) return error.BadReceiptJournal;
         const body = bytes[0 .. bytes.len - Sha.digest_length];
         if (!std.mem.eql(u8, &self.checksum(body), bytes[body.len..])) return error.BadReceiptJournal;
         var r = Io.Reader.fixed(body[magic.len..]);
         if (r.bufferedLen() <= 1 + @sizeOf(u64)) return error.BadReceiptJournal;
         self.outcome = std.enums.fromInt(Outcome, try r.takeByte()) orelse return error.BadReceiptJournal;
         self.seq = try r.takeInt(u64, .little);
+        if (current) self.ledger = try execution.Ledger.read(&r);
+        if (r.bufferedLen() == 0) return error.BadReceiptJournal;
         while (r.bufferedLen() != 0) {
             if (r.bufferedLen() < frame_bytes) return error.BadReceiptJournal;
             const state = std.enums.fromInt(State, try r.takeByte()) orelse return error.BadReceiptJournal;
@@ -284,7 +341,7 @@ pub const Journal = struct {
             const id = try r.take(id_len);
             const turn = try r.take(turn_len);
             const text = try r.take(text_len);
-            if (state == .answered) {
+            if (state == .answered or state == .discarded) {
                 if (text.len != 0) return error.BadReceiptJournal;
             } else if (!std.mem.eql(u8, &digest, &hash(text))) return error.BadReceiptJournal;
             try self.append(.{ .id = id, .turn = turn, .text = text, .state = state }, digest);

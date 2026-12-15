@@ -135,8 +135,7 @@ fn restorePlannerSeat(
     if (had_blob and @import("compaction_window.zig").latestBlob(root.messages.items) == null) {
         const threshold = root.provider.compactAt();
         if (threshold > 0 and root.effectiveContextTokens() >= threshold) {
-            _ = @import("compact_prune.zig").pruneOldToolResults(root, 6, 4096);
-            root.rebaseContextMeter();
+            if (@import("compact_prune.zig").settleExpandedHistory(root) == 0) root.rebaseContextMeter();
             if (allow_live_compact and root.effectiveContextTokens() >= threshold and
                 !Agent.esc_cancel.load(.acquire) and !@import("acp_engine.zig").cancel_flag.load(.acquire))
             {

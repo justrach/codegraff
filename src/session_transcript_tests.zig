@@ -353,10 +353,10 @@ test "recoverCrashTailSuffix: replays uncommitted beforeToolBatch suffix onto st
     try testing.expectEqual(transcript.RecoverOutcome.recovered, transcript.recoverCrashTailSuffix(io, tmp.dir, a, "tardigrade", &saved_checkpoint));
     try testing.expectEqual(@as(usize, 4), saved_checkpoint.items.len);
 
-    // And history_wire.prepare synthesizes TOOL_INTERRUPTED_READONLY for read_file and TOOL_NOT_STARTED for bash.
+    // And history_wire.prepare synthesizes TOOL_INTERRUPTED_READONLY for read_file and TOOL_OUTCOME_UNKNOWN for bash.
     const history_wire = @import("history_wire.zig");
     history_wire.prepare(a, .openai, &saved_checkpoint);
     try testing.expectEqual(@as(usize, 6), saved_checkpoint.items.len);
     try testing.expectEqualStrings(history_wire.tool_interrupted_readonly, saved_checkpoint.items[4].object.get("content").?.string);
-    try testing.expectEqualStrings(history_wire.tool_not_started, saved_checkpoint.items[5].object.get("content").?.string);
+    try testing.expectEqualStrings(history_wire.tool_outcome_unknown, saved_checkpoint.items[5].object.get("content").?.string);
 }

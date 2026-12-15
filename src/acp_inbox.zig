@@ -31,6 +31,7 @@ pub fn plainPrompt(prompt: ?std.json.Value) bool {
 
 pub const Inbox = struct {
     permission: ?*@import("acp_permission.zig").Bridge = null,
+    watch: ?*@import("acp_lifecycle.zig").Turn = null,
     steer_fn: ?SteerFn = null,
     steer_ctx: ?*anyopaque = null,
     out: ?*Io.Writer = null,
@@ -71,6 +72,7 @@ pub const Inbox = struct {
         // A steer holds no lock the turn holds here, and none can start once
         // end() has cleared `active`, so this wait always ends.
         while (self.steering > 0) self.steer_idle.waitUncancelable(self.io, &self.mutex);
+        self.watch = null;
         self.steer_fn = func;
         self.steer_ctx = ctx;
         self.out = out;
@@ -277,7 +279,7 @@ pub const Inbox = struct {
                 };
             }
             if ((std.mem.eql(u8, r.method, "session/prompt") or std.mem.eql(u8, r.method, "_session/steering")) and self.trySteer(arena.allocator(), r)) return;
-            if (std.mem.eql(u8, r.method, "graff/status")) {
+            if (std.mem.eql(u8, r.method, "graff/status") or std.mem.eql(u8, r.method, "graff/discard")) {
                 if (self.enterSteer()) |target| {
                     defer self.leaveSteer();
                     if (target.func) |func| if (target.ctx) |ctx| {
@@ -367,6 +369,15 @@ pub const Inbox = struct {
                 if (self.eof.load(.monotonic)) return;
             }
             self.mutex.lockUncancelable(self.io);
+            // Borrow the turn exactly like a steer. Never acquire the
+            // output lock under the inbox lock or outlive clearSteer.
+            if (self.active and self.steer_fn != null) if (self.watch) |turn| {
+                self.steering += 1;
+                self.mutex.unlock(self.io);
+                turn.tick();
+                self.leaveSteer();
+                continue;
+            };
             defer self.mutex.unlock(self.io);
             if (self.eof.load(.monotonic)) break;
             if (self.active) continue;

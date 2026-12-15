@@ -209,7 +209,7 @@ def check(binary, out, mode, model):
                     # Only the inspected stock footer with an EMPTY constraint ledger is allowed.
                     footer_sha = hashlib.sha256(content[len(SYSTEM):].encode()).hexdigest()
                     if content != SYSTEM and (not content.startswith(SYSTEM) or footer_sha !=
-                            "31152a719eec6db47c2254fdbcfdb622eed8e5c0a56de63e60ae8d78e323432c"):
+                            "3cf1d5f352ab2c3ad5b8644950530ebd2376ae03296f731c61806cf346636dd2"):
                         raise RuntimeError("privacy preflight: unexpected system instructions")
                     for tool in request.get("tools", []):
                         name = tool.get("function", tool).get("name", "")

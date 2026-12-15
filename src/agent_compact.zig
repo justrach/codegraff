@@ -216,6 +216,10 @@ pub fn compact(self: *Agent) anyerror!usize {
     defer self.stream_quiet = was_quiet;
     defer self.compaction_request = was_compaction_request;
     defer self.message_mutation_arena = was_message_mutation_arena;
+    const discarded = live_messages.items[0..recent_start];
+    var prep: handoff_note.Preparation = .{ .scratch = .init(self.gpa) };
+    prep.start(self, discarded);
+    defer prep.deinit(self.io);
     const root = try compact_mix.synthRequest(self, @import("cache_fork.zig").tools(self, fork));
     self.message_mutation_arena = was_message_mutation_arena;
     progress.end(self);
@@ -227,14 +231,15 @@ pub fn compact(self: *Agent) anyerror!usize {
         return error.IncompleteSummary;
     }
     const summary = std.mem.trim(u8, assistantText(self.provider.kind, root), " \t\r\n");
-    if (summary.len == 0) {
-        if (!main_mod.json_mode) try self.say("[compaction failed: empty summary, history unchanged]\n", .{});
+    if (!handoff_note.usableSummary(summary)) {
+        if (!main_mod.json_mode) try self.say("[compaction failed: {s} summary, history unchanged]\n", .{if (summary.len == 0) "empty" else "unusable"});
         return error.EmptySummary;
     }
 
     const msg_alloc = self.messageMutationAlloc();
     var fresh = std.json.Array.init(msg_alloc);
-    try fresh.append(try @import("messages.zig").userNote(msg_alloc, self.provider.kind, try handoffMessage(self, summary, live_messages.items[0..recent_start])));
+    const handoff = try assembleHandoff(self, summary, discarded, &prep);
+    try fresh.append(try @import("session_wake.zig").handoffMessage(msg_alloc, self.provider.kind, handoff));
     // Preserve a valid recent suffix verbatim (up to ~8k estimated tokens),
     // including its user boundary and paired tool calls/results.
     try peer_context.appendWorkingSet(&fresh, recent_messages, live_messages.items);
@@ -281,13 +286,18 @@ pub fn compact(self: *Agent) anyerror!usize {
 /// re-deriving it, so it can never drift or compound across compactions.
 /// `discarded` is the history this summary replaces, read only for the #409 artifact paths #411 re-states out of it.
 pub fn handoffMessage(self: *Agent, summary: []const u8, discarded: []const Value) ![]const u8 {
+    return assembleHandoff(self, summary, discarded, null);
+}
+
+fn assembleHandoff(self: *Agent, summary: []const u8, discarded: []const Value, prep: ?*handoff_note.Preparation) ![]const u8 {
     const base = if (self.sub)
         (if (self.task_prompt) |tp| try childHandoff(self, tp, summary) else try rootHandoff(self, summary))
     else
         try rootHandoff(self, summary);
     const msg_alloc = self.historyAlloc();
     const standing = try goal_flow.compactionSnapshot(msg_alloc, self);
-    return handoff_note.handoff(msg_alloc, self, base, standing, discarded);
+    if (prep) |job| return handoff_note.preparedHandoff(msg_alloc, self, base, standing, discarded, try job.finish(self, discarded));
+    return handoff_note.clientHandoff(msg_alloc, self, base, standing, discarded);
 }
 
 pub fn rootHandoff(self: *Agent, summary: []const u8) ![]const u8 {
@@ -481,23 +491,15 @@ pub fn capOversizedToolOutputs(self: *Agent, cap: usize) usize {
     return reclaimed;
 }
 
-/// Phase-1 deterministic prune before LLM compaction: when context exceeds
-/// `compactAt()`, prune oversized old tool results first. If that brings
-/// `approxTokens()` comfortably below `compactAt()` (`< threshold * 9 / 10`),
-/// skip the LLM summarization call entirely (0ms, 0 LLM calls).
+/// Below the line, only try the cheap duplicate-read pass. At the line,
+/// share the preflight's route checks, deterministic prune and recovery;
+/// never prune twice or locally rewrite a server-only conversation.
 pub fn autoCompact(self: *Agent, _: std.Io) bool {
     const threshold = self.provider.compactAt();
     if (threshold == 0) return false;
     const before = self.approxTokens();
-    if (before < threshold) return false;
-    const reclaimed = @import("compact_prune.zig").pruneOldToolResults(self, 6, 4096);
-    if (reclaimed > 0) {
-        if (self.approxTokens() < threshold * 9 / 10) {
-            @import("compaction_notice.zig").report(self, "deterministic tool-result prune stayed under compactAt", before, self.approxTokens(), "");
-            return true;
-        }
-    }
-    self.compactOrRecover(self.provider.nearContextLimit(self.approxTokens()));
+    if (before < threshold) return @import("compact_prune.zig").reduceRepeatedReads(self, before) > 0;
+    self.compactOrRecover(self.provider.nearContextLimit(before));
     return true;
 }
 

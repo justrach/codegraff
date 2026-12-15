@@ -4,6 +4,7 @@ const Agent = @import("agent.zig").Agent;
 const tools = @import("tools.zig");
 const batch = @import("agent_tool_batch.zig");
 const policy = @import("async_tool_policy.zig");
+const lifecycle = @import("turn_lifecycle.zig");
 const Job = struct {
     call: tools.ToolCall,
     history_seen: bool = false,
@@ -54,7 +55,7 @@ pub fn join(self: *Agent) !void {
         while (!job.done.load(.acquire)) {
             if (Agent.esc_cancel.load(.acquire)) return error.Interrupted;
             if (!waiting) {
-                @import("turn_lifecycle.zig").phase(self, .tool);
+                lifecycle.phase(self, .tool);
                 waiting = true;
             }
             try std.Io.sleep(self.io, .fromMilliseconds(10), .awake);
@@ -90,6 +91,9 @@ pub fn onLine(self: *Agent, raw: []const u8) void {
     if (!self.async_tools_armed or self.eval_cmd != null or !policy.enabled(self.provider) or self.compaction_request or self.server_compaction_request) return;
     const payload = if (std.mem.startsWith(u8, raw, "data:")) std.mem.trim(u8, raw[5..], " \r\n") else raw;
     if (std.mem.indexOf(u8, payload, "response.output_item.") == null) return;
+    // An observed root must journal the complete proposal before admission.
+    // Leave these calls to stepResponses even if the wire marks them async.
+    if (lifecycle.observed(self)) return;
     const parsed = std.json.parseFromSlice(std.json.Value, self.gpa, payload, .{}) catch return;
     defer parsed.deinit();
     onEvent(self, parsed.value) catch {
@@ -207,6 +211,38 @@ pub fn duplicateItem(self: *Agent, item: std.json.Value) bool {
 const fixture_event = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"async\":true,\"call_id\":\"fetch-1\",\"name\":\"webfetch\",\"arguments\":\"{\\\"url\\\":\\\"invalid://fixture\\\"}\"}}";
 fn fixture(arena: std.mem.Allocator, client: *std.http.Client) Agent {
     return .{ .gpa = std.testing.allocator, .arena = arena, .io = std.testing.io, .client = client, .provider = .{ .id = "openai", .kind = .responses, .auth = .bearer, .url = "", .api_key = "", .model = "gpt-6-astra", .context = 100_000 }, .async_tools_armed = true, .messages = .init(arena), .sub = false, .label = "fixture", .out = null };
+}
+
+test "async tools wait for the observed root's complete proposal and fail closed" {
+    const Probe = struct {
+        fn notify(_: *anyopaque, _: lifecycle.Event) void {}
+        fn checkpoint(ctx: *anyopaque, names: ?[]const []const u8) anyerror!void {
+            const count: *usize = @ptrCast(@alignCast(ctx));
+            count.* += 1;
+            const batch_names = names orelse return error.UnexpectedConfirmation;
+            try std.testing.expectEqual(@as(usize, 33), batch_names.len);
+            for (batch_names[0..32]) |name| try std.testing.expectEqualStrings("todo_read", name);
+            try std.testing.expectEqualStrings("webfetch", batch_names[32]);
+            return error.ProposalNotRecorded;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var client: std.http.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io };
+    defer client.deinit();
+    var agent = fixture(arena.allocator(), &client);
+    defer reset(&agent);
+    defer agent.tools_used.deinit(agent.gpa);
+    var count: usize = 0;
+    const prior = lifecycle.install(.{ .owner = &agent, .ctx = &count, .notify = Probe.notify, .checkpoint = Probe.checkpoint });
+    defer _ = lifecycle.install(prior);
+    onLine(&agent, fixture_event);
+    try std.testing.expect(agent.async_tools == null);
+    var calls: [33]tools.ToolCall = @splat(.{ .id = "meta", .name = "todo_read", .input = .null });
+    calls[32] = .{ .id = "fetch-1", .name = "webfetch", .input = .null };
+    try std.testing.expectError(error.ProposalNotRecorded, agent.runTools(&calls));
+    try std.testing.expectEqual(@as(usize, 1), count);
+    try std.testing.expectEqual(@as(usize, 0), agent.tool_calls_this_turn);
 }
 
 test "async tools complete call dispatches once in headless mode and claims once" {

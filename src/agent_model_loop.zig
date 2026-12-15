@@ -26,13 +26,20 @@ pub const Stream = struct {
         defer parsed.deinit();
         const text = delta(agent.provider.kind, parsed.value);
         if (self.size.feed(agent, parsed.value, text.len)) return error.ReplyRunaway;
-        if (agent.compaction_request) return;
-        // One transition per live stream, including a reconnect. Protocol
-        // envelopes alone are still waiting for the model, not output.
-        if (!self.output_started and parsed.value == .object and @import("agent_stream.zig").modelOutputStarted(agent.provider.kind, parsed.value.object)) {
-            self.output_started = true;
-            @import("turn_lifecycle.zig").phase(agent, .streaming);
+        // A heartbeat or protocol envelope is not model progress. Compaction
+        // deltas refresh the watchdog without switching to the answer phase.
+        const events = @import("turn_lifecycle.zig");
+        if ((!self.output_started or events.watching(agent)) and parsed.value == .object and
+            @import("agent_stream.zig").modelOutputStarted(agent.provider.kind, parsed.value.object))
+        {
+            if (agent.compaction_request or self.output_started) {
+                events.activity(agent);
+            } else {
+                self.output_started = true;
+                events.phase(agent, .streaming);
+            }
         }
+        if (agent.compaction_request) return;
         const enabled = agent.output_schema == null;
         if (enabled and !self.size.tool_seen and text.len == 0) {
             const r_text = @import("agent_length_cutoff.zig").reasoningDelta(agent.provider.kind, parsed.value);

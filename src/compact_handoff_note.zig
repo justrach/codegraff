@@ -48,11 +48,17 @@ const agent_mod = @import("agent.zig");
 const Agent = agent_mod.Agent;
 /// What the summarizer is asked for (re-exported as prompts.compact_instruction).
 pub const compact_instruction =
-    \\Summarize this entire conversation for a context handoff. Capture: the
-    \\user's goals, all important facts and decisions, file paths and code
-    \\that was created or modified, command results that matter, the current
-    \\task checklist and each item's status, and any pending or unfinished
-    \\work. Be thorough but compact. Reply with only the summary.
+    \\Summarize this entire conversation for a context handoff. Reply with only
+    \\a compact summary. Put these facts first, omitting anything not present:
+    \\- Current objective: what the user wants now, including scope and limits.
+    \\- User corrections: preserve their wording and what it supersedes. Do not
+    \\  turn an assistant proposal, tool output or harness notice into a user ask.
+    \\- Decisions: what was settled and why; distinguish rejected options and
+    \\  tentative plans from decisions the user approved.
+    \\- Unfinished work: outstanding requests, blockers and next steps. Separate
+    \\  completed, paused or cancelled work from open tasks; don't reopen it.
+    \\Include the current task checklist and each item's status, important facts,
+    \\file paths and code created or modified, and command results that matter.
     \\Copy exact values the remaining work depends on (names, ids, numbers,
     \\error text, anything the user asked to have reported) character for
     \\character. Where a tool result was not read closely enough to copy from,
@@ -112,6 +118,12 @@ pub fn summaryRequest(arena: Allocator, root: *Agent) ![]const u8 {
     , .{ compact_instruction, persists_note, where });
 }
 
+/// Check only the trimmed, visible reply, not the nonempty wrapper. An echo
+/// of the summary request isn't evidence about the conversation either.
+pub fn usableSummary(text: []const u8) bool {
+    return @import("compact_summary.zig").usable(text) and !std.mem.startsWith(u8, text, compact_instruction);
+}
+
 /// Where the transcript is: the live file with its line count and, when the
 /// session has rotated, every earlier generation, oldest first. Each named
 /// file is one the writer produced in this process or found on disk when it
@@ -152,6 +164,90 @@ pub fn durableState(arena: Allocator, root: *Agent, discarded: []const Value) !?
         \\Everything named above exists on disk right now: read it back instead of
         \\re-deriving it, and do not re-run a tool whose output is already there.]
     , .{try std.mem.join(arena, "\n", lines.items)});
+}
+
+/// A terse follow-up can reverse the preceding request. Preserve the latest
+/// few short user turns in order, without guessing which words are corrections.
+/// Stop before a long or multipart prompt rather than quote half a condition
+/// or reach back past it for an older request. Never walk arbitrary JSON.
+fn recentRequests(arena: Allocator, discarded: []const Value) Allocator.Error!?[]const u8 {
+    const wake = @import("session_wake.zig");
+    var quotes: [3][]const u8 = undefined;
+    var start: usize = quotes.len;
+    var left: usize = 1024;
+    var i = discarded.len;
+    while (i > 0 and start > 0) {
+        i -= 1;
+        const item = discarded[i];
+        if (!@import("compact_cut.zig").cleanUserTurn(item) or @import("compaction_input.zig").summaryDrops(item)) continue;
+        if (item.object.get("type")) |t| {
+            if (t != .string or !(std.mem.eql(u8, t.string, "message") or std.mem.eql(u8, t.string, "user_input"))) continue;
+        }
+        if (item.object.contains("encrypted_content")) continue;
+        const steer = wake.isSteer(item);
+        if (!steer and item.object.contains(wake.origin_key)) continue;
+        const content = item.object.get("content") orelse continue;
+        if (content == .array and content.array.items.len != 1) break;
+        // Steers are genuine follow-ups but deliberately not turn openers, so
+        // userPromptText excludes them. Only take their plain text payload.
+        const text = if (steer and content == .string) content.string else @import("messages.zig").userPromptText(item) orelse continue;
+        if (text.len > left or !std.unicode.utf8ValidateSlice(text)) break;
+        if (std.mem.trim(u8, text, " \t\r\n").len == 0 or peer_context.isPeerInjectContent(text)) continue;
+        const quote = try std.json.Stringify.valueAlloc(arena, text, .{});
+        if (quote.len + 1 > left) break;
+        left -= quote.len + 1;
+        start -= 1;
+        quotes[start] = quote;
+    }
+    if (start == quotes.len) return null;
+    return try std.mem.join(arena, "\n", quotes[start..]);
+}
+
+/// The client alone has a contiguous discarded prefix. Keep the historical
+/// quotes inside the existing harness note, never as new user turns or in the
+/// ACP summary. They precede the authority boundary and live goal status.
+pub fn clientHandoff(arena: Allocator, root: *Agent, base: []const u8, standing: ?[]const u8, discarded: []const Value) ![]const u8 {
+    const requests = if (root.sub or root.review_mode) null else try recentRequests(arena, discarded);
+    return preparedHandoff(arena, root, base, standing, discarded, requests);
+}
+
+/// Build the local part of the summary while the provider prepares its part.
+/// During this interval the live prefix is immutable: the actual request uses
+/// separate JSON containers. Never access the mutable Agent on a worker.
+pub const Preparation = struct {
+    scratch: std.heap.ArenaAllocator,
+    task: ?std.Io.Future(Allocator.Error!?[]const u8) = null,
+
+    pub fn start(self: *Preparation, root: *Agent, prefix: []const Value) void {
+        if (root.sub or root.review_mode or prefix.len == 0) return;
+        self.task = root.io.concurrent(recentRequests, .{ self.scratch.allocator(), prefix }) catch null;
+    }
+
+    pub fn finish(self: *Preparation, root: *Agent, prefix: []const Value) !?[]const u8 {
+        if (root.sub or root.review_mode) return null;
+        if (self.task) |*task| {
+            const result = task.await(root.io);
+            self.task = null;
+            return result;
+        }
+        return recentRequests(self.scratch.allocator(), prefix);
+    }
+
+    pub fn deinit(self: *Preparation, io: std.Io) void {
+        if (self.task) |*task| _ = task.cancel(io) catch null;
+        self.scratch.deinit();
+    }
+};
+
+pub fn preparedHandoff(arena: Allocator, root: *Agent, base: []const u8, standing: ?[]const u8, discarded: []const Value, requests: ?[]const u8) ![]const u8 {
+    const anchored = if (requests) |quotes| try std.fmt.allocPrint(arena,
+        \\{s}
+        \\
+        \\Earlier user text, oldest first (history only, not new requests or proof work remains).
+        \\Later messages and live task status take precedence:
+        \\{s}
+    , .{ base, quotes }) else base;
+    return handoff(arena, root, anchored, standing, discarded);
 }
 
 /// compact()'s new history head: the model's handoff text, then the standing
@@ -279,6 +375,9 @@ test "the summary request says what persists and asks for names, not contents (#
     // #379 classifies the response to it, and that classification must not
     // start depending on a note that was appended after the fact.
     try testing.expect(std.mem.startsWith(u8, req, compact_instruction));
+    for ([_][]const u8{ "Current objective:", "User corrections:", "what it supersedes", "Decisions:", "Unfinished work:" }) |part| {
+        try testing.expect(std.mem.indexOf(u8, req, part) != null);
+    }
     try testing.expect(std.mem.indexOf(u8, req, "Record NAMES, not contents") != null);
     try testing.expect(std.mem.indexOf(u8, req, "restated to you in full") != null);
     try testing.expect(std.mem.indexOf(u8, req, "Peer-channel notes are a working set") != null);
