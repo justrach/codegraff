@@ -5,7 +5,6 @@ const Kind = @import("provider.zig").Provider.Kind;
 
 pub const tool_outcome_unknown = "[TOOL_OUTCOME_UNKNOWN: session interrupted while this tool call was in flight; verify state before re-running non-idempotent commands]";
 pub const tool_interrupted_readonly = "[TOOL_INTERRUPTED_READONLY: session interrupted while this read-only tool call was in flight; no state was modified, safe to re-run directly]";
-pub const tool_not_started = "[TOOL_NOT_STARTED: skipped because an earlier tool call in the batch was interrupted]";
 
 pub fn prepare(a: std.mem.Allocator, kind: Kind, history: *std.json.Array) void {
     messages.sanitizeMessagesUtf8(a, history);
@@ -78,8 +77,9 @@ pub fn isReadOnlyTool(name: []const u8) bool {
     return false;
 }
 
-pub fn missingToolTextFor(name: []const u8, missing_idx: usize) []const u8 {
-    if (missing_idx > 0) return tool_not_started;
+// Dispatch may be parallel. Proposal order alone cannot prove that a
+// later call never started, even when an earlier result is missing.
+pub fn missingToolTextFor(name: []const u8) []const u8 {
     if (isReadOnlyTool(name)) return tool_interrupted_readonly;
     return tool_outcome_unknown;
 }
@@ -105,7 +105,6 @@ fn repairOpenAIDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) voi
             const next = history.items[j];
             if (next != .object or !std.mem.eql(u8, strField(next.object, "role"), "tool")) break;
         }
-        var missing_idx: usize = 0;
         for (tcs.array.items) |tc| {
             if (tc != .object) continue;
             const id = strField(tc.object, "id");
@@ -123,10 +122,9 @@ fn repairOpenAIDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) voi
                 var msg: std.json.ObjectMap = .empty;
                 msg.put(a, "role", .{ .string = "tool" }) catch break;
                 msg.put(a, "tool_call_id", .{ .string = id }) catch break;
-                msg.put(a, "content", .{ .string = missingToolTextFor(name, missing_idx) }) catch break;
+                msg.put(a, "content", .{ .string = missingToolTextFor(name) }) catch break;
                 history.insert(j, .{ .object = msg }) catch break;
                 j += 1;
-                missing_idx += 1;
             }
         }
         i = j;
@@ -180,7 +178,6 @@ fn repairAnthropicDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
             continue;
         }
         const has_result_msg = (i + 1 < history.items.len) and isAnthropicToolResultMsg(history.items[i + 1]);
-        var missing_idx: usize = 0;
         if (has_result_msg) {
             const ucontent = history.items[i + 1].object.getPtr("content").?;
             for (content.array.items) |blk| {
@@ -196,9 +193,8 @@ fn repairAnthropicDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
                     }
                 }
                 if (!found) {
-                    const synth = makeAnthropicToolResultBlock(a, id, missingToolTextFor(name, missing_idx)) catch break;
+                    const synth = makeAnthropicToolResultBlock(a, id, missingToolTextFor(name)) catch break;
                     ucontent.array.append(synth) catch break;
-                    missing_idx += 1;
                 }
             }
             i += 2;
@@ -209,9 +205,8 @@ fn repairAnthropicDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
                 const id = strField(blk.object, "id");
                 if (id.len == 0) continue;
                 const name = strField(blk.object, "name");
-                const synth = makeAnthropicToolResultBlock(a, id, missingToolTextFor(name, missing_idx)) catch break;
+                const synth = makeAnthropicToolResultBlock(a, id, missingToolTextFor(name)) catch break;
                 blocks.append(synth) catch break;
-                missing_idx += 1;
             }
             if (blocks.items.len > 0) {
                 var umsg: std.json.ObjectMap = .empty;
@@ -244,7 +239,6 @@ fn repairResponsesDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
         }
         var j = i + 1;
         while (j < history.items.len and isResponsesBatchItem(history.items[j])) : (j += 1) {}
-        var missing_idx: usize = 0;
         var k = i;
         const orig_end = j;
         while (k < orig_end) : (k += 1) {
@@ -264,10 +258,9 @@ fn repairResponsesDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
                 var msg: std.json.ObjectMap = .empty;
                 msg.put(a, "type", .{ .string = "function_call_output" }) catch break;
                 msg.put(a, "call_id", .{ .string = cid }) catch break;
-                msg.put(a, "output", .{ .string = missingToolTextFor(name, missing_idx) }) catch break;
+                msg.put(a, "output", .{ .string = missingToolTextFor(name) }) catch break;
                 history.insert(j, .{ .object = msg }) catch break;
                 j += 1;
-                missing_idx += 1;
             }
         }
         i = j;
@@ -383,7 +376,7 @@ test "legacy repair preserves typed image blocks in tool results" {
     try std.testing.expect(history.items[0].object.get("content").?.array.items[0].object.get("content").? == .array);
 }
 
-test "crash-tail synthesis marks first missing call TOOL_OUTCOME_UNKNOWN and subsequent missing calls TOOL_NOT_STARTED" {
+test "crash-tail synthesis treats all unconfirmed parallel commands as unknown" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -406,7 +399,7 @@ test "crash-tail synthesis marks first missing call TOOL_OUTCOME_UNKNOWN and sub
     try std.testing.expectEqualStrings("c2", openai_hist.items[2].object.get("tool_call_id").?.string);
     try std.testing.expectEqualStrings(tool_outcome_unknown, openai_hist.items[2].object.get("content").?.string);
     try std.testing.expectEqualStrings("c3", openai_hist.items[3].object.get("tool_call_id").?.string);
-    try std.testing.expectEqualStrings(tool_not_started, openai_hist.items[3].object.get("content").?.string);
+    try std.testing.expectEqualStrings(tool_outcome_unknown, openai_hist.items[3].object.get("content").?.string);
 
     // Anthropic: 2 tool_use blocks with no tool_result message at crash tail.
     const anth_raw =
@@ -425,7 +418,7 @@ test "crash-tail synthesis marks first missing call TOOL_OUTCOME_UNKNOWN and sub
     try std.testing.expectEqualStrings("u1", anth_blocks[0].object.get("tool_use_id").?.string);
     try std.testing.expectEqualStrings(tool_outcome_unknown, anth_blocks[0].object.get("content").?.string);
     try std.testing.expectEqualStrings("u2", anth_blocks[1].object.get("tool_use_id").?.string);
-    try std.testing.expectEqualStrings(tool_not_started, anth_blocks[1].object.get("content").?.string);
+    try std.testing.expectEqualStrings(tool_outcome_unknown, anth_blocks[1].object.get("content").?.string);
 
     // Responses: 2 function_call items at crash tail with no outputs.
     const resp_raw =
@@ -440,10 +433,10 @@ test "crash-tail synthesis marks first missing call TOOL_OUTCOME_UNKNOWN and sub
     try std.testing.expectEqualStrings("r1", resp_hist.items[2].object.get("call_id").?.string);
     try std.testing.expectEqualStrings(tool_outcome_unknown, resp_hist.items[2].object.get("output").?.string);
     try std.testing.expectEqualStrings("r2", resp_hist.items[3].object.get("call_id").?.string);
-    try std.testing.expectEqualStrings(tool_not_started, resp_hist.items[3].object.get("output").?.string);
+    try std.testing.expectEqualStrings(tool_outcome_unknown, resp_hist.items[3].object.get("output").?.string);
 }
 
-test "crash-tail synthesis marks interrupted read-only calls TOOL_INTERRUPTED_READONLY and later calls TOOL_NOT_STARTED" {
+test "crash-tail synthesis classifies every missing call by effect, not position" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -460,7 +453,7 @@ test "crash-tail synthesis marks interrupted read-only calls TOOL_INTERRUPTED_RE
     prepare(a, .openai, &openai_hist);
     try std.testing.expectEqual(@as(usize, 3), openai_hist.items.len);
     try std.testing.expectEqualStrings(tool_interrupted_readonly, openai_hist.items[1].object.get("content").?.string);
-    try std.testing.expectEqualStrings(tool_not_started, openai_hist.items[2].object.get("content").?.string);
+    try std.testing.expectEqualStrings(tool_interrupted_readonly, openai_hist.items[2].object.get("content").?.string);
 
     const anth_raw =
         \\[
@@ -474,7 +467,7 @@ test "crash-tail synthesis marks interrupted read-only calls TOOL_INTERRUPTED_RE
     prepare(a, .anthropic, &anth_hist);
     const anth_blocks = anth_hist.items[1].object.get("content").?.array.items;
     try std.testing.expectEqualStrings(tool_interrupted_readonly, anth_blocks[0].object.get("content").?.string);
-    try std.testing.expectEqualStrings(tool_not_started, anth_blocks[1].object.get("content").?.string);
+    try std.testing.expectEqualStrings(tool_outcome_unknown, anth_blocks[1].object.get("content").?.string);
 
     const resp_raw =
         \\[
@@ -485,5 +478,5 @@ test "crash-tail synthesis marks interrupted read-only calls TOOL_INTERRUPTED_RE
     var resp_hist = (try std.json.parseFromSliceLeaky(std.json.Value, a, resp_raw, .{})).array;
     prepare(a, .responses, &resp_hist);
     try std.testing.expectEqualStrings(tool_interrupted_readonly, resp_hist.items[2].object.get("output").?.string);
-    try std.testing.expectEqualStrings(tool_not_started, resp_hist.items[3].object.get("output").?.string);
+    try std.testing.expectEqualStrings(tool_outcome_unknown, resp_hist.items[3].object.get("output").?.string);
 }

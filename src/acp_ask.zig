@@ -56,6 +56,12 @@ fn clearLocked() void {
     }
 }
 
+pub fn isWaiting(io: std.Io) bool {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    return waiting;
+}
+
 pub fn wait(arena: Allocator) !Reply {
     const lock_io = io_slot orelse return .{ .text = "", .outcome = .dismissed, .cancelled = true };
     mutex.lockUncancelable(lock_io);

@@ -24,6 +24,19 @@ pub fn injectSteer(root: *Agent, text: []const u8) void {
 /// Persisted provenance, never a provider API field. Text is not an identity.
 pub const origin_key = "_graff_origin";
 pub const steer_origin = "steer";
+const handoff_origin = "compaction";
+
+/// A handoff is not a human prompt, but it can replace the last one on disk.
+pub fn isHandoff(m: std.json.Value) bool {
+    if (m != .object) return false;
+    const v = m.object.get(origin_key) orelse return false;
+    return v == .string and std.mem.eql(u8, v.string, handoff_origin);
+}
+pub fn handoffMessage(a: std.mem.Allocator, kind: @import("provider.zig").Provider.Kind, text: []const u8) !std.json.Value {
+    var m = try typedMessage(a, kind, text);
+    try m.object.put(a, origin_key, .{ .string = handoff_origin });
+    return m;
+}
 pub fn isSteer(m: std.json.Value) bool {
     if (m != .object) return false;
     const v = m.object.get(origin_key) orelse return false;
@@ -35,6 +48,7 @@ pub fn isNotice(m: std.json.Value) bool {
     // #1333: hot-context updates are notices too, with their own origin. So are
     // loaded-tool announcements, which DeepSeek gets user-role (ADR 0221).
     return v == .string and (std.mem.eql(u8, v.string, "notification") or std.mem.eql(u8, v.string, steer_origin) or
+        std.mem.eql(u8, v.string, handoff_origin) or
         std.mem.eql(u8, v.string, "hot_context") or std.mem.eql(u8, v.string, @import("additional_tools.zig").item_type));
 }
 pub fn message(a: std.mem.Allocator, text: []const u8) !std.json.Value {
@@ -58,7 +72,9 @@ pub fn mark(a: std.mem.Allocator, source: std.json.Value) !std.json.Value {
 }
 pub fn copyOrigin(a: std.mem.Allocator, source: std.json.Value, dest: std.json.Value) !std.json.Value {
     var m = dest;
-    if (isSteer(source) and m == .object)
+    if (isHandoff(source) and m == .object)
+        try m.object.put(a, origin_key, .{ .string = handoff_origin })
+    else if (isSteer(source) and m == .object)
         try m.object.put(a, origin_key, .{ .string = steer_origin })
     else if (isNotice(source) and m == .object)
         try m.object.put(a, origin_key, .{ .string = "notification" });
@@ -197,7 +213,10 @@ test "internal notes retain provenance and do not replace the human request" {
         const note = try messages.userNote(a, kind, "Internal completion reminder");
         try std.testing.expect(!isNotice(human));
         try std.testing.expect(isNotice(note));
-        try std.testing.expectEqualStrings("Explain parser.zig", messages.latestUserText(&.{ human, note }));
+        const summary = try handoffMessage(a, kind, "Prior work");
+        try std.testing.expect(isNotice(summary));
+        try std.testing.expect(isHandoff(try copyOrigin(a, summary, try messages.textMessage(a, "user", "Prior work"))));
+        try std.testing.expectEqualStrings("Explain parser.zig", messages.latestUserText(&.{ human, note, summary }));
         var aw: std.Io.Writer.Allocating = .init(a);
         var s: std.json.Stringify = .{ .writer = &aw.writer };
         try writeWire(&s, note);

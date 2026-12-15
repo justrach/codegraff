@@ -276,7 +276,7 @@ fn install(self: *Agent, a: Allocator, msgs: []const wire.Msg, reply: *const wir
         const standing = try @import("goal_flow.zig").compactionSnapshot(self.arena, self);
         const discarded = try wire.replaced(a, items, msgs, p);
         const text = try @import("compact_handoff_note.zig").handoff(self.arena, self, base, standing, discarded);
-        note = try @import("messages.zig").userNote(hist_alloc, self.provider.kind, text);
+        note = try @import("session_wake.zig").handoffMessage(hist_alloc, self.provider.kind, text);
     }
     const stubber: Stubber = .{ .note = .{ .fallback = stub_fallback, .session = tool_spill.sessionFor(self.sub, self.session_name) } };
     // Earlier turns lose dropped calls outright; the live turn keeps them.

@@ -93,6 +93,7 @@ pub const LiveTurn = struct {
         const meter = @import("acp_context_meter.zig");
         const used = self.root.effectiveContextTokens();
         const window = self.root.provider.context;
+        if (self.lifecycle) |turn| turn.toolActivity(used);
         if (window == 0 or used == self.last_meter_used) return;
         self.last_meter_used = used;
         meter.write(w, self.session_id, used, window, meter.knownCostUsd(self.root.io), @import("context_savings.zig").snap(self.root.io)) catch {};
@@ -292,7 +293,12 @@ pub const LiveTurn = struct {
         defer if (self.lifecycle) |turn| {
             if (!turn.settled) turn.finish(.failed);
         };
-        if (self.inbox) |inbox| inbox.setSteer(steerAcpPrompt, self, self.out, &output_lock);
+        if (self.inbox) |inbox| {
+            inbox.setSteer(steerAcpPrompt, self, self.out, &output_lock);
+            inbox.mutex.lockUncancelable(inbox.io);
+            inbox.watch = self.lifecycle;
+            inbox.mutex.unlock(inbox.io);
+        }
         const result = providers.runTurnWithFallback(self.root, self.keys, arena, null);
         // Stop accepting steers and join any acknowledgement still in flight
         // before draining the queue into this session's checkpoint (#2043).

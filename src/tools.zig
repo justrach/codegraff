@@ -36,6 +36,7 @@ pub const ExecResult = struct {
     text: []const u8,
     is_error: bool,
     cancelled: bool = false, // ended by user Esc, not by failing (#266)
+    not_started: bool = false, // dispatcher evidence only, never inferred from output text
     pending: bool = false, // asynchronous work has no terminal result yet
     ms: i64 = 0, // wall-clock of the tool exec (external tools only; --timing)
     /// Set only when a delegated MCP task reported context/usage metadata

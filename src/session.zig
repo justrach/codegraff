@@ -142,9 +142,8 @@ pub fn sessionTitle(root: *Agent) []const u8 {
 ///   - a non-null standing goal (/goal steering),
 ///   - a non-empty todo list,
 ///   - recorded tool activity this session, or
-///   - a server compaction blob. In-stream compaction prunes every prompt
-///     before the blob, so a text-only turn that compacted has no user
-///     message left; the blob carries it.
+///   - a server compaction blob or a client handoff. Either may replace
+///     every human message in a text-only session.
 /// A truly blank draft (no user turn, no goal, no todos, no tools) is NOT
 /// meaningful, so saveSession skips it rather than leaving an "Untitled
 /// session" file on disk (#184). Callers that only want to avoid the blank-draft
@@ -156,7 +155,7 @@ pub fn hasMeaningfulState(root: *Agent) bool {
     if (@import("compaction_window.zig").latestBlob(root.messages.items) != null) return true;
     for (root.messages.items) |m| {
         if (m != .object) continue;
-        if (session_peer.isHumanUserTurn(m)) return true;
+        if (@import("session_wake.zig").isHandoff(m) or session_peer.isHumanUserTurn(m)) return true;
     }
     return false;
 }

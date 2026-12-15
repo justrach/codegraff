@@ -28,6 +28,10 @@ const session_writer = @import("session_writer.zig");
 /// state, and "first prompt" all use this so a wake cannot mint a session.
 pub fn isHumanUserTurn(m: Value) bool {
     if (m != .object) return false;
+    if (m.object.get("type")) |kind| {
+        if (kind == .string and std.mem.eql(u8, kind.string, "user_input"))
+            return !peer_context.isPeerInjectContent(@import("messages.zig").userPromptText(m) orelse return false);
+    }
     const role = m.object.get("role") orelse return false;
     if (role != .string or !std.mem.eql(u8, role.string, "user")) return false;
     return !@import("session_wake.zig").isNotice(m) and !peer_context.isPeerInject(m);
@@ -158,6 +162,8 @@ test "isHumanUserTurn: peer wakes are not a human prompt" {
     defer arena_state.deinit();
     const a = arena_state.allocator();
     try testing.expect(isHumanUserTurn(try userText(a, "keep going")));
+    try testing.expect(isHumanUserTurn(try @import("interactions_steps.zig").userInput(a, "keep going")));
+    try testing.expect(!isHumanUserTurn(try @import("session_wake.zig").typedMessage(a, .interactions, "notification")));
     try testing.expect(!isHumanUserTurn(try userText(a, "[peer] 1 unread from s-2 — peer_message action=inbox")));
     try testing.expect(!isHumanUserTurn(try userText(a, "[peer message from a]: hold off")));
     try testing.expect(!isHumanUserTurn(try asstText(a, "keep going")));

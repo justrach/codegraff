@@ -151,7 +151,7 @@ fn skipResult(self: *Agent, call: ToolCall) ExecResult {
         .reason = "aborted",
         .message = skipped_text,
     } });
-    return .{ .text = skipped_text, .is_error = true, .cancelled = true };
+    return .{ .text = skipped_text, .is_error = true, .cancelled = true, .not_started = true };
 }
 
 pub fn takeOutput(self: *Agent, call: ToolCall, output: ToolOutput, handle_threshold: usize, handle_target: tool_handle.Target) !ExecResult {

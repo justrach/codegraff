@@ -81,7 +81,7 @@ pub fn run(ctx: *Ctx) !void {
     var prev_prompt_fp: [16]u8 = scoring.promptFingerprint(ctx.root.systemPrompt());
     // Armed only after a clean /goal run turn and consumed by the next read (#226).
     var loop_run: @import("loop_run.zig").LoopRun = .{};
-
+    var recovery: @import("repl_checkpoint.zig").Control = .{};
     while (true) {
         @import("subagent_interactive.zig").line_notice = false;
         title_jobs.poll(ctx);
@@ -114,6 +114,7 @@ pub fn run(ctx: *Ctx) !void {
         recap_jobs.poll(ctx);
         const line = std.mem.trim(u8, raw_line, " \t\r");
         if (line_repl_disclosure.handleInput(ctx.root.io, ctx.out, line)) continue;
+        if (ctx.interactive and !main_mod.json_mode and try recovery.command(ctx, line)) continue;
         // `/goal [30m] <objective>` adopts the objective and starts ONE autonomous run: the
         // plan-act-verify machine, its controller and an optional wall clock. A continuation
         // turn stays in its run (goal_pacing.autonomousFromLine).
@@ -400,6 +401,8 @@ pub fn run(ctx: *Ctx) !void {
         var review_context = review.Context.begin(ctx.arena, ctx.root, ctx.root.review_mode);
         if (ctx.root.review_mode) ctx.root.rebaseContextMeter();
         defer if (review_context.restore(ctx.root)) ctx.root.rebaseContextMeter();
+        defer recovery.close(); // holds the receipt lock for this iteration
+        if (try recovery.blocked(ctx)) continue;
         if (try @import("turn_dedup.zig").enqueueOrSkip(ctx.root, ctx.arena, ctx.out, ultracode_msg.text)) continue;
         ctx.root.snapshots.?.turn += 1; // tag file edits in this turn (matches /rewind numbering)
         ctx.root.recap_generation +%= 1; // #419: a starting turn supersedes any recap job still in flight
@@ -423,7 +426,7 @@ pub fn run(ctx: *Ctx) !void {
         const turn_before = mainloop_trace.begin(ctx.root, ctx.io);
         mainloop_trace.recordLive(ctx.root, base_msg, turn_id, prev_turn_id);
         const turn_started = Io.Timestamp.now(ctx.io, .awake);
-        const turn_result = providers.runTurnWithFallback(ctx.root, ctx.keys, ctx.arena, ctx.out);
+        const turn_result = recovery.runTurn(ctx, ultracode_msg.text);
         if (main_mod.json_mode) json_inbox.endTurn();
         // Reuse one full-history scan for trace, terminal event, and compaction.
         const post_turn_context_tokens = ctx.root.effectiveContextTokens();

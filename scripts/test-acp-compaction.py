@@ -9,7 +9,10 @@ from mock_model import ScriptedModel
 
 
 def run(binary, opted, v2=False):
-    script = [{'text': 'A hash map stores key/value pairs.'}, {'text': 'Summary: the user asked about hash maps; answered.'}]
+    handoff = 'Summary: the user asked about hash maps; answered.'
+    script = [{'text': 'A hash map stores key/value pairs.'},
+              {'text': 'Private note: the explanation is complete.'},
+              {'text': handoff}]
     model = ScriptedModel(script)
     # Windows keeps a killed process's files open briefly; do not fail on cleanup.
     temp = tempfile.mkdtemp(prefix='acp-compaction-')
@@ -55,6 +58,12 @@ def run(binary, opted, v2=False):
             call(3, 'session/prompt', {'sessionId': sid, 'prompt': [{'type': 'text', 'text': 'What is a hash map?'}]})
             reply, updates = call(4, 'session/prompt', {'sessionId': sid, 'prompt': [{'type': 'text', 'text': '/compact'}]})
             assert reply.get('result', {}).get('stopReason') == 'end_turn', reply
+            # Stop without another prompt: a later user message would mask a
+            # skipped save when the summary replaces the entire conversation.
+            proc.stdin.close()
+            assert proc.wait(timeout=10) == 0
+            saved = json.loads((Path(temp) / '.graff/sessions' / f'{sid}.session.json').read_text())
+            assert handoff in json.dumps(saved['messages']), 'successful compaction not persisted'
             if not opted:
                 assert updates == [], updates
                 print('PASS ACP compaction: no updates for a client without the capability', flush=True)
@@ -62,13 +71,14 @@ def run(binary, opted, v2=False):
             assert [u['status'] for u in updates] == ['in_progress', 'completed'], updates
             assert updates[0]['compactionId'] == updates[1]['compactionId'], updates
             summary = updates[1]['summary'][0]
-            assert summary['type'] == 'text' and summary['text'].strip(), updates
+            assert summary['type'] == 'text' and summary['text'].strip() == handoff, updates
             print(f"PASS ACP compaction{' (v2, no v1 capability)' if v2 else ''}: in_progress then completed with the summary, before the turn ended", flush=True)
         finally:
-            if os.name == 'posix':
-                os.killpg(proc.pid, signal.SIGKILL)
-            else:
-                proc.kill()
+            if proc.poll() is None:
+                if os.name == 'posix':
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
             proc.wait(timeout=10)
             model.stop()
     finally:

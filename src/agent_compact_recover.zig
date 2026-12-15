@@ -16,6 +16,7 @@ const goal_flow = @import("goal_flow.zig");
 const prompts = @import("prompts.zig");
 const compact_cut = @import("compact_cut.zig");
 const compact = @import("agent_compact.zig");
+const prune = @import("compact_prune.zig");
 const server_compact = @import("agent_server_compact.zig");
 
 const emergencyCutIndex = compact_cut.emergencyCutIndex;
@@ -105,6 +106,15 @@ pub fn compactOrRecover(self: *Agent, trim_on_fail: bool) void {
 /// compaction happened to run while history ended resolved left them set
 /// into later turns: every compaction after the first silently skipped.
 pub fn turnStarted(self: *Agent) void {
+    resetPin(self);
+    // REPL and ACP both get here before the ordinary pre-send gate, which
+    // only opens *at* compactAt. The last sample is a cheap hint: don't
+    // serialize normal histories or scan them on every tool-loop step.
+    if (prune.nearPressure(self.last_context_tokens, self.provider.compactAt()))
+        _ = prune.reduceRepeatedReads(self, self.approxTokens());
+}
+
+fn resetPin(self: *Agent) void {
     self.compact_pin_degraded = false;
     compact_cut.resetStall(&self.compact_stall);
 }
@@ -113,7 +123,7 @@ pub fn turnStarted(self: *Agent) void {
 /// suffix already proved over the keep budget (#581). Near the wall
 /// (`trim_on_fail`) recovery runs regardless.
 pub fn pinLatched(self: *Agent, trim_on_fail: bool) bool {
-    if (compact_cut.lastIsResolved(self.messages.items)) turnStarted(self);
+    if (compact_cut.lastIsResolved(self.messages.items)) resetPin(self);
     if (!self.compact_pin_degraded or trim_on_fail) return false;
     if (self.tracer) |tr| tr.note("compact", "skipped: this turn's pinned suffix is over the keep budget (#581); next turn or near the wall");
     return true;
@@ -124,20 +134,24 @@ pub fn pinLatched(self: *Agent, trim_on_fail: bool) bool {
 pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ ApiError, RunBudgetExhausted }!void {
     if (pinLatched(self, trim_on_fail)) return;
     const has_opaque = @import("compaction_window.zig").latestBlob(self.messages.items) != null;
-    if (!has_opaque and !server_compact.serverOnlyFor(self)) {
+    const server_only = has_opaque or server_compact.serverOnlyFor(self);
+    if (!server_only) {
         const threshold = self.provider.compactAt();
         const before = self.approxTokens();
         if (threshold > 0 and before >= threshold) {
-            const reclaimed = @import("compact_prune.zig").pruneOldToolResults(self, 6, 4096);
-            if (reclaimed > 0 and self.approxTokens() < threshold * 9 / 10) {
-                @import("compaction_notice.zig").report(self, "deterministic tool-result prune stayed under compactAt", before, self.approxTokens(), "");
-                return;
+            const saved = prune.pruneOldToolResults(self, prune.default_keep_recent_messages, prune.default_min_inline_bytes);
+            if (saved > 0) {
+                const after = self.last_context_tokens; // re-paired by the prune
+                if (after < threshold - threshold / 10) {
+                    @import("compaction_notice.zig").report(self, "deterministic tool-result prune stayed under compactAt", before, after, "");
+                    return;
+                }
             }
-        }
+        } else if (!trim_on_fail and prune.reduceRepeatedReads(self, before) > 0) return;
     }
     // ADR 0259: first-party Responses routes compact only server-side, so they
     // never reach compact() (the client summary, or Clef's hook at its top).
-    const result = if (has_opaque or server_compact.serverOnlyFor(self)) server_compact.manualCompact(self) else self.compact();
+    const result = if (server_only) server_compact.manualCompact(self) else self.compact();
     if (result) |_| {
         self.compact_transport_failures = 0;
         return;
