@@ -85,7 +85,8 @@ def wait_for_pid_files(session: PtySession, paths: list[str]) -> None:
         session.pump(0.05)
         if all(os.path.exists(path) and os.path.getsize(path) > 0 for path in paths):
             return
-    raise AssertionError(f"parallel commands did not start: {paths}")
+    started = [os.path.getsize(path) > 0 if os.path.exists(path) else False for path in paths]
+    raise AssertionError(f"parallel commands did not start: {started}")
 
 
 def assert_processes_gone(paths: list[str]) -> None:
@@ -144,6 +145,10 @@ def main() -> None:
                 # all means the quit keystroke itself never landed.
                 "GRAFF_SHUTDOWN_DEBUG": "1",
             }
+            # Exercise dispatch with no spare async workers even on large CI
+            # hosts. Only this fixture and its children inherit the CPU mask.
+            if hasattr(os, "sched_getaffinity") and hasattr(os, "sched_setaffinity"):
+                os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
             with PtySession(GRAFF, ["--model", "lmstudio", "--no-telemetry"], cwd=tmp, env=env, timeout=20) as session:
                 session.wait_for_prompt()
                 session.send_line("/yolo")
