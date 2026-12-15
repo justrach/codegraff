@@ -13,7 +13,7 @@ pub fn pump(job: *sub.AgentJob, gpa: Allocator, io: Io) void {
     var ctx = job.ctx;
     ctx.subagent_feedback = &job.feedback;
     const cancelled = if (job.feedback.acp_child) |h| activity.interrupted(io, h, false) else false;
-    var run = (if (cancelled) error.Interrupted else run_mod.runSubTracked(ctx, "subagent", job.label, job.prompt, job.sys_override, job.niche, job.isolation, job.isolation_fallback, job.pin, job.effort, &job.changes)) catch |err| blk: {
+    var run = if (!cancelled and job.dependency_failed) failDependency(job, gpa) else (if (cancelled) error.Interrupted else run_mod.runSubTracked(ctx, "subagent", job.label, job.prompt, job.sys_override, job.niche, job.isolation, job.isolation_fallback, job.pin, job.effort, &job.changes)) catch |err| blk: {
         job.feedback.acp_reason.fromFailure(err, null, 0);
         var out = run_mod.startFailure(gpa, err);
         if (job.feedback.acp_child != null and (err == error.Interrupted or err == error.Canceled)) out.cancelled = true;
@@ -33,7 +33,7 @@ pub fn pump(job: *sub.AgentJob, gpa: Allocator, io: Io) void {
     const original_len = run.output.text.len;
     job.result = vision.flagText(gpa, run.output.text, job.ask);
     if (job.result.len == original_len and !run.output.is_error) job.handoff_stamp = run.handoff_stamp;
-    job.is_error = run.output.is_error;
+    job.is_error = run.output.is_error or run.output.cancelled;
     job.usage = run.usage;
     if (finishActivity(io, job, run.output.cancelled) and !run.output.cancelled) {
         gpa.free(job.result);
@@ -52,6 +52,12 @@ pub fn pump(job: *sub.AgentJob, gpa: Allocator, io: Io) void {
     if (job.owned) |owned| owned.releaseHistory();
     ledger.finish(gpa, io, job.id, job.is_error, job.result, job.usage);
     sub.admitNext(gpa, io);
+}
+
+fn failDependency(job: *sub.AgentJob, gpa: Allocator) sub.SubRun {
+    const reason = "subagent not started: a required sibling failed or was cancelled";
+    job.feedback.acp_reason.fromText(reason);
+    return .{ .output = .{ .is_error = true, .text = gpa.dupe(u8, reason) catch &.{} }, .usage = .{} };
 }
 
 fn finishActivity(io: Io, job: *sub.AgentJob, cancelled: bool) bool {
@@ -75,6 +81,8 @@ pub fn retireUnadmitted(io: Io, job: *sub.AgentJob) void {
 /// The registry lock makes this race exactly once with admission and reaping.
 pub fn cancelQueued(io: Io, child_id: []const u8) bool {
     const registry = &sub.g_agent_jobs;
+    var wake: ?Allocator = null;
+    defer if (wake) |gpa| sub.admitNext(gpa, io);
     registry.mutex.lockUncancelable(io);
     defer registry.mutex.unlock(io);
     for (registry.list.items) |job| {
@@ -94,6 +102,7 @@ pub fn cancelQueued(io: Io, child_id: []const u8) bool {
         if (job.owned) |owned| owned.releaseHistory();
         ledger.finish(gpa, io, job.id, true, job.result, job.usage);
         job.done = true;
+        wake = gpa; // A queued writer or prerequisite no longer blocks later jobs.
         @import("worker_events.zig").completedLocked(registry, job, io);
         return true;
     }

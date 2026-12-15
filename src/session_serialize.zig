@@ -27,6 +27,10 @@ pub fn metadata(root: *Agent, gpa: Allocator, arena: Allocator, saved_msgs: std.
     try s.write(root.strict);
     try s.objectField("ultracode_mode");
     try s.write(root.ultracode_mode);
+    if (root.health.summary().batches > 0) {
+        try s.objectField("task_health");
+        try s.write(root.health.summary());
+    }
     try s.objectField("goal");
     if (root.goal) |g| {
         try s.beginObject();

@@ -327,7 +327,8 @@ On the 3-task spine (exact-reply + file-ops + fix-fib) graff was **19.9s /
 
 Same model, same endpoint, the older Rust codegraff used **4.3×** the memory
 and **~14×** the disk for a dead-heat turn. Method:
-[docs/architecture.md](docs/architecture.md).
+[docs/architecture.md](docs/architecture.md). For parallel write coordination,
+pause controls and private replay reports, see [execution handoff](docs/execution-handoff.md).
 
 </details>
 

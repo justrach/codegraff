@@ -93,6 +93,7 @@ pub const commands = [_]Item{
     .{ .name = "/ultrafast", .usage = "/ultrafast [on|off]", .desc = "codex/chatgpt-new: ultrafast service tier on supported models (toggle, persists)" },
     .{ .name = "/thinking", .desc = "stream reasoning live vs spinner only (toggle, persists)" },
     .{ .name = "/followups", .usage = "/followups [queue|immediate]", .desc = "send OpenAI-model follow-ups into the live turn now (default) or queue them for the next turn; persists" },
+    .{ .name = "/checkpoint", .usage = "/checkpoint [on|off|status|discard TURN_ID]", .desc = "inspect saved execution or enable checkpoints and Ctrl-P pause/resume in this terminal" },
     .{ .name = "/title", .desc = "name the tab from your first prompt (AI session title; toggle, persists)" },
     .{ .name = "/strict", .desc = "toggle \"every message is a tool\" mode" },
     .{ .name = "/yolo", .desc = "toggle bash auto-approval (skip permission prompts)" },

@@ -12,6 +12,7 @@ const Allocator = std.mem.Allocator;
 const tools = @import("tools.zig");
 const approvals = @import("approvals.zig");
 const edit_verify = @import("edit_verify.zig");
+const guard = @import("file_guard.zig");
 const credential_store = @import("credential_store.zig");
 
 const ToolCtx = tools.ToolCtx;
@@ -40,17 +41,18 @@ pub fn execBatch(ctx: ToolCtx, input: Value) !ToolOutput {
     const resolved = try codedbpro_paths.sessionAbs(gpa, ctx.io, ctx.agent_cwd, path);
     defer gpa.free(resolved);
 
-    const lock = edit_verify.lockPath(ctx.io, resolved);
+    const lock = guard.acquire(ctx.io, resolved);
     defer lock.unlock(ctx.io);
 
     var attempt: u8 = 0;
     while (true) : (attempt += 1) {
+        const prev_stat = Io.Dir.cwd().statFile(ctx.io, resolved, .{}) catch null;
+        if (try lock.check(ctx, path, prev_stat, .edit)) |refused| return refused;
         const before = Io.Dir.cwd().readFileAlloc(ctx.io, resolved, gpa, .limited(edit_verify.edit_read_cap)) catch |err| {
             if (edit_verify.fsErrorText(gpa, .edit, path, err)) |message| return .{ .text = message, .is_error = true };
             return err;
         };
         defer gpa.free(before);
-        const prev_stat = Io.Dir.cwd().statFile(ctx.io, resolved, .{}) catch null;
 
         var draft: []const u8 = before;
         var owned_draft: ?[]u8 = null;
@@ -85,7 +87,10 @@ pub fn execBatch(ctx: ToolCtx, input: Value) !ToolOutput {
             draft = replaced;
         }
 
-        if (attempt == 0 and edit_verify.drifted(ctx.io, resolved, prev_stat)) continue;
+        if (edit_verify.drifted(ctx.io, resolved, prev_stat)) {
+            if (attempt == 0) continue;
+            return guard.conflict(ctx, path);
+        }
         if (ctx.snapshots) |snaps| if (!ctx.from_sub) snaps.record(path, .{ .content = before });
 
         // Stage the complete draft in the destination directory, then rename
@@ -100,7 +105,7 @@ pub fn execBatch(ctx: ToolCtx, input: Value) !ToolOutput {
         if (verdict != .ok) return .{ .text = try edit_verify.verdictText(gpa, path, verdict, "the write"), .is_error = true };
         if (!std.mem.eql(u8, before, after)) @import("subagent_changes.zig").note(ctx, resolved);
         const msg = try std.fmt.allocPrint(gpa, "applied {d} edit span(s) to {s} (verified)", .{ list.items.len, path });
-        return @import("formatters.zig").finishEdit(ctx, path, resolved, msg, after);
+        return lock.finishEdit(ctx, path, resolved, msg, after);
     }
 }
 

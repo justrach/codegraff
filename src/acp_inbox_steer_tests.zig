@@ -7,6 +7,9 @@ const Io = std.Io;
 const Inbox = @import("acp_inbox.zig").Inbox;
 const proto = @import("acp_protocol.zig");
 
+const Agent = @import("agent.zig").Agent;
+const cancel_source = @import("cancel_source.zig");
+const acp_ask = @import("acp_ask.zig");
 const io = std.testing.io;
 
 /// The turn's side of the test. `output_lock` stands in for LiveTurn.run's
@@ -181,4 +184,106 @@ test "steers racing turn ends from several threads are each delivered or queued 
         if (std.mem.indexOf(u8, line, "session/prompt") != null) queued_prompts += 1;
     }
     try std.testing.expectEqual(sent.load(.acquire), turn.steered.load(.acquire) + queued_prompts);
+}
+
+test "ACP cancel interrupts active turn and does not cancel its successor" {
+    var reader: Io.Reader = .fixed("");
+    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
+    defer inbox.deinit();
+    defer Agent.esc_cancel.store(false, .release);
+    try inbox.accept("{\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\"}}");
+    Agent.esc_cancel.store(false, .release);
+    inbox.begin();
+    try inbox.accept("{\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"other\"}}");
+    try std.testing.expect(!Agent.esc_cancel.load(.acquire));
+    try inbox.accept("{\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s\"}}");
+    try std.testing.expect(Agent.esc_cancel.load(.acquire));
+    inbox.end();
+    Agent.esc_cancel.store(false, .release);
+    try inbox.accept("{\"method\":\"session/cancel\"}");
+    inbox.begin();
+    try std.testing.expect(!Agent.esc_cancel.load(.acquire));
+}
+
+test "#1611 ACP lifecycle close and explicit Stop retain different cancellation sources" {
+    var reader: Io.Reader = .fixed("");
+    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
+    defer inbox.deinit();
+    defer cancel_source.clear();
+    try inbox.accept("{\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\"}}");
+    inbox.begin();
+    try inbox.accept("{\"id\":9,\"method\":\"session/close\",\"params\":{\"sessionId\":\"s\"}}");
+    try std.testing.expect(Agent.esc_cancel.load(.acquire));
+    try std.testing.expectEqual(cancel_source.Source.acp_client, cancel_source.take(null));
+    inbox.end();
+
+    cancel_source.clear();
+    try inbox.accept("{\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\"}}");
+    inbox.begin();
+    try inbox.accept("{\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s\",\"_meta\":{\"graff/cancelSource\":\"user\"}}}");
+    try std.testing.expect(Agent.esc_cancel.load(.acquire));
+    try std.testing.expectEqual(cancel_source.Source.acp_cancel, cancel_source.take(null));
+}
+
+test "session/answer fills the ask mailbox without queueing a line" {
+    acp_ask.attach(std.testing.io, std.testing.allocator);
+    defer acp_ask.detach();
+    var reader: Io.Reader = .fixed("");
+    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
+    defer inbox.deinit();
+    try inbox.accept("{\"method\":\"session/answer\",\"params\":{\"text\":\"pill\",\"cancelled\":false}}");
+    try std.testing.expectEqual(@as(usize, 0), inbox.lines.items.len);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const got = try acp_ask.wait(arena_state.allocator());
+    try std.testing.expectEqualStrings("pill", got.text);
+}
+
+test "session/answer ignores an empty non-cancelled reply" {
+    acp_ask.attach(std.testing.io, std.testing.allocator);
+    defer acp_ask.detach();
+    var reader: Io.Reader = .fixed("");
+    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
+    defer inbox.deinit();
+    try inbox.accept("{\"method\":\"session/answer\",\"params\":{\"text\":\"\",\"cancelled\":false}}");
+    try std.testing.expect(acp_ask.reply("kept", false));
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const got = try acp_ask.wait(arena_state.allocator());
+    try std.testing.expectEqualStrings("kept", got.text);
+}
+
+test "ACP cancellation before turn setup survives the reset" {
+    var reader: Io.Reader = .fixed("");
+    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
+    defer inbox.deinit();
+    defer Agent.esc_cancel.store(false, .release);
+    try inbox.accept("{\"method\":\"session/prompt\"}");
+    try inbox.accept("{\"method\":\"session/cancel\"}");
+    Agent.esc_cancel.store(false, .release);
+    inbox.begin();
+    try std.testing.expect(Agent.esc_cancel.load(.acquire));
+}
+
+test "#1007 wait prefers a queued line over a poll tick" {
+    var reader: Io.Reader = .fixed("");
+    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
+    defer inbox.deinit();
+    inbox.tick = true;
+    try inbox.accept("{\"method\":\"session/prompt\"}");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ev = (try inbox.wait(arena.allocator())) orelse return error.ExpectedLine;
+    try std.testing.expect(ev == .line);
+}
+
+test "#1007 wait returns a tick when idle" {
+    var reader: Io.Reader = .fixed("");
+    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
+    defer inbox.deinit();
+    inbox.tick = true;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ev = (try inbox.wait(arena.allocator())) orelse return error.ExpectedTick;
+    try std.testing.expect(ev == .tick);
 }

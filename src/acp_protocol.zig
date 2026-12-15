@@ -350,15 +350,16 @@ pub fn writeAvailableCommands(w: *Io.Writer, session_id: []const u8, commands: [
     });
 }
 
-/// The advertised set, built from the one catalog the REPL and tab
-/// completion already read, so a command cannot exist in one surface and be
-/// missing from the other. Names go out bare: ACP owns the leading slash.
+/// The advertised set shares the REPL catalog, except for terminal-only
+/// controls. Names go out bare: ACP owns the leading slash.
 pub fn slashCommands() []const AvailableCommand {
     const built = comptime blk: {
         @setEvalBranchQuota(100_000);
         var out: [command_catalog.commands.len]AvailableCommand = undefined;
         var n: usize = 0;
         for (command_catalog.commands) |c| {
+            // ACP checkpoints use lifecycle admission, graff/status and graff/discard.
+            if (std.mem.eql(u8, c.name, "/checkpoint")) continue;
             out[n] = .{
                 .name = c.name[1..],
                 .description = c.desc,
@@ -383,6 +384,7 @@ test "advertised commands hint only their arguments, /swarm included" {
     var swarm: ?AvailableCommand = null;
     for (slashCommands()) |c| {
         try std.testing.expect(!std.mem.startsWith(u8, c.input.hint, "/"));
+        try std.testing.expect(!std.mem.eql(u8, c.name, "checkpoint"));
         if (std.mem.eql(u8, c.name, "swarm")) swarm = c;
     }
     try std.testing.expectEqualStrings("[-n N] <goal>", swarm.?.input.hint);

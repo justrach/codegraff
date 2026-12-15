@@ -10,6 +10,7 @@ const LiveTurn = @import("acp_live_turn.zig").LiveTurn;
 const events = @import("turn_lifecycle.zig");
 const receipts = @import("acp_receipts.zig");
 const progress = @import("turn_progress.zig");
+const control = @import("live_control.zig");
 const followups = @import("followups.zig");
 const field = @import("util.zig").strFieldObj;
 const eql = std.mem.eql;
@@ -192,9 +193,11 @@ fn writeStatus(arena: Allocator, w: *Io.Writer, req: proto.Request, j: *const re
         if (include_text and !active and (dest.state == .interrupted or dest.state == .uncertain)) dest.pendingText = row.text;
     }
     const phase: []const u8 = if (live) |t| @tagName(t.phase) else if (rows.len == 0) "idle" else if (j.outcome == .pending) "recoverable" else @tagName(j.outcome);
+    const gate = if (live != null) control.snapshot() else null;
     try proto.writeResult(w, req.id, .{
         .turnId = j.lastTurn(),
-        .progress = if (live) |t| t.snapshot(t.now()) else null,
+        .liveControl = gate,
+        .progress = if (live) |t| t.snapshot(t.now(), gate.?.paused) else null,
         .checkpoint = if (j.ledger) |l| try l.view(arena, @import("util.zig").unixMs(j.io)) else null,
         .canResume = live == null and j.interrupted() and !j.reviewRequired(),
         .reviewRequired = live == null and j.interrupted() and j.reviewRequired(),
@@ -233,8 +236,11 @@ pub const Turn = struct {
         self.watch.can_steer = followups.applies(a.provider) and !followups.queue;
     }
 
-    fn snapshot(self: *Turn, at: i64) progress.Snapshot {
-        return self.watch.snapshot(at, self.phase, self.retry, @import("acp_ask.zig").isWaiting(self.journal.io));
+    fn snapshot(self: *Turn, at: i64, paused: bool) progress.Snapshot {
+        // A parked turn is awaiting explicit resume, not a model stall or a question.
+        var info = self.watch.snapshot(at, self.phase, self.retry, paused or @import("acp_ask.zig").isWaiting(self.journal.io));
+        if (paused) info.action = .wait;
+        return info;
     }
 
     /// Called under the output lock from the live tool event sink.
@@ -249,12 +255,14 @@ pub const Turn = struct {
         defer self.lock.unlock(self.journal.io);
         const at = self.now();
         if (self.settled or !self.watch.due(at)) return;
+        const gate = control.snapshot();
         proto.writeNotification(self.out, "graff/progress", .{
             .sessionId = self.sid,
             .turnId = self.root().turn,
             .seq = self.seq,
             .phase = self.phase,
-            .progress = self.snapshot(at),
+            .liveControl = gate,
+            .progress = self.snapshot(at, gate.paused),
             .retry = self.retry,
         }) catch return;
         self.out.flush() catch {};

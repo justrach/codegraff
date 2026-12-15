@@ -87,6 +87,8 @@ const run_budget_mod = @import("run_budget.zig");
 pub const json_args = @import("json_args.zig");
 
 pub const ToolOutput = struct {
+    journal_op: u32 = 0, // acknowledged when the owner collects the result
+    not_started: bool = false, // explicit refusal before dispatch
     text: []u8 = &.{}, // gpa-owned
     background_agent_id: ?u32 = null, // native spawn receipt; never parse a display label for a job id
     pending_shell_job_id: ?u64 = null, // #2031: finite background shell handle awaiting completion
@@ -147,6 +149,7 @@ pub const ToolCtx = struct {
     nanocua_turn: ?*@import("nanocua_turn.zig").Turn = null,
     from_sub: bool,
     worker_batch: bool = false, // ADR 0406: set only for eligible child turns
+    owner_collects: bool = false,
     rlm_host: bool = false, // ADR 0238: a host call from inside an rlm script (its MCP result binds whole; rlm slims what it prints)
     has_eval: bool = false, // the root's --eval loop: escalation's strongest verifier
     approvals: ?*Approvals,

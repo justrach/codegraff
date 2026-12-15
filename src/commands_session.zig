@@ -99,6 +99,12 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
     if ((comptime bo.learn) and try @import("commands_experiment.zig").tryHandle(root, arena, line, out)) return true;
     if ((comptime bo.extras) and try workspace_switch.slashCommand(root, arena, line, out)) return true;
     if ((comptime bo.extras) and try plugins.slashCommand(root.io, arena, root.home, line, out)) return true;
+    // The line REPL handles /checkpoint with its session journal before dispatch.
+    if (std.mem.eql(u8, @import("command_catalog.zig").commandWord(line) orelse "", "/checkpoint")) {
+        try out.writeAll("/checkpoint is a terminal command. ACP clients can inspect saved execution with graff/status.\n");
+        try out.flush();
+        return true;
+    }
     if (std.mem.eql(u8, line, "/followups") or std.mem.startsWith(u8, line, "/followups ")) {
         const followups = @import("followups.zig");
         const arg = std.mem.trim(u8, line["/followups".len..], " \t");

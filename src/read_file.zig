@@ -126,12 +126,44 @@ fn readMatches(io: Io, gpa: Allocator, file: Io.File, size: u64, start_opt: ?i64
     return .{ .text = try output.toOwnedSlice(gpa) };
 }
 
+const guard = @import("file_guard.zig");
+
+/// The caller must consume this immediately with noteInput. Publish only the
+/// version of the descriptor we actually read, before releasing the stripe.
+pub const PendingRead = struct {
+    lock: guard.Locked,
+    before: Io.Dir.Stat,
+    result: Result,
+
+    pub fn noteInput(self: PendingRead, ctx: @import("tools.zig").ToolCtx) Result {
+        defer self.lock.unlock(ctx.io);
+        switch (self.result) {
+            .text, .truncated, .no_match => self.lock.noteRead(ctx, self.before),
+            else => {},
+        }
+        return self.result;
+    }
+};
+
+/// Use the same selected-tree absolute path as the mutation tools (#747).
+pub fn read(io: Io, gpa: Allocator, dir: Io.Dir, path: []const u8, start_line: ?i64, end_line: ?i64, contains: ?[]const u8) !PendingRead {
+    const lock = guard.acquire(io, path);
+    errdefer lock.unlock(io);
+    var before: Io.Dir.Stat = undefined;
+    const result = readBytes(io, gpa, dir, path, start_line, end_line, contains, &before) catch |err| {
+        if (err == error.FileNotFound) lock.noteMissing(io);
+        return err;
+    };
+    return .{ .lock = lock, .before = before, .result = result };
+}
+
 /// Reads from `dir` with bounded buffers. The caller owns `text` and
 /// `truncated.head` results.
-pub fn read(io: Io, gpa: Allocator, dir: Io.Dir, path: []const u8, start_line: ?i64, end_line: ?i64, contains: ?[]const u8) !Result {
+fn readBytes(io: Io, gpa: Allocator, dir: Io.Dir, path: []const u8, start_line: ?i64, end_line: ?i64, contains: ?[]const u8, baseline: ?*Io.Dir.Stat) !Result {
     const file = try dir.openFile(io, path, .{});
     defer file.close(io);
     const before = try file.stat(io);
+    if (baseline) |out| out.* = before;
     if (before.kind != .file) return error.IsDir;
     if (binaryFileExt(path)) return .{ .binary = before.size };
 
@@ -155,6 +187,10 @@ pub fn read(io: Io, gpa: Allocator, dir: Io.Dir, path: []const u8, start_line: ?
     return .{ .text = bytes };
 }
 
+fn testRead(io: Io, gpa: Allocator, dir: Io.Dir, path: []const u8, start: ?i64, end: ?i64, contains: ?[]const u8) !Result {
+    return readBytes(io, gpa, dir, path, start, end, contains, null);
+}
+
 test "large whole reads preview while line windows stream byte-exactly" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -166,7 +202,7 @@ test "large whole reads preview while line windows stream byte-exactly" {
     @memcpy(large[large.len - 12 ..], "target\nlast\n");
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "large.txt", .data = large });
 
-    const whole = try read(std.testing.io, gpa, tmp.dir, "large.txt", null, null, null);
+    const whole = try testRead(std.testing.io, gpa, tmp.dir, "large.txt", null, null, null);
     switch (whole) {
         .truncated => |value| {
             defer gpa.free(value.head);
@@ -176,7 +212,7 @@ test "large whole reads preview while line windows stream byte-exactly" {
         else => return error.TestExpectedTruncated,
     }
 
-    const window = try read(std.testing.io, gpa, tmp.dir, "large.txt", 2, 3, null);
+    const window = try testRead(std.testing.io, gpa, tmp.dir, "large.txt", 2, 3, null);
     switch (window) {
         .text => |text| {
             defer gpa.free(text);
@@ -200,7 +236,7 @@ test "streamed windows preserve the original line-slice semantics" {
         .{ .start = 99, .end = 100, .expected = null },
     };
     for (cases) |case| {
-        const outcome = try read(std.testing.io, gpa, tmp.dir, "small.txt", case.start, case.end, null);
+        const outcome = try testRead(std.testing.io, gpa, tmp.dir, "small.txt", case.start, case.end, null);
         if (case.expected) |expected| switch (outcome) {
             .text => |text| {
                 defer gpa.free(text);
@@ -211,7 +247,7 @@ test "streamed windows preserve the original line-slice semantics" {
     }
 
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "unterminated.txt", .data = "x\ny" });
-    const final_line = try read(std.testing.io, gpa, tmp.dir, "unterminated.txt", 2, 2, null);
+    const final_line = try testRead(std.testing.io, gpa, tmp.dir, "unterminated.txt", 2, 2, null);
     switch (final_line) {
         .text => |text| {
             defer gpa.free(text);
@@ -229,7 +265,7 @@ test "oversized requested line fails bounded instead of StreamTooLong" {
     defer gpa.free(large);
     @memset(large, 'x');
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "one-line.txt", .data = large });
-    try std.testing.expect((try read(std.testing.io, gpa, tmp.dir, "one-line.txt", 1, 1, null)) == .range_too_large);
+    try std.testing.expect((try testRead(std.testing.io, gpa, tmp.dir, "one-line.txt", 1, 1, null)) == .range_too_large);
 }
 
 test "literal matching streams only numbered target lines" {
@@ -238,7 +274,7 @@ test "literal matching streams only numbered target lines" {
     defer tmp.cleanup();
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "catalog.txt", .data = "alpha\nSKU0420 price=685 stock=105\nomega SKU0420\nlast" });
 
-    const matches = try read(std.testing.io, gpa, tmp.dir, "catalog.txt", null, null, "SKU0420");
+    const matches = try testRead(std.testing.io, gpa, tmp.dir, "catalog.txt", null, null, "SKU0420");
     switch (matches) {
         .text => |text| {
             defer gpa.free(text);
@@ -246,10 +282,10 @@ test "literal matching streams only numbered target lines" {
         },
         else => return error.TestExpectedText,
     }
-    try std.testing.expect((try read(std.testing.io, gpa, tmp.dir, "catalog.txt", null, null, "missing")) == .no_match);
+    try std.testing.expect((try testRead(std.testing.io, gpa, tmp.dir, "catalog.txt", null, null, "missing")) == .no_match);
 
     // Combining contains with start_line/end_line narrows matching to that line window.
-    const windowed = try read(std.testing.io, gpa, tmp.dir, "catalog.txt", 3, 4, "SKU0420");
+    const windowed = try testRead(std.testing.io, gpa, tmp.dir, "catalog.txt", 3, 4, "SKU0420");
     switch (windowed) {
         .text => |text| {
             defer gpa.free(text);
@@ -257,5 +293,5 @@ test "literal matching streams only numbered target lines" {
         },
         else => return error.TestExpectedText,
     }
-    try std.testing.expect((try read(std.testing.io, gpa, tmp.dir, "catalog.txt", 1, 1, "SKU0420")) == .no_match);
+    try std.testing.expect((try testRead(std.testing.io, gpa, tmp.dir, "catalog.txt", 1, 1, "SKU0420")) == .no_match);
 }

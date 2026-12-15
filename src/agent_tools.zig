@@ -107,6 +107,11 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
             results[i] = result;
             continue;
         }
+        if (!self.sub) @import("live_control.zig").boundary(self.io);
+        if (@import("agent_interrupt.zig").foregroundInterrupted(self)) {
+            results[i] = .{ .text = @import("agent_tool_batch.zig").skipped_text, .is_error = true, .cancelled = true, .not_started = true };
+            continue;
+        }
         if (eval_index) |verifier| if (i != verifier) {
             self.emitToolRejected(call, "verifier_boundary", eval_control.verifier_boundary);
             results[i] = .{ .text = eval_control.verifier_boundary, .is_error = true };
@@ -195,6 +200,8 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
         }
     }
     @import("turn_lifecycle.zig").results(self, results);
+    @import("task_health.zig").observe(self, calls, results);
+    @import("operation_journal.zig").batch(self, results);
     // Show a compact ✓/✗ + preview for each non-meta call (no-op for subs).
     for (calls, results) |call, r| self.sayToolResult(call, r);
     try @import("tool_repeat.zig").observe(self, calls, results); // #1706, after display: the notice is for the model
@@ -331,6 +338,17 @@ pub fn clockSleepInterruptedText(arena: std.mem.Allocator, elapsed_ms: i64) ![]c
 
 /// Handle a meta tool inline on the agent's own thread.
 pub fn handleMeta(self: *Agent, call: ToolCall) !ExecResult {
+    const journal = @import("operation_journal.zig");
+    if (!self.sub) @import("live_control.zig").boundary(self.io);
+    if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return .{ .text = @import("agent_tool_batch.zig").skipped_text, .is_error = true, .cancelled = true, .not_started = true };
+    const op = journal.startInline(self, call) catch return .{ .text = "execution journal unavailable; tool not started", .is_error = true, .not_started = true };
+    const result = try runMeta(self, call);
+    journal.observed(self.io, op, result);
+    journal.delivered(self.io, op);
+    return result;
+}
+
+fn runMeta(self: *Agent, call: ToolCall) !ExecResult {
     // Folded natives, meta path: inline dispatch never reaches exec.zig's
     // guard chain, so auto-load lives here too — same rule as gateExec.
     if (!self.sub) native_fold.markIfFolded(call.name);

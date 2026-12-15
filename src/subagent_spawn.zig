@@ -4,6 +4,15 @@ const std = @import("std");
 
 pub const max_live: u32 = 8;
 
+/// The planner and executor must agree on whether success means a terminal
+/// report or merely a receipt (which cannot satisfy depends_on).
+pub fn detached(interactive: bool, input: std.json.Value) bool {
+    if (input == .object) if (input.object.get("run_in_background")) |value| {
+        if (value == .bool) return value.bool;
+    };
+    return interactive;
+}
+
 pub fn allowed(from_sub: bool) bool {
     return !from_sub;
 }

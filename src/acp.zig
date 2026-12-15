@@ -114,6 +114,13 @@ fn userMessage(arena: Allocator, root: *agent_mod.Agent, text: []const u8) !Valu
 /// ACP client can offer only the models this install can actually reach.
 /// Rows come back in election order (plan, then local, credits, api).
 pub fn liveModels(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Request) anyerror!bool {
+    const control = @import("live_control.zig");
+    if (control.isControl(req.method)) {
+        const live: *LiveTurn = @ptrCast(@alignCast(ctx));
+        const sid = if (live.dispatch) |d| d.session_id else null;
+        try control.rpc(w, req, sid, false, null);
+        return true;
+    }
     return @import("acp_models_rpc.zig").liveModels(ctx, arena, w, req);
 }
 
@@ -164,7 +171,11 @@ pub fn runAcpCommand(gpa: Allocator, io: Io, environ_map: anytype, root: *agent_
     const previous_permission = root.permission;
     root.permission = permission_bridge.handler();
     defer root.permission = previous_permission;
-    var inbox: @import("acp_inbox.zig").Inbox = .{ .gpa = gpa, .io = io, .reader = in, .permission = &permission_bridge };
+    // The stdin pump owns its own staging buffer for immediate control replies.
+    var control_framed: @import("acp_line_writer.zig").LineWriter = undefined;
+    control_framed.init(io, out, &transport_lock);
+    defer control_framed.deinit();
+    var inbox: @import("acp_inbox.zig").Inbox = .{ .gpa = gpa, .io = io, .reader = in, .permission = &permission_bridge, .control_out = &control_framed.writer };
     try inbox.start();
     defer inbox.deinit();
     acp_inbox_nudge = &inbox;

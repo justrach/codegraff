@@ -1,4 +1,4 @@
-//! A single lead call can launch independent ordinary background jobs. The
+//! A single lead call can launch ordinary background jobs. The
 //! batch is an envelope, not a workflow or a second worker implementation.
 const std = @import("std");
 const tools = @import("tools.zig");
@@ -34,7 +34,7 @@ const member_options = [_][]const u8{ "agent", "isolation", "effort", "tier" };
 /// member options vary by child. Model, fork and retention remain shared, as
 /// on a scalar launch.
 fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]Value {
-    if (obj.contains("prompt") or obj.contains("description") or obj.contains("read_files") or obj.contains("after_first")) return error.InvalidBatch;
+    for ([_][]const u8{ "prompt", "description", "read_files", "after_first", "write_set", "depends_on" }) |key| if (obj.contains(key)) return error.InvalidBatch;
     if (obj.get("run_in_background")) |v| if (v != .bool or !v.bool) return error.InvalidBatch;
     const items = tools.json_args.arrayOf(obj, "tasks") orelse return error.InvalidBatch;
     if (items.len < 2 or items.len > width) return error.InvalidBatch;
@@ -43,7 +43,8 @@ fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]
         if (item != .object) return error.InvalidBatch;
         const early = item.object.get("early_findings");
         const reads = item.object.get("read_files");
-        var own: usize = 0;
+        var own: usize = @intFromBool(item.object.contains("write_set"));
+        own += @intFromBool(item.object.contains("depends_on"));
         for (member_options) |key| if (item.object.get(key)) |value| {
             if (value != .string) return error.InvalidBatch;
             own += 1;
@@ -60,6 +61,7 @@ fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]
         }
         if (early) |value| if (value == .bool) try input.object.put(a, "early_findings", value);
         if (reads) |value| try input.object.put(a, "read_files", value);
+        for ([_][]const u8{ "write_set", "depends_on" }) |key| if (item.object.get(key)) |value| try input.object.put(a, key, value);
         for (member_options) |key| if (item.object.get(key)) |value| try input.object.put(a, key, value);
         if (plan_mode and @import("fleet.zig").resolveIsolation(input.object) != .shared_cwd) return error.PlanMode;
         try input.object.put(a, "description", item.object.get("description").?);
@@ -72,22 +74,18 @@ fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]
     return inputs;
 }
 
-fn liveAgents(io: std.Io) u32 {
-    const jobs = &@import("subagent.zig").g_agent_jobs;
-    jobs.mutex.lockUncancelable(io);
-    defer jobs.mutex.unlock(io);
-    return jobs.active;
-}
-
 fn refusal(a: A, text: []const u8) !tools.ToolOutput {
-    return .{ .text = try a.dupe(u8, text), .is_error = true };
+    return .{ .text = try a.dupe(u8, text), .is_error = true, .not_started = true };
 }
 
 /// Both kinds of member re-enter the normal host, hard-policy and hook gates.
 fn dispatch(ctx: tools.ToolCtx, input: Value) tools.ToolOutput {
     const call: tools.ToolCall = .{ .id = ctx.parent_tool_call_id, .name = "subagent", .input = input };
     if (ctx.host_gate) |g| if (g.check(g.context, call)) |denied| return denied;
-    return @import("exec.zig").execReservedTool(ctx, call);
+    const result = @import("exec.zig").execReservedTool(ctx, call);
+    // The envelope, not the outer tool executor, collects this member's receipt.
+    @import("operation_journal.zig").delivered(ctx.io, result.journal_op);
+    return result;
 }
 
 fn writeLaunch(w: *std.Io.Writer, text: []const u8) !void {
@@ -101,13 +99,15 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
     var arena = std.heap.ArenaAllocator.init(ctx.gpa);
     defer arena.deinit();
     const inputs = prepare(arena.allocator(), obj, @import("main.zig").plan_mode) catch |err| switch (err) {
-        error.InvalidBatch => return refusal(ctx.gpa, "subagent batch: use tasks (2–8 objects with nonempty description and prompt) instead of a top-level brief. A task may also set early_findings, read_files, and agent, isolation, effort or tier as strings; other options are shared. Batches run in the background."),
+        error.InvalidBatch => return refusal(ctx.gpa, "subagent batch: use tasks (2–8 objects with nonempty description and prompt) instead of a top-level brief. A task may also set early_findings, read_files, write_set, depends_on, and agent, isolation, effort or tier as strings; other options are shared. Batches run in the background."),
         error.UnsafeTask => return refusal(ctx.gpa, "subagent batch: a cleanup task was refused; no agents started"),
         error.PlanMode => return refusal(ctx.gpa, "subagent batch: plan mode allows only read-only briefs with shared_cwd; no agents started"),
         error.OutOfMemory => return err,
     };
     var swarm_buf: [320]u8 = undefined;
-    if (@import("swarm_cmd.zig").batchRefusal(&swarm_buf, liveAgents(ctx.io), inputs.len)) |why| return refusal(ctx.gpa, why);
+    const live = @import("subagent_admission.zig").outstanding(ctx.io);
+    if (@import("swarm_cmd.zig").batchRefusal(&swarm_buf, live, inputs.len)) |why| return refusal(ctx.gpa, why);
+    if (inputs.len > width -| live) return refusal(ctx.gpa, "subagent batch: too many agents running or queued; collect them before launching this group; no agents started");
     const recipe = recipe_mod.Recipe.parse(arena.allocator(), obj, inputs, @import("main.zig").plan_mode) catch |err| switch (err) {
         error.InvalidRecipe => return refusal(ctx.gpa, "subagent then_first: use {field,description,prompt,wait_ms?} with final-only source tasks, without fork_from; no workers started"),
         error.PlanMode => return refusal(ctx.gpa, "subagent then_first: unavailable in plan mode; no workers started"),
@@ -118,6 +118,8 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
     if (recipe) |plan| {
         if (try plan.seatRefusal(arena.allocator(), ctx, obj, inputs)) |why| return refusal(ctx.gpa, why);
     }
+    const members = try @import("subagent_schedule.zig").members(arena.allocator(), ctx, inputs);
+    if (members.refusal()) |why| return refusal(ctx.gpa, why);
     const expected = inputs.len + @intFromBool(recipe != null);
     if (ctx.run_budget) |budget| {
         // Leave room for a tool turn and a reply per worker, and for the root
@@ -130,30 +132,39 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
         if (budget.max_model_calls != 0 and remaining < required) return .{
             .text = try std.fmt.allocPrint(ctx.gpa, "subagent batch: {d} model calls remain; need {d} ({d} members at {d} calls each plus {d} reserved for the root). Reduce the batch or raise --max-model-calls; no agents started", .{ remaining, required, expected, per_member, root_reserve }),
             .is_error = true,
+            .not_started = true,
         };
     }
     // Prepay every dispatch, including the final wait and its consumer. Never
     // start a group we already know cannot fit in the tool budget.
     const permits = expected + @intFromBool(recipe != null);
     if (ctx.run_budget) |budget| for (1..permits) |_| {
-        if (budget.toolRefusal(ctx.gpa, ctx.tracer)) |denied| return denied;
+        if (budget.toolRefusal(ctx.gpa, ctx.tracer)) |denied| {
+            var refused = denied;
+            refused.not_started = true;
+            return refused;
+        }
     };
     var ids: [width + 1]u32 = undefined;
     var started: usize = 0;
     var output: std.Io.Writer.Allocating = .init(ctx.gpa);
     defer output.deinit();
     var cancelled = false;
+    var not_started = false;
     var first_ready = false;
     var member = ctx;
     member.batch_member = true;
     defer if (recipe == null and shouldPark(started, first_ready, obj)) @import("subagent_interactive.zig").request(ctx);
-    for (inputs, 0..) |input, i| {
+    for (inputs, 0..) |*next, i| {
+        members.bind(next, ids[0..started]);
+        const input = next.*;
         // Keep the outer tool call as the parent for ACP progress. Each job
         // pre-mints its own child id, actor, wake, interrupt and ledger entry.
         const result = dispatch(member, input);
         defer ctx.gpa.free(result.text);
         if (result.is_error or result.background_agent_id == null) {
             cancelled = result.cancelled;
+            not_started = started == 0 and result.not_started;
             try output.writer.print("Task {d} did not start: {s}\n{d} of {d} started; do not resubmit those jobs.\n", .{ i + 1, result.text, started, inputs.len });
             break;
         }
@@ -189,7 +200,7 @@ pub fn exec(ctx: tools.ToolCtx, obj: std.json.ObjectMap) !tools.ToolOutput {
         for (ids[0..started], 0..) |id, i| try output.writer.print("{s}{d}", .{ if (i == 0) "" else ",", id });
         try output.writer.writeAll("],\"wait_ms\":600000}). Do not poll.");
     }
-    return .{ .text = try output.toOwnedSlice(), .is_error = started != expected, .cancelled = cancelled };
+    return .{ .text = try output.toOwnedSlice(), .is_error = started != expected, .cancelled = cancelled, .not_started = not_started };
 }
 
 fn shouldPark(started: usize, first_ready: bool, obj: std.json.ObjectMap) bool {
@@ -306,6 +317,49 @@ test "subagent batch isolates and prevalidates member read lists" {
     try std.testing.expectError(error.InvalidBatch, prepare(a, shared, false));
     const invalid = "{\"tasks\":[{\"description\":\"a\",\"prompt\":\"a\"},{\"description\":\"b\",\"prompt\":\"b\",\"read_files\":[\"../secret\"]}]}";
     try std.testing.expectError(error.InvalidBatch, prepare(a, try parse(a, invalid), false));
+}
+
+test "worker batch rejects native task conflicts and invalid dependencies before any reservation" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_tool_calls = 1 };
+    _ = try budget.reserveTool();
+    const ctx = recipeTestCtx(a, &budget);
+    const head =
+        \\{"isolation":"shared_cwd","tasks":[{"description":"one","prompt":"Fix parser","write_set":["./src"]},{"description":"two",
+    ;
+    for ([_][]const u8{
+        head ++ "\"prompt\":\"FIX  parser\",\"write_set\":[\"SRC/parser.zig\"]}]}",
+        head ++ "\"prompt\":\"Edit tests\",\"write_set\":[\"../tests\"]}]}",
+        head ++ "\"prompt\":\"Edit tests\",\"depends_on\":[\"one\",\"one\"]}]}",
+        head ++ "\"prompt\":\"Edit tests\",\"depends_on\":[\"two\"]}]}",
+        head ++ "\"prompt\":\"Edit tests\",\"depends_on\":[1]}]}",
+    }, [_][]const u8{ "duplicate writable", "write_set", "depends_on", "depends_on", "depends_on" }) |raw, reason| {
+        const out = try exec(ctx, try parse(arena.allocator(), raw));
+        defer a.free(out.text);
+        try std.testing.expect(out.is_error and out.not_started and std.mem.indexOf(u8, out.text, reason) != null);
+    }
+    try std.testing.expect(!budget.tool_exhausted.load(.acquire));
+}
+
+test "worker batch maps native prerequisites only to this call's job IDs without changing user input" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var budget: @import("run_budget.zig").RunBudget = .{};
+    const obj = try parse(arena.allocator(),
+        \\{"isolation":"shared_cwd","tasks":[{"description":"one","prompt":"Fix parser","write_set":["src"]},{"description":"two","prompt":"Fix parser","write_set":["tests"]},{"description":"review","agent":"reviewer","prompt":"Fix parser","depends_on":["two","one"]}]}
+    );
+    const inputs = try prepare(arena.allocator(), obj, false);
+    const plan = try @import("subagent_schedule.zig").members(arena.allocator(), recipeTestCtx(a, &budget), inputs);
+    try std.testing.expect(plan.refusal() == null);
+    plan.bind(&inputs[2], &.{ 7, 103 });
+    const refs = inputs[2].object.get("depends_on").?.array.items;
+    try std.testing.expectEqual(103, refs[0].integer);
+    try std.testing.expectEqual(7, refs[1].integer);
+    const original = obj.get("tasks").?.array.items[2];
+    try std.testing.expectEqualStrings("two", original.object.get("depends_on").?.array.items[0].string);
 }
 
 test "subagent recipe reserves all sources, collection and consumer before dispatch" {

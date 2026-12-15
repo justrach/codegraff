@@ -243,6 +243,9 @@ test "formatter registry write integration reports final length and rewind resto
     try std.testing.expectEqual(@as(usize, 1), snapshots.list.items.len);
     try std.testing.expectEqual(@as(usize, 1), snapshots.restore(0).restored);
     try expectBytes(tmp, "a.json", "before");
+    // Rewind replaced our observed version. Re-read before the next change.
+    const seen = try @import("read_file.zig").read(io, gpa, .cwd(), path, null, null, null);
+    gpa.free(seen.noteInput(ctx).text);
     const disabled = try @import("write_file.zig").execWithRegistry(ctx, args, .{});
     defer gpa.free(disabled.text);
     try expectBytes(tmp, "a.json", "not json");

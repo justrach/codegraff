@@ -1,4 +1,4 @@
-//! write_file (ADR 0231). Creates a file, or replaces one this session has
+//! write_file (ADR 0231). Creates a file, or replaces one this worker has
 //! already read, edited or written; replacing any other existing file takes
 //! `replace: true`. The guard is what lets a model write a new file straight
 //! away: without it a careful model spent a whole round trip checking that the
@@ -15,56 +15,7 @@ const codedbpro_paths = @import("codedbpro_paths.zig");
 const edit_verify = @import("edit_verify.zig");
 const syntax_note = @import("syntax_note.zig");
 
-const page = std.heap.page_allocator;
-
-/// Canonical paths whose content this process has seen. Process-wide, so a
-/// subagent's read counts for its parent and the other way round.
-var known: std.StringHashMapUnmanaged(void) = .empty;
-var known_lock: std.atomic.Value(bool) = .init(false);
-
-fn lock() void {
-    while (known_lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-}
-
-fn unlock() void {
-    known_lock.store(false, .release);
-}
-
-/// #1487: one key per file. A symlinked directory, a `..` segment, or an
-/// absolute spelling of a relative path all name the same file; keying on the
-/// spelling let a read under one form leave a write under another refused as
-/// "not read". A path that does not resolve keeps its own spelling.
-fn keyFor(io: Io, abs_path: []const u8, buf: *[std.fs.max_path_bytes]u8) []const u8 {
-    const n = Io.Dir.cwd().realPathFile(io, abs_path, buf) catch return abs_path;
-    return buf[0..n];
-}
-
-pub fn noteKnown(io: Io, abs_path: []const u8) void {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const k = keyFor(io, abs_path, &buf);
-    lock();
-    defer unlock();
-    if (known.contains(k)) return;
-    const key = page.dupe(u8, k) catch return;
-    known.put(page, key, {}) catch page.free(key);
-}
-
-fn isKnown(io: Io, abs_path: []const u8) bool {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const k = keyFor(io, abs_path, &buf);
-    lock();
-    defer unlock();
-    return known.contains(k);
-}
-
-/// After a successful read_file or edit_file: the model has seen this path.
-pub fn noteInput(ctx: tools.ToolCtx, input: std.json.Value) void {
-    const raw_path = tools.strField(input, "path") orelse return;
-    const path = codedbpro_paths.normalizeInCwd(ctx.io, ctx.agent_cwd, raw_path, false);
-    const resolved = codedbpro_paths.sessionAbs(ctx.gpa, ctx.io, ctx.agent_cwd, path) catch return;
-    defer ctx.gpa.free(resolved);
-    noteKnown(ctx.io, resolved);
-}
+const guard = @import("file_guard.zig");
 
 pub fn exec(ctx: tools.ToolCtx, input: std.json.Value) !tools.ToolOutput {
     return execWithRegistry(ctx, input, @import("formatters.zig").active);
@@ -84,35 +35,37 @@ pub fn execWithRegistry(ctx: tools.ToolCtx, input: std.json.Value, registry: @im
     // posix cwd while the next edit looks at a stale display cwd.
     const resolved = try codedbpro_paths.sessionAbs(gpa, io, ctx.agent_cwd, path);
     defer gpa.free(resolved);
-    // #337: a write_file racing an edit_file on the same path in the same
-    // assistant turn (agent_tools.zig runs them concurrently) would drop
-    // one of the two. Same stripe as edit_file, so they take turns.
-    const path_lock = edit_verify.lockPath(io, resolved);
+    const path_lock = guard.acquire(io, resolved);
     defer path_lock.unlock(io);
     // #179: an existing file keeps its mode (e.g. 0755) across the overwrite;
     // a brand-new file (prev_stat == null) keeps the default.
-    const prev_stat = Io.Dir.cwd().statFile(io, resolved, .{}) catch null;
-    if (prev_stat) |st| if (st.kind == .file and st.size > 0 and !isKnown(io, resolved) and !tools.json_args.flag(input, "replace")) return .{
-        .text = try std.fmt.allocPrint(gpa, "{s} already exists ({d} bytes) and has not been read in this session; nothing was written. Read it first, or pass replace: true to overwrite it.", .{ path, st.size }),
-        .is_error = true,
+    const prev_stat = Io.Dir.cwd().statFile(io, resolved, .{}) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => {
+            if (edit_verify.fsErrorText(gpa, .write, path, err)) |t| return .{ .text = t, .is_error = true };
+            return err;
+        },
     };
+    if (try path_lock.check(ctx, path, prev_stat, if (tools.json_args.flag(input, "replace")) .replace else .write)) |refused| return refused;
     if (ctx.snapshots) |snaps| if (!ctx.from_sub) {
         // capture the prior content (or absence) before overwriting, for /rewind.
         // beforeFromRead keeps a merely UNREADABLE file (over the cap, permissions)
         // distinct from a missing one — only the latter is a rewind-deletes-it.
         const before = tools.beforeFromRead(Io.Dir.cwd().readFileAlloc(io, resolved, gpa, .limited(4 * 1024 * 1024)));
         defer if (before == .content) gpa.free(before.content);
+        if (edit_verify.drifted(io, resolved, prev_stat)) return guard.conflict(ctx, path);
         snaps.record(path, before);
     };
     const made_dir = writeCreating(io, resolved, content, prev_stat == null) catch |err| {
+        if (err == error.PathAlreadyExists) return guard.conflict(ctx, path);
         if (edit_verify.fsErrorText(gpa, .write, path, err)) |t| return .{ .text = t, .is_error = true };
         return err;
     };
     @import("subagent_changes.zig").note(ctx, resolved);
     edit_verify.preserveMode(io, resolved, prev_stat);
-    noteKnown(io, resolved);
     var formatted = try @import("formatters.zig").runner.run(registry, gpa, io, ctx.agent_cwd, path, resolved);
     defer formatted.deinit(gpa);
+    if (!formatted.failed_restore) path_lock.committed(ctx, resolved);
     const final = formatted.bytes orelse content;
     const dir = if (made_dir) std.fs.path.dirname(path) else null;
     const text = try resultText(gpa, io, path, resolved, final, if (prev_stat) |st| st.size else null, dir, !formatted.failed_restore);
@@ -124,11 +77,12 @@ pub fn execWithRegistry(ctx: tools.ToolCtx, input: std.json.Value, registry: @im
 /// whole content, which is most of what a large write costs. True when the
 /// directory was made.
 fn writeCreating(io: Io, resolved: []const u8, data: []const u8, new_file: bool) !bool {
-    Io.Dir.cwd().writeFile(io, .{ .sub_path = resolved, .data = data }) catch |err| {
+    const opts: Io.Dir.WriteFileOptions = .{ .sub_path = resolved, .data = data, .flags = .{ .exclusive = new_file } };
+    Io.Dir.cwd().writeFile(io, opts) catch |err| {
         if (err != error.FileNotFound or !new_file) return err;
         const parent = std.fs.path.dirname(resolved) orelse return err;
         try Io.Dir.cwd().createDirPath(io, parent);
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = resolved, .data = data });
+        try Io.Dir.cwd().writeFile(io, opts);
         return true;
     };
     return false;
@@ -226,9 +180,9 @@ test "#1487: a read under one spelling of a path lets write_file replace it unde
     const ctx: tools.ToolCtx = .{ .gpa = gpa, .io = io, .client = &client, .provider = undefined, .registry = null, .from_sub = false, .approvals = null, .tracer = null };
 
     // Read through the symlinked directory, then write the real path.
-    var read_args: std.json.ObjectMap = .empty;
-    try read_args.put(a, "path", .{ .string = try std.fmt.allocPrint(a, "{s}/link/f.txt", .{dir}) });
-    noteInput(ctx, .{ .object = read_args });
+    const read = @import("read_file.zig").read;
+    const first = try read(io, gpa, .cwd(), try std.fmt.allocPrint(a, "{s}/link/f.txt", .{dir}), null, null, null);
+    gpa.free(first.noteInput(ctx).text);
     var args: std.json.ObjectMap = .empty;
     try args.put(a, "path", .{ .string = try std.fmt.allocPrint(a, "{s}/real/f.txt", .{dir}) });
     try args.put(a, "content", .{ .string = "new" });
@@ -240,8 +194,8 @@ test "#1487: a read under one spelling of a path lets write_file replace it unde
     // relative path the write uses.
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
-    read_args.getPtr("path").?.* = .{ .string = try std.fmt.allocPrint(a, "{s}/{s}/real/../real/g.txt", .{ cwd_buf[0..cwd_len], dir }) };
-    noteInput(ctx, .{ .object = read_args });
+    const second = try read(io, gpa, .cwd(), try std.fmt.allocPrint(a, "{s}/{s}/real/../real/g.txt", .{ cwd_buf[0..cwd_len], dir }), null, null, null);
+    gpa.free(second.noteInput(ctx).text);
     args.getPtr("path").?.* = .{ .string = try std.fmt.allocPrint(a, "{s}/real/g.txt", .{dir}) };
     const out2 = try exec(ctx, .{ .object = args });
     defer gpa.free(out2.text);
@@ -249,6 +203,214 @@ test "#1487: a read under one spelling of a path lets write_file replace it unde
     const landed = try tmp.dir.readFileAlloc(io, "real/g.txt", gpa, .limited(64));
     defer gpa.free(landed);
     try std.testing.expectEqualStrings("new", landed);
+}
+
+const Workers = struct {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+
+    fn worker(dir: []const u8, family: []const u8, id: ?[]const u8) tools.ToolCtx {
+        return .{
+            .gpa = gpa,
+            .io = io,
+            .client = undefined,
+            .provider = undefined,
+            .registry = null,
+            .from_sub = id != null,
+            .approvals = null,
+            .tracer = null,
+            .agent_cwd = dir,
+            .worker_family = family,
+            .worker_id = id,
+        };
+    }
+
+    fn read(ctx: tools.ToolCtx, path: []const u8, expected: []const u8) !void {
+        const absolute = try codedbpro_paths.sessionAbs(gpa, io, ctx.agent_cwd, path);
+        defer gpa.free(absolute);
+        const seen = try @import("read_file.zig").read(io, gpa, .cwd(), absolute, null, null, null);
+        const bytes = seen.noteInput(ctx).text;
+        defer gpa.free(bytes);
+        try std.testing.expectEqualStrings(expected, bytes);
+    }
+
+    fn check(out: tools.ToolOutput, conflict: bool) !void {
+        defer gpa.free(out.text);
+        try std.testing.expectEqual(conflict, out.is_error);
+        if (conflict) {
+            try std.testing.expect(std.mem.startsWith(u8, out.text, "write conflict:"));
+            try std.testing.expect(std.mem.indexOf(u8, out.text, "read_file") != null);
+        }
+    }
+
+    fn input(a: Allocator, json: []const u8) !std.json.Value {
+        return std.json.parseFromSliceLeaky(std.json.Value, a, json, .{});
+    }
+};
+
+test "file guard: concurrent alias writers cannot both replace one observed version" {
+    if (@import("builtin").os.tag == .windows or @import("builtin").single_threaded) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "real");
+    try tmp.dir.symLink(io, "real", "alias", .{ .is_directory = true });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const left = Workers.worker(dir, "concurrent", "left");
+    const right = Workers.worker(dir, "concurrent", "right");
+    const alias = try std.fs.path.join(a, &.{ dir, "alias/nested/f" });
+    const real = try std.fs.path.join(a, &.{ dir, "real/nested/f" });
+    const missing_lock = edit_verify.lockPath(io, alias);
+    missing_lock.unlock(io);
+    const create = try Workers.input(a,
+        \\{"path":"real/nested/f","content":"old"}
+    );
+    try Workers.check(try exec(left, create), false);
+    const existing_lock = edit_verify.lockPath(io, real);
+    existing_lock.unlock(io);
+    try std.testing.expectEqual(missing_lock, existing_lock);
+
+    // Verify the read has not let go before the worker publishes its version.
+    const pending = try @import("read_file.zig").read(io, std.testing.allocator, .cwd(), alias, null, null, null);
+    const acquired = existing_lock.tryLock();
+    if (acquired) existing_lock.unlock(io);
+    std.testing.allocator.free(pending.noteInput(right).text);
+    try std.testing.expect(!acquired);
+    const l = try Workers.input(a,
+        \\{"path":"real/nested/f","content":"one","replace":true}
+    );
+    const r = try Workers.input(a,
+        \\{"path":"alias/nested/f","content":"two","replace":true}
+    );
+    var future = try io.concurrent(exec, .{ left, l });
+    defer if (future.await(io)) |out| std.testing.allocator.free(out.text) else |_| {};
+    const right_result = try exec(right, r);
+    defer std.testing.allocator.free(right_result.text);
+    const left_result = try future.await(io);
+    try std.testing.expect(left_result.is_error != right_result.is_error);
+    const loser = if (left_result.is_error) left else right;
+    const refused = if (left_result.is_error) left_result else right_result;
+    try std.testing.expect(std.mem.startsWith(u8, refused.text, "write conflict:"));
+    try Workers.read(loser, "real/nested/f", if (left_result.is_error) "two" else "one");
+    try Workers.check(try exec(loser, create), false);
+}
+
+test "file guard: single and batched edits exclude stale peers before snapshots" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "file", .data = "one two three" });
+    var snapshots: tools.Snapshots = .{ .gpa = std.testing.allocator, .io = io };
+    defer snapshots.deinit();
+    var root = Workers.worker(dir, "edits", null);
+    root.snapshots = &snapshots;
+    var changes: @import("subagent_changes.zig").Changes = .{};
+    defer changes.deinit(std.testing.allocator);
+    var worker = Workers.worker(dir, "edits", "writer");
+    worker.subagent_changes = &changes;
+    try Workers.read(root, "file", "one two three");
+    try Workers.read(worker, "file", "one two three");
+    const single = try Workers.input(a,
+        \\{"path":"file","old_string":"one","new_string":"ONE"}
+    );
+    const batch = try Workers.input(a,
+        \\{"path":"file","edits":[{"old_string":"two","new_string":"TWO"}]}
+    );
+    const remaining = try Workers.input(a,
+        \\{"path":"file","old_string":"three","new_string":"THREE"}
+    );
+    const runBatch = @import("edit_batch.zig").execBatch;
+    try Workers.check(try edit_verify.execEdit(worker, single), false);
+    try std.testing.expectEqual(@as(usize, 1), changes.items().len);
+    try std.testing.expectEqualStrings("file", changes.items()[0].display());
+    // A peer without a baseline must see the committed write, too. Refusals
+    // must not be attributed to the peer in the shared-checkout rollup.
+    var peer_changes: @import("subagent_changes.zig").Changes = .{};
+    defer peer_changes.deinit(std.testing.allocator);
+    var peer = Workers.worker(dir, "edits", "peer");
+    peer.subagent_changes = &peer_changes;
+    try Workers.check(try runBatch(peer, batch), true);
+    try std.testing.expectEqual(@as(usize, 0), peer_changes.items().len);
+    // The span still matches, so only worker-aware version checking can refuse it.
+    try Workers.check(try runBatch(root, batch), true);
+    try std.testing.expectEqual(@as(usize, 0), snapshots.list.items.len);
+    try Workers.read(root, "file", "ONE two three");
+    try Workers.check(try runBatch(root, batch), false);
+    try Workers.check(try edit_verify.execEdit(worker, remaining), true);
+    try Workers.read(worker, "file", "ONE TWO three");
+    try Workers.check(try edit_verify.execEdit(worker, remaining), false);
+    try Workers.read(root, "file", "ONE TWO THREE");
+}
+
+test "file guard: worker and family authorization is private and released on cleanup" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "file", .data = "base" });
+    const left = Workers.worker(dir, "family A", "child");
+    const right = Workers.worker(dir, "family B", "child");
+    const root = Workers.worker(dir, "family A", null);
+    const input = try Workers.input(a,
+        \\{"path":"file","content":"next"}
+    );
+    try Workers.read(left, "file", "base");
+    try Workers.check(try exec(right, input), true);
+    try Workers.check(try exec(root, input), true);
+    try Workers.read(right, "file", "base");
+    guard.releaseWorker(io, left.worker_family, left.worker_id);
+    try Workers.check(try exec(left, input), true);
+    try Workers.check(try exec(right, input), false);
+    guard.releaseWorker(io, right.worker_family, right.worker_id);
+    // Reusing a completed identity cannot resurrect its write privilege.
+    try Workers.check(try exec(right, input), true);
+    try Workers.read(root, "file", "next");
+    try Workers.check(try exec(root, input), false);
+}
+
+test "file guard: external changes and deletion after reading defeat replace true" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const worker = Workers.worker(dir, "drift", "child");
+    const input = try Workers.input(a,
+        \\{"path":"file","content":"overwritten","replace":true}
+    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "file", .data = "old" });
+    const abs = try std.fs.path.join(a, &.{ dir, "file" });
+    const pending = try @import("read_file.zig").read(io, a, .cwd(), abs, null, null, null);
+    // Simulate an external editor that does not respect process-local locks.
+    const change = tmp.dir.writeFile(io, .{ .sub_path = "file", .data = "external" });
+    const data = pending.noteInput(worker).text;
+    try change;
+    try std.testing.expectEqualStrings("old", data);
+    try Workers.check(try exec(worker, input), true);
+    try Workers.read(worker, "file", "external");
+    try tmp.dir.deleteFile(io, "file");
+    try Workers.check(try exec(worker, input), true);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "file", .{}));
+    // After confirming absence we can create again, but never overwrite a
+    // racer that beat the exclusive create.
+    try std.testing.expectError(error.FileNotFound, @import("read_file.zig").read(io, a, .cwd(), abs, null, null, null));
+    try Workers.check(try exec(worker, input), false);
+    try Workers.read(worker, "file", "overwritten");
 }
 
 test "write_file and edit_file refuse .git metadata and symlinks into .git while allowing .github/.githooks" {

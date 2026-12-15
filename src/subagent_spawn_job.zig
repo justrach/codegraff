@@ -10,14 +10,16 @@ const vision_ask = @import("vision_ask.zig");
 const subagent = @import("subagent.zig");
 const AgentJob = subagent.AgentJob;
 const ledger = @import("subagent_ledger.zig");
+const admission = @import("subagent_admission.zig");
+const writes = @import("subagent_writes.zig");
 const handback = @import("subagent_handback.zig");
 pub fn spawnSubBackground(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask) !ToolOutput {
     const registered = try register(ctx, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, ask, false);
     return .{ .text = registered.receipt, .background_agent_id = registered.id };
 }
 
-pub fn spawnChecked(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask) !ToolOutput {
-    const registered = try registerImpl(ctx, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, ask, false, true);
+pub fn spawnChecked(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask, paths: []const []const u8, deps: ?std.json.Value) !ToolOutput {
+    const registered = try registerImpl(ctx, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, ask, .{ .enforce_cap = true, .paths = paths, .deps = deps });
     return .{ .text = registered.receipt, .background_agent_id = registered.id };
 }
 
@@ -25,10 +27,30 @@ pub const Registration = struct { id: u32, receipt: []u8 };
 
 /// A joined caller waits on this same registered job. It does not park the lead.
 pub fn register(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask, joined: bool) !Registration {
-    return registerImpl(ctx, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, ask, joined, false);
+    return registerImpl(ctx, label, prompt, sys_override, niche, isolation, isolation_fallback, pin, effort, ask, .{ .joined = joined });
 }
 
-fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask, joined: bool, enforce_cap: bool) !Registration {
+const Options = struct {
+    joined: bool = false,
+    enforce_cap: bool = false,
+    paths: []const []const u8 = &.{},
+    deps: ?std.json.Value = null,
+};
+
+/// The batch adapter replaces task labels with native handles from this call.
+fn ownDependencies(a: std.mem.Allocator, field: ?std.json.Value) ![]const u32 {
+    const value = field orelse return &.{};
+    if (value != .array or value.array.items.len == 0 or value.array.items.len > @import("subagent_spawn.zig").max_live) return error.InvalidDependency;
+    const ids = try a.alloc(u32, value.array.items.len);
+    for (ids, value.array.items) |*id, item| {
+        if (item != .integer or item.integer <= 0 or item.integer > std.math.maxInt(u32)) return error.InvalidDependency;
+        id.* = @intCast(item.integer);
+    }
+    return ids;
+}
+
+fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_override: ?[]const u8, niche: []const u8, isolation: Isolation, isolation_fallback: bool, pin: ?Provider, effort: ?main_mod.ReasoningEffort, ask: vision_ask.Ask, opts: Options) !Registration {
+    const joined = opts.joined;
     const gpa = ctx.gpa;
     const label_c = try gpa.dupe(u8, label);
     errdefer gpa.free(label_c);
@@ -54,7 +76,13 @@ fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_overrid
     const fresh_tree = isolation == .worktree and (if (state) |saved| saved.record.messages.len == 0 else true);
     var missing_buf: [256]u8 = undefined;
     const missing = handback.missingLine(&missing_buf, if (fresh_tree) handback.uncommitted(gpa, ctx.io, ctx.agent_cwd orelse ".") else 0);
+    var claim = writes.Claim.init(owned_ctx.agent_cwd, niche, isolation, isolation_fallback, prompt, try writes.copy(owned.arena.allocator(), opts.paths));
+    // Resume restores the saved permissions, not the new message's intent.
+    if (state) |saved| if (saved.record.messages.len != 0) {
+        claim.writer = !saved.record.read_only and !saved.record.text_only;
+    };
     const job = try gpa.create(AgentJob);
+    errdefer gpa.destroy(job);
     job.* = .{
         .id = 0,
         .label = label_c,
@@ -63,6 +91,9 @@ fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_overrid
         .niche = niche_c,
         .isolation = isolation,
         .isolation_fallback = isolation_fallback,
+        .claim = claim,
+        .prerequisites = try ownDependencies(owned.arena.allocator(), opts.deps),
+        .width = admission.width(ctx),
         .pin = owned_pin,
         .effort = effort,
         .owned = owned,
@@ -72,19 +103,19 @@ fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_overrid
     };
 
     subagent.g_agent_jobs.mutex.lockUncancelable(ctx.io);
-    if (enforce_cap) {
-        var live: u32 = 0;
-        for (subagent.g_agent_jobs.list.items) |other| if (!other.done) {
-            live += 1;
-        };
-        // A dependent (after_first) launch passed the admission gate before
-        // its wait; recheck the swarm turn's cap too now that it registers (ADR 0383).
-        if (live >= @import("subagent_spawn.zig").max_live or @import("swarm_cmd.zig").liveRefusal(live) != null) {
-            subagent.g_agent_jobs.mutex.unlock(ctx.io);
-            gpa.destroy(job);
-            return error.TooManyLiveAgents;
-        }
+    errdefer subagent.g_agent_jobs.mutex.unlock(ctx.io);
+    // Check again under the registry lock, including queued writers: another
+    // launch may have registered during preflight or the after_first wait.
+    if (opts.enforce_cap) {
+        const live = admission.outstandingLocked(&subagent.g_agent_jobs);
+        if (live >= @import("subagent_spawn.zig").max_live or @import("swarm_cmd.zig").liveRefusal(live) != null) return error.TooManyLiveAgents;
     }
+    const queue_note = if (job.prerequisites.len != 0)
+        "[queued: depends_on requires all named tasks to succeed]\n"
+    else if (admission.blocked(&subagent.g_agent_jobs, claim, subagent.g_agent_jobs.list.items))
+        "[queued: waiting for an earlier shared write claim]\n"
+    else
+        "";
     job.id = subagent.g_agent_jobs.next_id;
     subagent.g_agent_jobs.next_id += 1;
     const cards = @import("cards.zig");
@@ -103,27 +134,14 @@ fn registerImpl(ctx: ToolCtx, label: []const u8, prompt: []const u8, sys_overrid
     const pin_line = vision_ask.pinLine(&job.ask);
     const pin_sep = if (pin_line.len > 0) "\n" else "";
     const missing_sep = if (missing.len > 0) "\n" else "";
-    const receipt = (if (state) |saved| std.fmt.allocPrint(
+    const receipt = try (if (state) |saved| std.fmt.allocPrint(
         gpa,
-        "[agent {d} started: {s}] [task_id {s}]\n{s}{s}{s}{s}{s}{s}. agent_message queues feedback; subagent_resume continues the retained conversation after completion.",
-        .{ job.id, job.label, saved.record.id, pin_line, pin_sep, missing, missing_sep, notice, wait },
-    ) else std.fmt.allocPrint(gpa, "[agent {d} started: {s}]\n{s}{s}{s}{s}{s}{s}.", .{ job.id, job.label, pin_line, pin_sep, missing, missing_sep, notice, wait })) catch |err| {
-        subagent.g_agent_jobs.mutex.unlock(ctx.io);
-        gpa.destroy(job);
-        return err;
-    };
-    if (!@import("worker_handoff.zig").committableLocked(ctx)) {
-        subagent.g_agent_jobs.mutex.unlock(ctx.io);
-        gpa.free(receipt);
-        gpa.destroy(job);
-        return error.Interrupted;
-    }
-    subagent.g_agent_jobs.list.append(gpa, job) catch |err| {
-        subagent.g_agent_jobs.mutex.unlock(ctx.io);
-        gpa.free(receipt);
-        gpa.destroy(job);
-        return err;
-    };
+        "[agent {d} started: {s}] [task_id {s}]\n{s}{s}{s}{s}{s}{s}{s}. agent_message queues feedback; subagent_resume continues the retained conversation after completion.",
+        .{ job.id, job.label, saved.record.id, pin_line, pin_sep, missing, missing_sep, queue_note, notice, wait },
+    ) else std.fmt.allocPrint(gpa, "[agent {d} started: {s}]\n{s}{s}{s}{s}{s}{s}{s}.", .{ job.id, job.label, pin_line, pin_sep, missing, missing_sep, queue_note, notice, wait }));
+    errdefer gpa.free(receipt);
+    if (!@import("worker_handoff.zig").committableLocked(ctx)) return error.Interrupted;
+    try subagent.g_agent_jobs.list.append(gpa, job);
     const id = job.id;
     // The ledger and child association exist before another thread can cancel
     // or admit this job. Each batch member keeps the outer tool-call ID.
@@ -196,4 +214,126 @@ test "spawn receipt names every running agent for one agent_output(ids) wait (AD
     elsewhere.owner = "other-session";
     try subagent.g_agent_jobs.list.appendSlice(gpa, &.{ &running, &finished, &elsewhere });
     try std.testing.expectEqualStrings("agent_output(ids [1, 3], wait_ms>0) blocks until all of them finish", waitHint(&buf, 3, null));
+}
+
+test "worker batch detached claims preserve transitive order while disjoint work passes the queue" {
+    var registry: subagent.AgentJobs = .{};
+    defer registry.list.deinit(std.testing.allocator);
+    var tasks: [4]AgentJob = undefined;
+    const sets = [_][]const []const u8{ &.{"src/a"}, &.{ "src/a", "src/b" }, &.{"src/b"}, &.{"src/other"} };
+    for (&tasks, sets, 0..) |*job, paths, i| {
+        job.* = .{
+            .id = @intCast(i + 1),
+            .label = &.{},
+            .prompt = &.{},
+            .niche = &.{},
+            .ctx = undefined,
+            .isolation = .shared_cwd,
+            .isolation_fallback = false,
+            .width = 2,
+            .claim = writes.Claim.init(null, "", .shared_cwd, false, "Edit", paths),
+        };
+        try registry.list.append(std.testing.allocator, job);
+    }
+    try std.testing.expectEqual(&tasks[0], subagent.admitOneLocked(&registry).?);
+    try std.testing.expectEqual(&tasks[3], subagent.admitOneLocked(&registry).?);
+    try std.testing.expectEqual(4, admission.outstandingLocked(&registry));
+    try std.testing.expect(subagent.admitOneLocked(&registry) == null);
+    tasks[0].done = true;
+    registry.active -= 1;
+    try std.testing.expectEqual(&tasks[1], subagent.admitOneLocked(&registry).?);
+    tasks[3].done = true;
+    registry.active -= 1;
+    try std.testing.expect(subagent.admitOneLocked(&registry) == null);
+    tasks[1].done = true;
+    registry.active -= 1;
+    try std.testing.expectEqual(&tasks[2], subagent.admitOneLocked(&registry).?);
+}
+
+test "worker batch detached dependencies require every final and fail closed on a failed prerequisite" {
+    var registry: subagent.AgentJobs = .{};
+    defer registry.list.deinit(std.testing.allocator);
+    var tasks: [4]AgentJob = undefined;
+    for (&tasks, 1..) |*job, id| {
+        job.* = .{ .id = @intCast(id), .label = &.{}, .prompt = &.{}, .niche = &.{}, .ctx = undefined, .isolation = .shared_cwd, .isolation_fallback = false };
+        try registry.list.append(std.testing.allocator, job);
+    }
+    tasks[2].prerequisites = &.{ 1, 2 };
+    tasks[3].prerequisites = &.{1};
+    try std.testing.expectEqual(&tasks[0], subagent.admitOneLocked(&registry).?);
+    try std.testing.expectEqual(&tasks[1], subagent.admitOneLocked(&registry).?);
+    try std.testing.expect(subagent.admitOneLocked(&registry) == null);
+    tasks[0].done = true;
+    registry.active -= 1;
+    try std.testing.expectEqual(&tasks[3], subagent.admitOneLocked(&registry).?);
+    try std.testing.expect(!tasks[3].dependency_failed);
+    try std.testing.expect(subagent.admitOneLocked(&registry) == null);
+    tasks[1].done = true;
+    tasks[1].is_error = true;
+    registry.active -= 1;
+    try std.testing.expectEqual(&tasks[2], subagent.admitOneLocked(&registry).?);
+    try std.testing.expect(tasks[2].dependency_failed);
+}
+
+test "worker batch real detached registration waits for a foreground writer and owns paths across release" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const saved = subagent.g_agent_jobs;
+    subagent.g_agent_jobs = .{ .next_id = 8971 };
+    defer subagent.g_agent_jobs = saved;
+    defer ledger.reset(gpa);
+    defer subagent.agentJobsReap(gpa, io);
+    // A depth failure is deterministic, terminal and never touches a network.
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_depth = 0 };
+    const ctx: ToolCtx = .{
+        .gpa = gpa,
+        .io = io,
+        .client = undefined,
+        .registry = null,
+        .from_sub = false,
+        .approvals = null,
+        .tracer = null,
+        .run_budget = &budget,
+        .provider = .{ .id = "fixture", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "fixture", .context = 1000 },
+    };
+    {
+        const slot = try admission.acquire(ctx, writes.Claim.init(null, "", .shared_cwd, false, "Update", &.{"src"}));
+        defer admission.release(ctx, slot);
+        const parsed = try std.json.parseFromSlice(std.json.Value, gpa,
+            \\{"description":"later","prompt":"Edit A","isolation":"shared_cwd","run_in_background":true,"write_set":["./src//a"]}
+        , .{ .allocate = .alloc_always });
+        const spawned = subagent.execSubagent(ctx, parsed.value);
+        parsed.deinit();
+        const receipt = try spawned;
+        defer gpa.free(receipt.text);
+        try std.testing.expect(!receipt.is_error and std.mem.indexOf(u8, receipt.text, "queued:") != null);
+        const job = subagent.g_agent_jobs.find(8971).?;
+        try std.testing.expect(!job.admitted and !job.done);
+        try std.testing.expectEqualStrings("src/a", job.claim.paths[0]);
+        try std.testing.expect(std.mem.indexOf(u8, job.prompt, "Declared write set") != null);
+        const status = try subagent.agentOutput(gpa, io, 8971, 0);
+        defer gpa.free(status.text);
+        try std.testing.expect(std.mem.indexOf(u8, status.text, "queued") != null);
+
+        // The native adapter binds an earlier handle. Even a disjoint writer
+        // cannot start while its prerequisite is queued or after it fails.
+        var member = ctx;
+        member.batch_member = true;
+        const dependent = try std.json.parseFromSlice(std.json.Value, gpa,
+            \\{"description":"dependent","prompt":"Edit B","isolation":"shared_cwd","run_in_background":true,"write_set":["other"],"depends_on":[8971]}
+        , .{});
+        defer dependent.deinit();
+        const later = try subagent.execSubagent(member, dependent.value);
+        defer gpa.free(later.text);
+        try std.testing.expectEqual(@as(?u32, 8972), later.background_agent_id);
+        try std.testing.expect(!subagent.g_agent_jobs.find(8972).?.admitted);
+    }
+    try std.testing.expect(subagent.g_agent_jobs.find(8971).?.admitted);
+    const finished = try subagent.agentOutput(gpa, io, 8971, 1);
+    defer gpa.free(finished.text);
+    try std.testing.expect(finished.is_error and std.mem.indexOf(u8, finished.text, "depth limit") != null);
+    const skipped = try subagent.agentOutput(gpa, io, 8972, 1);
+    defer gpa.free(skipped.text);
+    try std.testing.expect(skipped.is_error and std.mem.indexOf(u8, skipped.text, "required sibling") != null);
+    try std.testing.expectEqual(0, admission.outstanding(io));
 }

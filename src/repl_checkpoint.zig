@@ -179,7 +179,7 @@ const Monitor = struct {
             if (phase == .tool or phase == .approval) continue;
             if (info.retryRemainingMs != 0) {
                 pulse.emitNotice(self.io, "· {s} · retry in {d}s · {d} attempts left", .{ @tagName(phase), (info.retryRemainingMs +| 999) / 1000, info.attemptsLeft });
-            } else if (info.state == .stalled) {
+            } else if (info.state == .stalled and !@import("live_control.zig").snapshot().paused) {
                 pulse.emitNotice(self.io, "· {s} · no progress for {d}s · Esc to interrupt and review", .{ @tagName(phase), info.idleMs / 1000 });
             } else pulse.emitNotice(self.io, "· {s} · {d}s elapsed · quiet for {d}s", .{ @tagName(phase), info.elapsedMs / 1000, info.idleMs / 1000 });
         }

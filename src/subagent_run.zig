@@ -207,6 +207,11 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     };
     const ordinal = live.ordinal;
     const sub_id = live.id();
+    if (agent.worker_id == null) {
+        agent.worker_id = sub_id; // ephemeral workers must not share native file ownership
+        agent.ws_off = true; // private worker sockets remain exclusive to retained conversations
+    }
+    defer @import("file_guard.zig").releaseWorker(ctx.io, agent.worker_family.?, agent.worker_id);
     // #441: write-only transcript under the root session's `<root>.sub/`.
     if (!ctx.from_sub) @import("subagent_transcript.zig").begin(&agent, Io.Dir.cwd(), ctx.session_name, sub_id);
     defer @import("subagent_transcript.zig").end(&agent);

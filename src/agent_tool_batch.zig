@@ -67,6 +67,7 @@ pub fn context(self: *Agent) ToolCtx {
         .nanocua_turn = self.nanocua_turn,
         .from_sub = self.sub,
         .worker_batch = @import("worker_policy.zig").eligible(self),
+        .owner_collects = true,
         .interactive_children = !self.sub and @import("subagent_interactive.zig").enabled.load(.acquire),
         .session_name = self.session_name,
         .worker_family = self.worker_family orelse @import("http_headers.zig").sessionId(self.io),
@@ -117,11 +118,7 @@ pub fn runExternal(self: *Agent, calls: []const ToolCall, ext_idx: []const usize
         tty.restore(tio);
     };
 
-    if (serial) {
-        try runSerial(self, ctx, calls, ext_idx, results);
-    } else {
-        try runParallel(self, ctx, calls, ext_idx, results);
-    }
+    try @import("subagent_schedule.zig").run(self, ctx, calls, ext_idx, results, serial, runSerial, runParallel);
 
     if (ext_idx.len > 1 and !self.sub and !serial) {
         var tally: engine_events.BatchOutcome = .{ .done = 0, .failed = 0, .cancelled = 0 };
@@ -188,7 +185,8 @@ pub fn takeOutput(self: *Agent, call: ToolCall, output: ToolOutput, handle_thres
         self.eval_verified = false;
         self.eval_repair_pending = false;
     }
-    return .{ .text = text, .is_error = output.is_error, .cancelled = output.cancelled, .pending = output.pending, .ms = output.ms, .run_task = output.run_task };
+    @import("operation_journal.zig").delivered(self.io, output.journal_op);
+    return .{ .text = text, .is_error = output.is_error, .not_started = output.not_started, .cancelled = output.cancelled, .pending = output.pending, .ms = output.ms, .run_task = output.run_task };
 }
 
 pub fn handleTarget(self: *Agent) tool_handle.Target {
@@ -202,8 +200,9 @@ pub fn handleTarget(self: *Agent) tool_handle.Target {
 fn runSerial(self: *Agent, ctx: ToolCtx, calls: []const ToolCall, ext_idx: []const usize, results: []ExecResult) !void {
     const handle_threshold = tool_handle.effectiveThreshold(self.provider.perOutputCap());
     const handle_tgt = handleTarget(self);
-    for (ext_idx, 0..) |i, k| {
-        if (k > 0 and @import("agent_interrupt.zig").foregroundInterrupted(self)) {
+    for (ext_idx) |i| {
+        if (!self.sub) @import("live_control.zig").boundary(self.io);
+        if (@import("agent_interrupt.zig").foregroundInterrupted(self)) {
             results[i] = skipResult(self, calls[i]);
             continue;
         }
@@ -223,8 +222,9 @@ fn at(ctx: ToolCtx, i: usize) ToolCtx {
 fn runParallel(self: *Agent, ctx: ToolCtx, calls: []const ToolCall, ext_idx: []const usize, results: []ExecResult) !void {
     var spawn_at: std.ArrayList(usize) = .empty;
     defer spawn_at.deinit(self.gpa);
-    for (ext_idx, 0..) |i, k| {
-        if (k > 0 and @import("agent_interrupt.zig").foregroundInterrupted(self)) {
+    for (ext_idx) |i| {
+        if (!self.sub) @import("live_control.zig").boundary(self.io);
+        if (@import("agent_interrupt.zig").foregroundInterrupted(self)) {
             results[i] = skipResult(self, calls[i]);
             continue;
         }

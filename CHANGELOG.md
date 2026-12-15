@@ -10,6 +10,15 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.108
+
+### Safer parallel edits and clearer recovery
+
+- Coordinate shared workers with write scopes and prerequisites. Refuse stale native edits instead of silently overwriting newer changes.
+- Pause and resume at safe execution boundaries in the line REPL and ACP. A running tool is allowed to finish.
+- Recognize recurring failures and keep verification evidence separate from historical progress.
+- Opt into a local execution journal. Use `graff replay` to inspect uncertain operations, export a private JSON handoff or draft an issue without repeating side effects. See [execution handoff](https://github.com/justrach/codegraff/blob/v0.302.74.108/docs/execution-handoff.md).
+
 ## v0.302.74.107
 
 ### Clearer progress and safer restarts

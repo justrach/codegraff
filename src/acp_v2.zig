@@ -253,7 +253,7 @@ const InitializeResult = struct {
         }
         try s.endObject();
         try s.objectField("_meta");
-        try s.write(.{ .@"codegraff/usage" = self.can_load, .@"codegraff/accounts" = self.can_load, .@"graff/backgroundSubagents" = true });
+        try s.write(.{ .@"codegraff/usage" = self.can_load, .@"codegraff/accounts" = self.can_load, .@"graff/backgroundSubagents" = true, .@"graff/liveControl" = self.can_load });
         try s.endObject();
         try s.objectField("info");
         try s.write(self.info);

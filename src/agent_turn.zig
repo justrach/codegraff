@@ -7,6 +7,11 @@ const empty_completion = @import("agent_empty_completion.zig");
 const turn_inbox = @import("turn_inbox.zig");
 
 pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![]const u8 {
+    const journal = @import("operation_journal.zig");
+    journal.event(self, .turn_begin, null);
+    var failed = false;
+    defer journal.event(self, if (failed) .turn_error else .turn_end, null);
+    errdefer failed = true;
     var nanocua_turn: @import("nanocua_turn.zig").Turn = .{};
     self.nanocua_turn = &nanocua_turn;
     defer {
@@ -41,6 +46,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.yielded = null;
     if (!self.sub) self.pending_turn_shell_jobs.reset();
     self.read_miss.reset();
+    @import("task_health.zig").beginTurn(self);
     self.tool_repeat.reset();
     // #581: the pin latch is per user turn. Inside an orchestrator baton the
     // phases share one turn, and orchestrator_turn.run cleared it once.
@@ -54,13 +60,14 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     var review_deadline = try @import("review_deadline.zig").start(self);
     defer review_deadline.stop();
     while (true) {
-        try task_scope.beforeRequest(self);
-        if (try @import("turn_chrome.zig").beforeRequest(self)) |paused| return review_deadline.finish(paused);
+        if (!self.sub) @import("live_control.zig").boundary(self.io);
         // Esc during a tool join lands here; root consumes, subagents bail.
         if (@import("agent_interrupt.zig").foregroundInterrupted(self)) {
             if (!self.sub) Agent.esc_cancel.store(false, .release);
             return error.Interrupted;
         }
+        try task_scope.beforeRequest(self);
+        if (try @import("turn_chrome.zig").beforeRequest(self)) |paused| return review_deadline.finish(paused);
         // Peer mail, job/schedule wakes, and REPL steer land here so a
         // follow-up typed during tools is the next user message in this
         // turn rather than the next prompt after runTurn returns.
@@ -113,8 +120,11 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             }
         }
         if (self.sub) try self.synthesis.beforeRequest(self);
+        @import("task_health.zig").beforeRequest(self);
         const hist_len = self.messages.items.len;
+        journal.event(self, .model_request, null);
         const root = self.request(if (self.text_only and !self.synthesis.keepsCatalog(self)) null else self.toolsJson()) catch |err| {
+            journal.event(self, .model_error, null);
             if (try @import("agent_length_cutoff.zig").recoverRunaway(self, err, hist_len)) continue;
             return review_deadline.finish(try @import("agent_model_loop.zig").finishError(self, err));
         };

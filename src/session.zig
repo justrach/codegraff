@@ -171,6 +171,10 @@ fn fingerprint(root: *Agent, name: []const u8) u64 {
     f.text(root.provider.model);
     f.flag(root.strict);
     f.flag(root.ultracode_mode);
+    var health_buf: [768]u8 = undefined;
+    var health_json = Io.Writer.fixed(&health_buf);
+    std.json.Stringify.value(root.health.summary(), .{}, &health_json) catch unreachable;
+    f.text(health_json.buffered());
     if (root.goal) |g| {
         f.text(g.objective);
         f.text(@tagName(g.status));
@@ -463,6 +467,15 @@ pub fn loadSession(root: *Agent, keys: *Keys, arena: Allocator, name: []const u8
     root.strict = strict;
     root.ultracode_mode = ultracode_mode;
     root.goal = goal;
+    root.health = .{};
+    root.eval_verified = false;
+    root.eval_repair_pending = false;
+    if (obj.get("task_health")) |saved| {
+        const Summary = @import("task_health.zig").Summary;
+        if (std.json.parseFromValueLeaky(Summary, scratch, saved, .{ .ignore_unknown_fields = true })) |history| {
+            if (history.batches != 0) root.health.restore(history);
+        } else |_| {} // Optional advisory metadata never prevents loading history.
+    }
     root.todos.clearRetainingCapacity(); // never inherit another conversation's checklist (#318)
     if (obj.get("todos")) |tv| try appendTodosFromValue(arena, &root.todos, tv);
     root.todos_dirty = false; // restored todos are persisted state, never this-process completion evidence (#318)

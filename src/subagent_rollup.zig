@@ -251,6 +251,7 @@ test "rollup: native mutations record owned unique paths and ignore a refused ed
         .provider = undefined,
         .registry = null,
         .from_sub = true,
+        .worker_id = "rollup-test",
         .approvals = null,
         .tracer = null,
         .agent_cwd = cwd,

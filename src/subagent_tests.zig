@@ -122,7 +122,6 @@ test "background feedback late allocation failures never partly consume a batch"
 }
 
 test "agent_message accepts queued children and refuses completed unknown or child callers" {
-    const tools = @import("tools.zig");
     const messaging = @import("subagent_messaging.zig");
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -448,4 +447,82 @@ test "completed retained worker releases its history arena before job reap" {
     try std.testing.expectEqual(@as(u32, 0), subagent.g_agent_jobs.active);
     try std.testing.expect(std.mem.indexOf(u8, job.result, "depth limit") != null);
     // The testing allocator also checks that the megabyte history is gone.
+}
+
+const batch = @import("subagent_schedule.zig");
+const tools = @import("tools.zig");
+const Agent = @import("agent.zig").Agent;
+
+// Test the launch adapter itself. Stamp every dispatched result with its
+// wave number. A rejected index must never cross this seam.
+fn dispatch(_: *Agent, _: tools.ToolCtx, calls: []const tools.ToolCall, ids: []const usize, results: []tools.ExecResult) !void {
+    var wave: i64 = 1;
+    for (results) |r| wave = @max(wave, r.ms + 1);
+    for (ids) |i| {
+        try std.testing.expectEqualStrings("", results[i].text);
+        const label = tools.strField(calls[i].input, "description") orelse "";
+        results[i] = .{ .text = "ran", .ms = wave, .is_error = std.mem.eql(u8, label, "fail") };
+    }
+}
+
+fn schedule(a: std.mem.Allocator, json: []const u8, width: u32, serial: bool, interactive: bool) ![]tools.ExecResult {
+    const inputs = (try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{})).array.items;
+    const calls = try a.alloc(tools.ToolCall, inputs.len);
+    const indices = try a.alloc(usize, inputs.len);
+    const results = try a.alloc(tools.ExecResult, inputs.len);
+    for (inputs, calls, indices, results, 0..) |input, *call, *idx, *result, i| {
+        call.* = .{ .id = "call", .name = if (input == .null) "read_file" else "subagent", .input = input };
+        idx.* = i;
+        result.* = .{ .text = "", .is_error = false };
+    }
+    var budget: @import("run_budget.zig").RunBudget = .{ .max_concurrency = width };
+    const ctx: tools.ToolCtx = .{ .gpa = std.testing.allocator, .io = std.testing.io, .client = undefined, .provider = undefined, .registry = null, .from_sub = false, .approvals = null, .tracer = null, .interactive_children = interactive, .run_budget = &budget };
+    var root: Agent = .{ .gpa = ctx.gpa, .io = ctx.io, .arena = a, .messages = .init(a), .client = undefined, .provider = undefined, .sub = false, .label = "root", .out = null };
+    try batch.run(&root, ctx, calls, indices, results, serial, dispatch, dispatch);
+    return results;
+}
+
+test "worker batch preflights duplicate assignments, fills disjoint slots and preserves conflicting order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const json =
+        \\[{"description":"A","prompt":"Fix parser","isolation":"shared_cwd","write_set":["./src//parse/"]},
+        \\ {"description":"B","prompt":"  FIX   parser ","isolation":"shared_cwd","write_set":["src/parse"]},
+        \\ {"prompt":"Add tests","isolation":"shared_cwd","write_set":["SRC/parse/mod.zig"]},
+        \\ {"prompt":"Fix parser","isolation":"shared_cwd","write_set":["src/parser2"]},
+        \\ {"prompt":"Update changelog","isolation":"shared_cwd"}, null]
+    ;
+    const r = try schedule(arena.allocator(), json, 2, false, false);
+    try std.testing.expect(r[1].is_error and r[1].not_started and std.mem.indexOf(u8, r[1].text, "duplicate writable") != null);
+    for (r, [_]i64{ 1, 0, 2, 1, 3, 1 }) |actual, want| try std.testing.expectEqual(want, actual.ms);
+    const ordered = try schedule(arena.allocator(), json, 2, true, false);
+    for (ordered, [_]i64{ 1, 0, 2, 2, 3, 3 }) |actual, want| try std.testing.expectEqual(want, actual.ms);
+}
+
+test "worker batch permits informational and strict isolated duplicates but guards worktree fallback" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = try schedule(arena.allocator(),
+        \\[{"prompt":"Summarize code","isolation":"shared_cwd"}, {"prompt":"Summarize code","isolation":"shared_cwd"},
+        \\ {"prompt":"Fix parser"}, {"prompt":"Fix parser"},
+        \\ {"prompt":"Fix parser","isolation_fallback":true}, {"prompt":"Fix parser","isolation":"shared_cwd"},
+        \\ {"prompt":"Fix code","write_set":["src/../secret"]}]
+    , 3, false, true);
+    for (r, [_]i64{ 1, 1, 1, 2, 2, 0, 0 }) |actual, want| try std.testing.expectEqual(want, actual.ms);
+    try std.testing.expect(r[5].is_error and r[6].is_error);
+}
+
+test "worker batch dependencies require earlier successful foreground results, not detached receipts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = try schedule(arena.allocator(),
+        \\[{"description":"one","prompt":"Fix A","run_in_background":false},
+        \\ {"description":"fail","prompt":"Fix B","depends_on":["one"],"run_in_background":false},
+        \\ {"prompt":"Check both","depends_on":["one","fail"]},
+        \\ {"description":"async","prompt":"Fix D"}, {"prompt":"Use D","depends_on":["async"]},
+        \\ {"prompt":"Missing","depends_on":["unknown"]}, {"description":"self","prompt":"Cycle","depends_on":["self"]}]
+    , 8, false, true);
+    for (r, [_]i64{ 1, 2, 0, 1, 0, 0, 0 }) |actual, want| try std.testing.expectEqual(want, actual.ms);
+    try std.testing.expect(r[2].is_error and r[2].not_started and std.mem.indexOf(u8, r[2].text, "required sibling") != null);
+    for (r[4..]) |rejected| try std.testing.expect(rejected.is_error and rejected.not_started and std.mem.indexOf(u8, rejected.text, "depends_on") != null);
 }

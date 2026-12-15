@@ -94,6 +94,8 @@ jobs:
           python3 scripts/eval/test_tier1_count.py
           python3 scripts/eval/test_process_guard.py
           python3 scripts/test-acp-failure.py
+          python3 scripts/test-operation-replay.py
+          python3 scripts/eval-tier2.py --only alternating-without-progress --port 0
           python3 scripts/regression-release-297.py
           python3 scripts/test-server-retention.py --evidence "$RUNNER_TEMP/server-retention"
           python3 scripts/test-claim-repository.py

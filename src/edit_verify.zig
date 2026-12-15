@@ -42,27 +42,8 @@ pub const verify_read_cap: usize = 16 * 1024 * 1024;
 /// exact shape of #337. Production leaves it at `zigpatch` on PATH.
 pub var companion_bin: []const u8 = "zigpatch";
 
-// --- same-file write serialization ---------------------------------------
-
-/// Striped write locks for the file-mutating tools. edit_file/write_file calls
-/// issued in ONE assistant message run CONCURRENTLY — agent_tools.zig fans
-/// them out with `io.async` and joins the futures afterwards — so two edits to
-/// the same file could interleave read → splice → write and silently drop one
-/// of them (#337 repro C: "both report success, only one persists"). Hashing
-/// the resolved path onto a stripe serializes exactly those: same file, one
-/// writer at a time. Different files usually land on different stripes and
-/// still run in parallel, and a hash collision costs a little serialization,
-/// never correctness. `Io.Mutex` rather than `std.Thread.Mutex` because the
-/// waiter parks through `io`, so it is correct on a fiber-backed Io too.
-var write_locks: [16]Io.Mutex = @splat(.init);
-
-/// Take the write lock covering `resolved`. The caller must `unlock(io)` it.
-pub fn lockPath(io: Io, resolved: []const u8) *Io.Mutex {
-    const idx: usize = @intCast(std.hash.Wyhash.hash(0, resolved) % write_locks.len);
-    const lock = &write_locks[idx];
-    lock.lockUncancelable(io);
-    return lock;
-}
+const guard = @import("file_guard.zig");
+pub const lockPath = guard.lockPath;
 
 // --- the verifier ---------------------------------------------------------
 
@@ -165,13 +146,11 @@ fn verifyOnDisk(
         verifyNative(before, after, expected);
 }
 
-/// Has anything touched the file since `prev` was taken? Size or mtime is
-/// enough: an in-place truncate changes the size, an atomic tmp+rename changes
-/// the mtime. A missing baseline (the stat failed) can never claim drift.
+/// Verify the pre-read baseline again before committing. A replacement or
+/// deletion is a change even when a writer preserved size and mtime.
 pub fn drifted(io: Io, resolved: []const u8, prev: ?Io.Dir.Stat) bool {
-    const base = prev orelse return false;
-    const now = Io.Dir.cwd().statFile(io, resolved, .{}) catch return false;
-    return now.size != base.size or now.mtime.nanoseconds != base.mtime.nanoseconds;
+    const now = Io.Dir.cwd().statFile(io, resolved, .{}) catch null;
+    return if (prev) |base| !guard.Version.of(base).matches(now) else now != null;
 }
 
 // --- the edit_file tool ---------------------------------------------------
@@ -203,20 +182,19 @@ pub fn applyEdit(ctx: ToolCtx, path: []const u8, resolved: []const u8, old: []co
     const gpa = ctx.gpa;
     const io = ctx.io;
 
-    const lock = lockPath(io, resolved);
+    const lock = guard.acquire(io, resolved);
     defer lock.unlock(io);
 
     var attempt: u8 = 0;
     while (true) : (attempt += 1) {
+        // #179: mode preservation and drift detection both need the pre-read stat.
+        const prev_stat = Io.Dir.cwd().statFile(io, resolved, .{}) catch null;
+        if (try lock.check(ctx, path, prev_stat, .edit)) |refused| return refused;
         const data = Io.Dir.cwd().readFileAlloc(io, resolved, gpa, .limited(edit_read_cap)) catch |err| {
             if (fsErrorText(gpa, .edit, path, err)) |t| return .{ .text = t, .is_error = true };
             return err;
         };
         defer gpa.free(data);
-        // #179: capture the file's mode now so the atomic rewrite below can't
-        // drop a 0755 executable bit down to the default 0644. Doubles as the
-        // drift baseline.
-        const prev_stat = Io.Dir.cwd().statFile(io, resolved, .{}) catch null;
 
         const span = try @import("edit_match.zig").resolveSpan(gpa, data, old, new);
         defer span.deinit(gpa);
@@ -233,9 +211,11 @@ pub fn applyEdit(ctx: ToolCtx, path: []const u8, resolved: []const u8, old: []co
         const replaced = try gpa.alloc(u8, std.mem.replacementSize(u8, data, span.old, span.new));
         defer gpa.free(replaced);
         _ = std.mem.replace(u8, data, span.old, span.new, replaced);
-        if (attempt == 0 and drifted(io, resolved, prev_stat)) continue;
+        if (drifted(io, resolved, prev_stat)) {
+            if (attempt == 0) continue;
+            return guard.conflict(ctx, path);
+        }
         if (ctx.snapshots) |snaps| if (!ctx.from_sub) snaps.record(path, .{ .content = data });
-        const formatters = @import("formatters.zig");
         if (codedbpro_report.spliceViaDaemon(gpa, ctx, resolved, path, span.old, span.new, count, data.len)) |msg| {
             preserveMode(io, resolved, prev_stat);
             const verdict = verifyOnDisk(gpa, io, resolved, data, replaced, span.old, span.new, true);
@@ -244,7 +224,7 @@ pub fn applyEdit(ctx: ToolCtx, path: []const u8, resolved: []const u8, old: []co
                 return .{ .text = try verdictText(gpa, path, verdict, "codedb-pro"), .is_error = true };
             }
             if (!std.mem.eql(u8, data, replaced)) @import("subagent_changes.zig").note(ctx, resolved);
-            return formatters.finishEdit(ctx, path, resolved, msg, null);
+            return lock.finishEdit(ctx, path, resolved, msg, null);
         }
         zp: {
             const run = runCapped(gpa, io, &.{ companion_bin, resolved, "-p", span.old, "--all", "--content", span.new }, 4096, 4096, 0) catch break :zp;
@@ -262,16 +242,19 @@ pub fn applyEdit(ctx: ToolCtx, path: []const u8, resolved: []const u8, old: []co
                 if (verdict != .ok) return .{ .text = try verdictText(gpa, path, verdict, "zigpatch"), .is_error = true };
                 const msg = try std.fmt.allocPrint(gpa, "replaced {d} occurrence(s) in {s} (zigpatch, verified)", .{ count, path });
                 if (!std.mem.eql(u8, data, replaced)) @import("subagent_changes.zig").note(ctx, resolved);
-                return formatters.finishEdit(ctx, path, resolved, msg, null);
+                return lock.finishEdit(ctx, path, resolved, msg, null);
             }
         }
+        // A declined companion may have taken long enough for an outside
+        // writer to change the source. Never overwrite it with our old draft.
+        if (drifted(io, resolved, prev_stat)) return guard.conflict(ctx, path);
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = resolved, .data = replaced });
         preserveMode(io, resolved, prev_stat); // #179: keep the pre-edit mode
         const verdict = verifyOnDisk(gpa, io, resolved, data, replaced, old, new, false);
         if (verdict != .ok) return .{ .text = try verdictText(gpa, path, verdict, "the write"), .is_error = true };
         if (!std.mem.eql(u8, data, replaced)) @import("subagent_changes.zig").note(ctx, resolved);
         const msg = try std.fmt.allocPrint(gpa, "replaced {d} occurrence(s) in {s} (verified)", .{ count, path });
-        return formatters.finishEdit(ctx, path, resolved, msg, replaced);
+        return lock.finishEdit(ctx, path, resolved, msg, replaced);
     }
 }
 
@@ -542,6 +525,9 @@ test "#337: two edits to one file in the same turn both survive" {
 
     for (0..5) |_| {
         try tmp.dir.writeFile(io, .{ .sub_path = "f.txt", .data = "first\nsecond\n" });
+        // The fixture reset is an outside change: establish a fresh view.
+        const seen = try @import("read_file.zig").read(io, gpa, .cwd(), rel, null, null, null);
+        gpa.free(seen.noteInput(ctx).text);
         // The same fan-out agent_tools.zig uses for a multi-call assistant turn.
         var a = io.async(applyEdit, .{ ctx, rel, rel, "first", "FIRST", false });
         var b = io.async(applyEdit, .{ ctx, rel, rel, "second", "SECOND", false });

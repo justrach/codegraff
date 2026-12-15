@@ -108,6 +108,7 @@ pub fn prepare(ctx: tools.ToolCtx, a: A, v: Value, target: Provider) !Outcome {
     // permits and owner-scoped delivery. Never run shell or group members here.
     const exec = @import("exec.zig");
     const r = if (ctx.prepaid_handoff_wait) exec.execReservedTool(ctx, call) else exec.execTool(ctx, call);
+    @import("operation_journal.zig").delivered(ctx.io, r.journal_op);
     if (r.is_error or r.cancelled) return .{ .stop = r };
     defer ctx.gpa.free(r.text);
     const event = std.json.parseFromSliceLeaky(Value, a, r.text, .{}) catch return stop(ctx, "no ready final; collect existing jobs normally");

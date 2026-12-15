@@ -416,12 +416,10 @@ fn execWorkflowShared(ctx: ToolCtx, input: Value) !ToolOutput {
             // waiting for the phase (and before the retry pass below reruns it).
             wfp.task(ctx.io, arena, run_id, phase_no, i + 1, tasks.len, label, if (out.is_error) "failed" else "completed");
         }
-        // Fan the survivor's result into every slot that collapsed into it, so
-        // the next phase's {{prev}} reads exactly what it would have read. Must
-        // run before the free-defer below, or a collapsed slot would be freed
-        // uninitialized.
+        // A collapsed slot must not launch a second writer in the retry pass.
+        // Initialize it for cleanup; copy the survivor only AFTER retries.
         for (outputs, 0..) |*out, i| if (dup.rep[i] != i) {
-            out.* = .{ .text = gpa.dupe(u8, outputs[dup.rep[i]].text) catch "", .is_error = outputs[dup.rep[i]].is_error };
+            out.* = .{};
         };
         defer for (outputs) |out| gpa.free(out.text);
         wf_tasks += dup.survivors.len;
@@ -465,6 +463,10 @@ fn execWorkflowShared(ctx: ToolCtx, input: Value) !ToolOutput {
                 } else gpa.free(retry.text);
             }
         }
+        for (outputs, 0..) |*out, i| if (dup.rep[i] != i) {
+            const survivor = outputs[dup.rep[i]];
+            out.* = .{ .text = try gpa.dupe(u8, survivor.text), .is_error = survivor.is_error, .cancelled = survivor.cancelled };
+        };
         // Tally this phase's surviving failures into the run total (post-retry,
         // so a recovered task no longer counts). Accumulates across phases, like
         // wf_tasks, for the single end-of-run workflowEvent. phase_failed is the

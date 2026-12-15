@@ -137,6 +137,12 @@ fn onEvent(self: *Agent, event: std.json.Value) !void {
         return;
     }
     if (!complete) return;
+    // Never park the stream reader. Let ordinary batch admission service the
+    // pause after the reply closes; no early dispatch while it is requested.
+    if ((!self.sub and @import("live_control.zig").snapshot().pauseRequested) or @import("agent_interrupt.zig").foregroundInterrupted(self)) {
+        state.barrier = true;
+        return;
+    }
     const args = item.object.get("arguments") orelse {
         state.barrier = true;
         return;

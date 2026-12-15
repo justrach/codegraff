@@ -183,7 +183,7 @@ pub const LiveTurn = struct {
         agent_mod.Agent.prepareRootTurn(); // #753: a prior stream cancel must not steal the continuation
         if (self.inbox) |inbox| {
             if (inbox.permission) |bridge| bridge.begin(self.session_id);
-            inbox.begin();
+            inbox.beginSession(self.session_id, if (self.lifecycle) |turn| turn.journal.lastTurn() else null);
         }
         defer if (self.inbox) |inbox| {
             if (inbox.permission) |bridge| bridge.cancel();

@@ -8,6 +8,7 @@ pub const State = struct {
     csi: [64]u8 = undefined,
     csi_len: usize = 0,
     in_paste: bool = false,
+    pasted_draft: bool = false,
     paste_bytes: usize = 0,
     paste_lines: usize = 0,
     pasted_cr: bool = false,

@@ -4,6 +4,7 @@ const std = @import("std");
 const main_mod = @import("main.zig");
 const repl_glue = @import("repl_glue.zig");
 const state = @import("steer_input_state.zig");
+const control = @import("live_control.zig");
 const style = &@import("ansi.zig").style;
 const console = @import("console.zig");
 const page = std.heap.page_allocator;
@@ -79,6 +80,7 @@ fn feed(bytes: []const u8, echo: bool) bool {
                     const seq = state.scan.csi[0..state.scan.csi_len];
                     if (std.mem.eql(u8, seq, "200~")) {
                         state.scan.in_paste = true;
+                        state.scan.pasted_draft = true;
                         state.scan.paste_bytes = 0;
                         state.scan.paste_lines = 1;
                         state.scan.pasted_cr = false;
@@ -133,6 +135,10 @@ fn normalByte(c: u8, echo: bool) bool {
         }
         return false;
     }
+    if (c == 0x10) {
+        control.ctrlP(echo);
+        return false;
+    }
     if (c == 0x14) {
         main_mod.g_thinking_fold_request.store(true, .monotonic);
         return false;
@@ -179,7 +185,10 @@ fn enter(echo: bool) bool {
     var closing: []const u8 = "";
     var force_buf: [96]u8 = undefined;
     var label: [64]u8 = undefined; // outlives the branch: `closing` may point into it
-    if (main_mod.g_steer_buf.items.len > 0) {
+    defer state.scan.pasted_draft = false;
+    if (!state.scan.pasted_draft and control.inspectInput(main_mod.g_steer_buf.items, echo)) {
+        main_mod.g_steer_buf.clearRetainingCapacity();
+    } else if (main_mod.g_steer_buf.items.len > 0) {
         if (main_mod.g_steer_buf.toOwnedSlice(page)) |text| {
             if (repl_glue.steerFlushRedundant(main_mod.g_steer_queue.items, text)) {
                 page.free(text);

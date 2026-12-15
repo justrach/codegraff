@@ -85,7 +85,7 @@ test {
     _ = cli;
     _ = @import("version_status.zig");
     _ = prompts;
-    _ = session;
+    _ = .{ session, @import("subagent_spawn_job.zig"), @import("operation_journal.zig"), @import("operation_replay.zig"), @import("task_health.zig"), @import("live_control.zig") };
     _ = keys_cli;
     _ = repl_glue;
     _ = vision;
@@ -243,6 +243,7 @@ const startup_timing = @import("startup_timing.zig"); // .shutdown_trace re-expo
 const session_start = @import("session_start.zig");
 const session_run = @import("session_run.zig");
 pub fn main(init: std.process.Init) !void {
+    if (try @import("operation_replay.zig").maybeRun(init)) return;
     if (comptime !@import("build_options").minimal) if (try @import("roster_grid_cli.zig").maybeRun(init)) return;
     if ((comptime @import("build_options").acp) and init.environ_map.get("GRAFF_AGENT_OBSERVER") != null) return @import("acp_agents.zig").run(init);
     if (try @import("external_tui.zig").maybeRun(init)) return;
@@ -252,11 +253,10 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     defer @import("session_writer.zig").stop();
     const arena = init.arena.allocator();
-    // #122: raise the open-file soft limit to the OS hard cap (Darwin defaults to 256) to avoid ProcessFdQuotaExceeded during parallel tools.
     std.process.raiseFileDescriptorLimit();
     @import("term_sender.zig").install(); // a SIGTERM names its sender on stderr
-    // #124: a per-turn scratch arena for the root agent's transient parse garbage,
-    // reset each request() so a long REPL/--json/serve session's RSS stays flat.
+    try @import("operation_journal.zig").configure(init);
+    defer @import("operation_journal.zig").close(io);
     var scratch_state = std.heap.ArenaAllocator.init(gpa);
     defer scratch_state.deinit();
     var session_state = std.heap.ArenaAllocator.init(gpa);

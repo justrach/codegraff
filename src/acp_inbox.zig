@@ -6,6 +6,7 @@ const Agent = @import("agent.zig").Agent;
 const proto = @import("acp_protocol.zig");
 const cancel_source = @import("cancel_source.zig");
 const acp_ask = @import("acp_ask.zig");
+const control = @import("live_control.zig");
 const stdin_line = @import("stdin_line.zig");
 
 test {
@@ -50,6 +51,10 @@ pub const Inbox = struct {
     lines: std.ArrayList([]u8) = .empty,
     eof: std.atomic.Value(bool) = .init(false),
     session_id: ?[]u8 = null,
+    // Borrow the dispatcher's validated session, not a queued prompt's ID.
+    live_session: ?[]const u8 = null,
+    live_turn_id: ?[]const u8 = null,
+    control_out: ?*Io.Writer = null,
     cancelled: bool = false,
     /// Who the pending cancel came from (#1611).
     cancel_kind: cancel_source.Source = .acp_cancel,
@@ -174,8 +179,15 @@ pub const Inbox = struct {
 
     /// Called after prepareRootTurn, under the same lock as incoming cancel.
     pub fn begin(self: *Inbox) void {
+        self.beginSession(null, null);
+    }
+
+    pub fn beginSession(self: *Inbox, session: ?[]const u8, turn_id: ?[]const u8) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        self.live_session = session;
+        self.live_turn_id = turn_id;
+        if (session != null) control.begin(.acp);
         self.active = true;
         if (self.cancelled) cancel_source.cancel(self.cancel_kind);
     }
@@ -184,6 +196,9 @@ pub const Inbox = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         self.active = false;
+        if (self.live_session != null) control.end();
+        self.live_session = null;
+        self.live_turn_id = null;
         self.cancelled = false;
         if (self.session_id) |sid| self.gpa.free(sid);
         self.session_id = null;
@@ -298,18 +313,34 @@ pub const Inbox = struct {
                 const value = params.object.get("sessionId") orelse break :blk null;
                 break :blk if (value == .string) value.string else null;
             };
+            if (self.live_session) |current| {
+                if (self.control_out) |out| {
+                    if (control.isControl(r.method)) {
+                        try control.rpc(out, r, current, true, self.live_turn_id);
+                        return out.flush();
+                    }
+                    // A client using a request instead of the usual cancel
+                    // notification must not deadlock behind a parked turn.
+                    if (r.id != null and std.mem.eql(u8, r.method, "session/cancel")) {
+                        if (sid == null) {
+                            try proto.writeError(out, r.id, proto.err_invalid_params, "Invalid session ID");
+                        } else if (!std.mem.eql(u8, sid.?, current)) {
+                            try proto.writeUnknownSession(out, r.id, sid.?);
+                        } else {
+                            self.cancelLive(cancel_source.fromAcp(r.params));
+                            try proto.writeResult(out, r.id, struct {}{});
+                        }
+                        return out.flush();
+                    }
+                }
+            }
             // v2 session/close cancels like session/cancel, then still queues
             // so dispatch answers it once the turn has unwound.
             const closing = std.mem.eql(u8, r.method, "session/close");
             if ((std.mem.eql(u8, r.method, "session/cancel") and r.id == null) or closing) {
-                if (self.session_id) |current| {
-                    if (sid == null or std.mem.eql(u8, sid.?, current)) {
-                        self.cancelled = true;
-                        self.cancel_kind = if (closing) .acp_client else cancel_source.fromAcp(r.params);
-                        if (self.active) cancel_source.cancel(self.cancel_kind);
-                        acp_ask.cancelIfWaiting();
-                        if (self.permission) |bridge| bridge.cancel();
-                    }
+                if (self.live_session orelse self.session_id) |current| {
+                    if (sid == null or std.mem.eql(u8, sid.?, current))
+                        self.cancelLive(if (closing) .acp_client else cancel_source.fromAcp(r.params));
                 }
                 if (!closing) return;
             }
@@ -339,6 +370,14 @@ pub const Inbox = struct {
         self.ready.broadcast(self.io);
     }
 
+    fn cancelLive(self: *Inbox, kind: cancel_source.Source) void {
+        self.cancelled = true;
+        self.cancel_kind = kind;
+        if (self.active) cancel_source.cancel(kind);
+        acp_ask.cancelIfWaiting();
+        if (self.permission) |bridge| bridge.cancel();
+    }
+
     fn pump(self: *Inbox) void {
         while (true) {
             // Not takeDelimiter: a prompt with an attachment outgrows the stdin
@@ -354,6 +393,9 @@ pub const Inbox = struct {
         }
         self.mutex.lockUncancelable(self.io);
         self.eof.store(true, .monotonic);
+        // No future input can release the gate. Don't let a disconnect run
+        // an approved-but-paused operation, or cancel ordinary piped turns.
+        if (self.live_session != null and control.snapshot().pauseRequested) self.cancelLive(.acp_client);
         if (self.permission) |bridge| bridge.cancel();
         self.ready.broadcast(self.io);
         self.mutex.unlock(self.io);
@@ -387,106 +429,40 @@ pub const Inbox = struct {
     }
 };
 
-test "ACP cancel interrupts active turn and does not cancel its successor" {
-    var reader: Io.Reader = .fixed("");
-    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
-    defer inbox.deinit();
-    defer Agent.esc_cancel.store(false, .release);
-    try inbox.accept("{\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\"}}");
-    Agent.esc_cancel.store(false, .release);
-    inbox.begin();
-    try inbox.accept("{\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"other\"}}");
-    try std.testing.expect(!Agent.esc_cancel.load(.acquire));
-    try inbox.accept("{\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s\"}}");
-    try std.testing.expect(Agent.esc_cancel.load(.acquire));
-    inbox.end();
-    Agent.esc_cancel.store(false, .release);
-    try inbox.accept("{\"method\":\"session/cancel\"}");
-    inbox.begin();
-    try std.testing.expect(!Agent.esc_cancel.load(.acquire));
-}
-
-test "#1611 ACP lifecycle close and explicit Stop retain different cancellation sources" {
-    var reader: Io.Reader = .fixed("");
-    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
-    defer inbox.deinit();
-    defer cancel_source.clear();
-    try inbox.accept("{\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\"}}");
-    inbox.begin();
-    try inbox.accept("{\"id\":9,\"method\":\"session/close\",\"params\":{\"sessionId\":\"s\"}}");
-    try std.testing.expect(Agent.esc_cancel.load(.acquire));
-    try std.testing.expectEqual(cancel_source.Source.acp_client, cancel_source.take(null));
-    inbox.end();
-
+test "ACP live control v1 and v2 bypass the prompt queue, respect session and deny on EOF" {
+    const v2 = @import("acp_v2.zig");
+    defer v2.resetForTest();
     cancel_source.clear();
-    try inbox.accept("{\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\"}}");
-    inbox.begin();
-    try inbox.accept("{\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s\",\"_meta\":{\"graff/cancelSource\":\"user\"}}}");
-    try std.testing.expect(Agent.esc_cancel.load(.acquire));
-    try std.testing.expectEqual(cancel_source.Source.acp_cancel, cancel_source.take(null));
-}
-
-test "session/answer fills the ask mailbox without queueing a line" {
-    acp_ask.attach(std.testing.io, std.testing.allocator);
-    defer acp_ask.detach();
-    var reader: Io.Reader = .fixed("");
-    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
-    defer inbox.deinit();
-    try inbox.accept("{\"method\":\"session/answer\",\"params\":{\"text\":\"pill\",\"cancelled\":false}}");
-    try std.testing.expectEqual(@as(usize, 0), inbox.lines.items.len);
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const got = try acp_ask.wait(arena_state.allocator());
-    try std.testing.expectEqualStrings("pill", got.text);
-}
-
-test "session/answer ignores an empty non-cancelled reply" {
-    acp_ask.attach(std.testing.io, std.testing.allocator);
-    defer acp_ask.detach();
-    var reader: Io.Reader = .fixed("");
-    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
-    defer inbox.deinit();
-    try inbox.accept("{\"method\":\"session/answer\",\"params\":{\"text\":\"\",\"cancelled\":false}}");
-    try std.testing.expect(acp_ask.reply("kept", false));
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const got = try acp_ask.wait(arena_state.allocator());
-    try std.testing.expectEqualStrings("kept", got.text);
-}
-
-test "ACP cancellation before turn setup survives the reset" {
-    var reader: Io.Reader = .fixed("");
-    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
-    defer inbox.deinit();
-    defer Agent.esc_cancel.store(false, .release);
-    try inbox.accept("{\"method\":\"session/prompt\"}");
-    try inbox.accept("{\"method\":\"session/cancel\"}");
-    Agent.esc_cancel.store(false, .release);
-    inbox.begin();
-    try std.testing.expect(Agent.esc_cancel.load(.acquire));
-}
-
-test "#1007 wait prefers a queued line over a poll tick" {
-    var reader: Io.Reader = .fixed("");
-    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
-    defer inbox.deinit();
-    inbox.tick = true;
-    try inbox.accept("{\"method\":\"session/prompt\"}");
+    defer cancel_source.clear();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const ev = (try inbox.wait(arena.allocator())) orelse return error.ExpectedLine;
-    try std.testing.expect(ev == .line);
-}
-
-test "#1007 wait returns a tick when idle" {
-    var reader: Io.Reader = .fixed("");
-    var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader };
-    defer inbox.deinit();
-    inbox.tick = true;
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const ev = (try inbox.wait(arena.allocator())) orelse return error.ExpectedTick;
-    try std.testing.expect(ev == .tick);
+    v2.gate = true;
+    for ([_][]const u8{ "1", "2" }) |version| {
+        const init = try std.fmt.allocPrint(arena.allocator(), "{{\"protocolVersion\":{s}}}", .{version});
+        v2.negotiate(try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), init, .{}), 0);
+        var reader: Io.Reader = .fixed("");
+        var out: Io.Writer.Allocating = .init(arena.allocator());
+        var inbox: Inbox = .{ .gpa = std.testing.allocator, .io = std.testing.io, .reader = &reader, .control_out = &out.writer };
+        defer inbox.deinit();
+        inbox.beginSession("s", "current");
+        defer inbox.end();
+        try inbox.accept("{\"id\":1,\"method\":\"graff/pause\",\"params\":{\"sessionId\":\"other\"}}");
+        try std.testing.expect(!control.snapshot().pauseRequested);
+        try inbox.accept("{\"id\":5,\"method\":\"graff/pause\",\"params\":{\"sessionId\":\"s\",\"expectedTurnId\":\"old\"}}");
+        try std.testing.expect(!control.snapshot().pauseRequested);
+        try std.testing.expect(std.mem.indexOf(u8, out.written(), "StaleTurn") != null);
+        const pause_request = "{\"id\":2,\"method\":\"graff/pause\",\"params\":{\"sessionId\":\"s\",\"expectedTurnId\":\"current\"}}";
+        try inbox.accept(pause_request);
+        try inbox.accept("{\"id\":3,\"method\":\"graff/checkpoint\",\"params\":{\"sessionId\":\"s\"}}");
+        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, out.written(), "\"state\":\"pause_requested\""));
+        try inbox.accept("{\"id\":4,\"method\":\"graff/resume\",\"params\":{\"sessionId\":\"s\"}}");
+        try std.testing.expect(!control.snapshot().pauseRequested and inbox.lines.items.len == 0);
+        try inbox.accept(pause_request);
+        inbox.pump();
+        try std.testing.expect(Agent.esc_cancel.load(.acquire));
+        try std.testing.expectEqual(cancel_source.Source.acp_client, cancel_source.take(null));
+        cancel_source.clear();
+    }
 }
 
 test "session config selection during a turn queues an ordinary request without steering" {

@@ -21,6 +21,7 @@ const fleet = @import("fleet.zig");
 const jobs = @import("jobs.zig");
 const session = @import("session.zig");
 const repl_glue = @import("repl_glue.zig");
+const control = @import("live_control.zig");
 const goal_state = @import("goal_state.zig");
 const goal_flow = @import("goal_flow.zig");
 const goal_pacing = @import("goal_pacing.zig");
@@ -114,7 +115,7 @@ pub fn run(ctx: *Ctx) !void {
         recap_jobs.poll(ctx);
         const line = std.mem.trim(u8, raw_line, " \t\r");
         if (line_repl_disclosure.handleInput(ctx.root.io, ctx.out, line)) continue;
-        if (ctx.interactive and !main_mod.json_mode and try recovery.command(ctx, line)) continue;
+        if (ctx.interactive and !main_mod.json_mode and try control.command(&recovery, ctx, line)) continue;
         // `/goal [30m] <objective>` adopts the objective and starts ONE autonomous run: the
         // plan-act-verify machine, its controller and an optional wall clock. A continuation
         // turn stays in its run (goal_pacing.autonomousFromLine).
@@ -134,15 +135,14 @@ pub fn run(ctx: *Ctx) !void {
         if (!main_mod.json_mode and repl_glue.isSlashCommandLine(line) and auto == null and review_prompt == null and slash_turn == null) {
             // Bare "/" on a TTY: open the filterable command menu.
             if (ctx.interactive and line.len == 1) {
-                if (pickers.listPicker(ctx.root, ctx.arena, ctx.out, "Command ›", &pickers.command_menu)) |idx| {
-                    try main_mod.handleCommand(ctx.root, ctx.keys, ctx.arena, pickers.command_menu[idx].name, ctx.out);
-                }
+                const idx = pickers.listPicker(ctx.root, ctx.arena, ctx.out, "Command ›", &pickers.command_menu) orelse continue;
+                const name = pickers.command_menu[idx].name;
+                if (!try control.command(&recovery, ctx, name)) try main_mod.handleCommand(ctx.root, ctx.keys, ctx.arena, name, ctx.out);
                 continue;
             }
             try main_mod.handleCommand(ctx.root, ctx.keys, ctx.arena, line, ctx.out);
             continue;
         }
-
         // /goal <objective>: adopt the standing goal first (handleCommand sets
         // root.goal, saves, prints), then run it on the autonomous machine below.
         if (auto) |a| if (a.goal_line) |gl| try main_mod.handleCommand(ctx.root, ctx.keys, ctx.arena, gl, ctx.out);
@@ -426,7 +426,7 @@ pub fn run(ctx: *Ctx) !void {
         const turn_before = mainloop_trace.begin(ctx.root, ctx.io);
         mainloop_trace.recordLive(ctx.root, base_msg, turn_id, prev_turn_id);
         const turn_started = Io.Timestamp.now(ctx.io, .awake);
-        const turn_result = recovery.runTurn(ctx, ultracode_msg.text);
+        const turn_result = control.runTerminal(&recovery, ctx, ultracode_msg.text);
         if (main_mod.json_mode) json_inbox.endTurn();
         // Reuse one full-history scan for trace, terminal event, and compaction.
         const post_turn_context_tokens = ctx.root.effectiveContextTokens();

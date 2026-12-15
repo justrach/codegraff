@@ -98,8 +98,7 @@ pub const Agent = struct {
     codex_ws_opened_ms: i64 = 0, // first connect time; xAI/codex WS hard-cap is 25 minutes
     ix_chain: @import("interactions_chain.zig").Chain = .{}, // Interactions previous_interaction_id chain (interactions_chain.zig)
     sub: bool,
-    /// Omit the tools field entirely. Variant judges score the supplied excerpt;
-    /// they must not re-read the workspace or receive optional worker tools.
+    /// Omit tools entirely: variant judges must score only the supplied excerpt.
     text_only: bool = false,
     synthesis: @import("workflow_synthesis.zig").State = .{},
     read_only: bool = false, // informational child: reads kept, writes refused (#1360, agent_tool_gate)
@@ -129,6 +128,7 @@ pub const Agent = struct {
     tool_calls_this_turn: u64 = 0,
     read_miss: @import("read_miss.zig").Tracker = .{}, // #1116: same-prefix / incrementing read_file misses
     tool_repeat: @import("tool_repeat.zig").Tracker = .{}, // #1706: identical batches in a row end the turn
+    health: @import("task_health.zig").State = .{},
     model_calls_this_turn: u64 = 0,
     handle_note_shown: bool = false, // #541: the handle-protocol lesson rides this agent's FIRST handle, once
     seen_tool_keys: std.ArrayList([]const u8) = .empty, // root-only per-turn dedupe keys

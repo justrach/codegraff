@@ -87,9 +87,27 @@ pub fn execTool(ctx: ToolCtx, call: ToolCall) ToolOutput {
     return execReservedTool(ctx, call);
 }
 
-/// A batch pre-reserves each member's tool budget. Dispatch still evaluates
-/// its effective input against the same hard policy, hooks and tool gates.
+/// A batch pre-reserves each member's tool budget, not its execution evidence.
 pub fn execReservedTool(ctx: ToolCtx, call: ToolCall) ToolOutput {
+    const journal = @import("operation_journal.zig");
+    if (ctx.owner_collects and !ctx.from_sub and main_mod.Agent.esc_cancel.load(.acquire)) return .{
+        .text = ctx.gpa.dupe(u8, @import("agent_tool_batch.zig").skipped_text) catch &.{},
+        .not_started = true,
+        .is_error = true,
+        .cancelled = true,
+    };
+    const op = journal.start(ctx, call) catch return .{
+        .text = ctx.gpa.dupe(u8, "execution journal unavailable; tool not started") catch &.{},
+        .not_started = true,
+        .is_error = true,
+    };
+    var result = dispatch(ctx, call);
+    journal.observed(ctx.io, op, result);
+    if (ctx.owner_collects and !ctx.rlm_host) result.journal_op = op else journal.delivered(ctx.io, op);
+    return result;
+}
+
+fn dispatch(ctx: ToolCtx, call: ToolCall) ToolOutput {
     const t0: Io.Timestamp = .now(ctx.io, .awake);
     // #255: reserved before any gate/dispatch runs so tool_started/
     // tool_finished bracket the whole call, including a gate denial below.
@@ -321,11 +339,7 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
             if (fsErrorText(gpa, .read, path, err)) |t| return .{ .text = t, .is_error = true };
             return err;
         };
-        switch (outcome) { // ADR 0231: write_file may now replace what the model has seen
-            .text, .truncated, .no_match => write_file.noteKnown(io, resolved),
-            else => {},
-        }
-        return switch (outcome) {
+        return switch (outcome.noteInput(ctx)) {
             .text => |text| .{ .text = text },
             .truncated => |value| blk: {
                 defer gpa.free(value.head);
@@ -376,7 +390,6 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
             break :blk_batch true;
         };
         const out = try if (use_batch) edit_batch.execBatch(ctx, input) else edit_verify.execEdit(ctx, input);
-        if (!out.is_error) write_file.noteInput(ctx, input); // ADR 0231: an edited file may be rewritten
         return out;
     }
     if (std.mem.eql(u8, call.name, "write_file")) return write_file.exec(ctx, input); // ADR 0231

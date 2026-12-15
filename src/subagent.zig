@@ -50,6 +50,8 @@ const orch_rows = @import("orchestration_rows.zig"); // #290: a scored tournamen
 /// instead registers the spawn and returns immediately — see
 /// spawnSubBackground below.
 const spawn_gate = @import("subagent_spawn.zig");
+const writes = @import("subagent_writes.zig");
+const admission = @import("subagent_admission.zig");
 
 pub fn execSubagent(ctx: ToolCtx, input: Value) !ToolOutput {
     const obj = tools.json_args.object(input) orelse return .{ .text = try ctx.gpa.dupe(u8, "subagent: arguments must be a JSON object with a \"prompt\" string"), .is_error = true };
@@ -61,18 +63,24 @@ pub fn execSubagent(ctx: ToolCtx, input: Value) !ToolOutput {
     const label = tools.json_args.str(obj, "description") orelse "subagent";
     const briefed = @import("subagent_brief.zig").fromInput(ctx.gpa, obj);
     defer @import("subagent_brief.zig").release(ctx.gpa, briefed);
-    const prompt = briefed.text;
-    if (prompt.len == 0) return .{ .text = try ctx.gpa.dupe(u8, "subagent: missing required \"prompt\" (a self-contained task)"), .is_error = true };
-    g_agent_jobs.mutex.lockUncancelable(ctx.io);
-    const active = g_agent_jobs.active;
-    g_agent_jobs.mutex.unlock(ctx.io);
+    if (briefed.text.len == 0) return .{ .text = try ctx.gpa.dupe(u8, "subagent: missing required \"prompt\" (a self-contained task)"), .is_error = true };
     // A first-ready dependency frees a source slot before registration rechecks the live cap.
-    if (spawn_gate.refuse(ctx.from_sub, label, prompt, if (obj.contains("after_first")) 0 else active)) |why|
-        return .{ .text = try ctx.gpa.dupe(u8, why), .is_error = true };
+    const live = if (obj.contains("after_first")) 0 else admission.outstanding(ctx.io);
+    if (spawn_gate.refuse(ctx.from_sub, label, briefed.text, live)) |why|
+        return .{ .text = try ctx.gpa.dupe(u8, why), .is_error = true, .not_started = true };
     const sys_override = fleet.resolveOverride(obj);
     const niche = fleet.resolveNiche(obj);
     const isolation = fleet.resolveIsolation(obj);
     const isolation_fallback = fleet.resolveIsolationFallback(obj);
+    if (obj.contains("depends_on") and !ctx.batch_member and (ctx.rlm_host or ctx.call_seq == std.math.maxInt(u32)))
+        return .{ .text = try ctx.gpa.dupe(u8, "subagent: depends_on requires a native tool batch"), .is_error = true, .not_started = true };
+    var source_arena = std.heap.ArenaAllocator.init(ctx.gpa);
+    defer source_arena.deinit();
+    const paths = writes.parse(source_arena.allocator(), obj.get("write_set")) catch |err| switch (err) {
+        error.InvalidWriteSet => return .{ .text = try ctx.gpa.dupe(u8, writes.invalid), .is_error = true, .not_started = true },
+        else => return err,
+    };
+    const prompt = try writes.brief(source_arena.allocator(), niche, isolation, briefed.text, paths);
     // #292: explicit spawn `model`/`tier` > persona frontmatter > the session
     // default (--subagent-model / the #291 ladder), resolved provider-locally.
     const base = childProvider(ctx.provider, ctx.subagent_provider, ctx.subagent_cross_provider);
@@ -84,8 +92,6 @@ pub fn execSubagent(ctx: ToolCtx, input: Value) !ToolOutput {
     if (ask.blocked) return .{ .text = try vision_ask.blockMessage(ctx.gpa, ask), .is_error = true };
     // ADR 0232: the child sees the user's request and runs at its parent's effort unless pinned.
     const effort = @import("subagent_fork.zig").effort(ctx.parent_effort, ask.pin.effort, ask.pin.provider orelse base);
-    var source_arena = std.heap.ArenaAllocator.init(ctx.gpa);
-    defer source_arena.deinit();
     var forked = ctx;
     forked.worker_read_files = @import("worker_resume_reads.zig").fromInput(source_arena.allocator(), obj) catch return .{ .text = try ctx.gpa.dupe(u8, @import("worker_resume_reads.zig").invalid_list), .is_error = true };
     const service_tier = @import("service_tier.zig");
@@ -101,23 +107,26 @@ pub fn execSubagent(ctx: ToolCtx, input: Value) !ToolOutput {
     forked.parent_task = try @import("subagent_fork.zig").task(ctx.gpa, ctx.parent_messages);
     defer ctx.gpa.free(forked.parent_task);
     const keep = tools.json_args.flag(input, "retained");
-    // Interactive roots default to detached workers, but an explicit false
-    // asks for a foreground child that completes within this prompt turn.
-    const explicit_foreground = switch (obj.get("run_in_background") orelse .null) {
-        .bool => |value| !value,
-        else => false,
-    };
-    if ((ctx.interactive_children and !explicit_foreground) or tools.json_args.flag(input, "run_in_background")) {
+    if (spawn_gate.detached(ctx.interactive_children, input)) {
         var child = forked;
         child.early_findings = early == .bool and early.bool;
         child.explicit_background = tools.json_args.flag(input, "run_in_background");
         if (keep) child.retained_worker = try @import("subagent_retained.zig").create(ctx, label);
         errdefer if (keep) child.retained_worker.?.deinit(ctx.gpa, ctx.io);
-        const out = try @import("subagent_spawn_job.zig").spawnChecked(child, label, prompt, sys_override, niche, isolation, isolation_fallback, ask.pin.provider, effort, ask);
+        const deps = if (ctx.batch_member) obj.get("depends_on") else null;
+        const out = @import("subagent_spawn_job.zig").spawnChecked(child, label, prompt, sys_override, niche, isolation, isolation_fallback, ask.pin.provider, effort, ask, paths, deps) catch |err| {
+            if (err != error.TooManyLiveAgents) return err;
+            if (keep) child.retained_worker.?.deinit(ctx.gpa, ctx.io);
+            var result = failure(ctx.gpa, err);
+            result.not_started = true;
+            return result;
+        };
         @import("worker_handoff.zig").registered(child, out.background_agent_id);
         return out;
     }
     if (early == .bool and early.bool) return .{ .text = try ctx.gpa.dupe(u8, "subagent: early_findings needs a background job; set run_in_background:true or omit early_findings"), .is_error = true };
+    const slot = try admission.acquire(ctx, writes.Claim.init(ctx.agent_cwd, niche, isolation, isolation_fallback, prompt, paths));
+    defer admission.release(ctx, slot);
     const run = if (keep)
         try @import("subagent_resume.zig").foreground(forked, label, prompt, sys_override, niche, isolation, isolation_fallback, ask.pin.provider, effort)
     else
@@ -191,6 +200,10 @@ pub const AgentJob = struct {
     notified: bool = false,
     admitted: bool = false,
     changes: @import("subagent_changes.zig").Changes = .{},
+    claim: writes.Claim = .{},
+    width: u32 = spawn_gate.max_live,
+    prerequisites: []const u32 = &.{},
+    dependency_failed: bool = false,
     done: bool = false,
     feedback: @import("subagent_feedback.zig").Inbox = .{},
     mailbox: @import("worker_events.zig").Mailbox = .{},
@@ -204,6 +217,7 @@ pub const AgentJob = struct {
 pub const AgentJobs = struct {
     mutex: Io.Mutex = .init,
     list: std.ArrayList(*AgentJob) = .empty,
+    foreground: admission.Slots = admission.empty,
     active: u32 = 0, // admitted and not yet done
     next_id: u32 = 1,
     event_seq: u64 = 0,
@@ -217,22 +231,8 @@ pub const AgentJobs = struct {
 
 pub var g_agent_jobs: AgentJobs = .{};
 
-/// Pure admission step: pop the oldest not-yet-admitted job and mark it
-/// admitted (bumping `active`), or return null when the cap is full or
-/// nothing is queued. No Io — callers hold AgentJobs.mutex around it; kept
-/// separate so the queue-not-fail contract (design point 6) is unit-testable
-/// without a real Io/thread pool.
-pub fn admitOneLocked(registry: *AgentJobs) ?*AgentJob {
-    if (registry.active >= max_concurrent_background_agents) return null;
-    for (registry.list.items) |j| {
-        if (!j.admitted and !j.done) {
-            j.admitted = true;
-            registry.active += 1;
-            return j;
-        }
-    }
-    return null;
-}
+/// FIFO among eligible jobs; overlapping claims also wait for earlier queued jobs.
+pub const admitOneLocked = admission.admitOneLocked;
 
 /// Drain admittable jobs, launching each via io.concurrent. Called right
 /// after a spawn (start immediately if there's room) and at the end of
@@ -242,17 +242,15 @@ pub fn admitOneLocked(registry: *AgentJobs) ?*AgentJob {
 pub fn admitNext(gpa: Allocator, io: Io) void {
     while (true) {
         g_agent_jobs.mutex.lockUncancelable(io);
-        const job = admitOneLocked(&g_agent_jobs);
-        g_agent_jobs.mutex.unlock(io);
-        const j = job orelse return;
+        defer g_agent_jobs.mutex.unlock(io);
+        // Publish the future before reap can observe an admitted job.
+        const j = admitOneLocked(&g_agent_jobs) orelse return;
         j.future = io.concurrent(agentJobPump, .{ j, gpa, io }) catch {
             // Pool has no spare concurrency right now — un-admit and stop;
             // the next spawn or completion retries (#276 P0-3 design point
             // 6: queue rather than fail — never surfaced to the model).
-            g_agent_jobs.mutex.lockUncancelable(io);
             j.admitted = false;
             g_agent_jobs.active -= 1;
-            g_agent_jobs.mutex.unlock(io);
             return;
         };
     }
@@ -322,6 +320,10 @@ pub fn agentOutput(gpa: Allocator, io: Io, id: u32, wait_ms: u64) !ToolOutput {
         if (job.done or waited >= deadline) {
             defer g_agent_jobs.mutex.unlock(io);
             const text = try agentStatusTextLabeled(gpa, id, job.label, job.done, job.is_error, job.usage, job.result);
+            if (!job.done and !job.admitted) {
+                defer gpa.free(text);
+                return .{ .text = try std.fmt.allocPrint(gpa, "{s} [queued for worker slot, dependency or shared write claim]", .{text}) };
+            }
             const is_err = job.done and job.is_error;
             if (job.done) job.notified = true;
             return .{ .text = text, .is_error = is_err };
@@ -397,6 +399,8 @@ pub fn workflowRetryTask(ctx: ToolCtx, label: []const u8, prompt: []const u8, sy
 }
 
 pub fn runWorkflow(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: []const u8, system: ?[]const u8, niche: []const u8, isolation: Isolation, fallback: bool, seat: ?Provider) !SubRun {
+    const slot = try admission.acquire(ctx, writes.Claim.init(ctx.agent_cwd, niche, isolation, fallback, prompt, &.{}));
+    defer admission.release(ctx, slot);
     if (ctx.retain_children) return @import("subagent_resume.zig").foregroundKind(ctx, kind, label, prompt, system, niche, isolation, fallback, seat, null);
     return runSub(ctx, kind, label, prompt, system, niche, isolation, fallback, seat, null);
 }
