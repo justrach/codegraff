@@ -1,6 +1,6 @@
 //! Cooperative worker write claims, not filesystem permissions. Match entire
 //! path components and fold ASCII case conservatively on case-insensitive trees.
-//! Undeclared shared writers need exclusive access. A strict worktree cannot
+//! Legacy unscoped workers may exchange findings concurrently. A worktree cannot
 //! write back into the caller tree; an opt-in fallback potentially can.
 const std = @import("std");
 const fleet = @import("fleet.zig");
@@ -8,7 +8,7 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const Paths = []const []const u8;
 
-pub const invalid = "subagent: write_set must list 1–32 literal workspace-relative paths (no absolute paths, '..', backslashes or globs); omit it for exclusive shared writes";
+pub const invalid = "subagent: write_set must list 1–32 literal workspace-relative paths (no absolute paths, '..', backslashes or globs)";
 
 const readOnly = @import("subagent_readonly.zig").decide;
 
@@ -31,7 +31,11 @@ pub const Claim = struct {
             // Separate retained worktrees and pipeline items are independent.
             if (std.fs.path.isAbsolute(left) and std.fs.path.isAbsolute(right) and !std.ascii.eqlIgnoreCase(left, right)) return false;
         };
-        if (a.paths.len == 0 or b.paths.len == 0) return true;
+        // No scope on either side is the legacy event/handoff protocol:
+        // one worker may be waiting on another worker's early finding.
+        // Never serialize that pair. A declared scope still excludes an
+        // unknown writer, and the native stale-version guard applies to both.
+        if (a.paths.len == 0 or b.paths.len == 0) return a.paths.len != b.paths.len;
         for (a.paths) |left| for (b.paths) |right| {
             if (contains(left, right) or contains(right, left)) return true;
         };

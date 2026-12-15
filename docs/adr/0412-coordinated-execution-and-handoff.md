@@ -8,7 +8,7 @@ Serializing file writes cannot protect a worker's earlier read. A batch checkpoi
 
 ## Decision
 
-Coordinate shared workers with optional literal write sets and explicit, earlier foreground prerequisites. Independent jobs may run together. No declared scope means exclusive shared-writer admission. An overlapping assignment waits; an equivalent duplicate is rejected. Isolation remains explicit; never silently share a failed worktree. A scheduling declaration is not an authorization grant. Native files use independent per-worker observations under canonical path stripes; stale writers must read again.
+Coordinate shared workers with optional literal write sets and explicit, earlier foreground prerequisites. Independent jobs may run together. A declared scope excludes unknown shared writers. Two unscoped workers must remain concurrent for early findings and handoffs; native file freshness still applies. An overlapping assignment waits; an equivalent duplicate is rejected. Isolation remains explicit; never silently share a failed worktree. A scheduling declaration is not an authorization grant. Native files use independent per-worker observations under canonical path stripes; stale writers must read again.
 
 Pause only at safe root boundaries; a request is not a confirmed pause. Keep cancellation on the existing path. Record bounded task health separately from messages, invalidate historical verification on restore, and advise rather than driving retries from a heuristic.
 

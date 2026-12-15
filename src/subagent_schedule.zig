@@ -136,12 +136,13 @@ fn prepare(arena: Allocator, row: *Row, input: Value, prior: []const Row, intera
     const brief = @import("subagent_brief.zig").fromInput(arena, obj);
     row.claim = writes.Claim.init(null, fleet.resolveNiche(obj), fleet.resolveIsolation(obj), fleet.resolveIsolationFallback(obj), brief.text, paths);
     for (prior) |other| {
-        if (other.issue != null or !row.claim.conflicts(other.claim)) continue;
-        if (row.prompt.len != 0 and sameWords(row.prompt, other.prompt) and sameWords(row.scope, other.scope)) {
+        if (other.issue != null or !row.claim.writer or !other.claim.writer) continue;
+        const overlap = row.claim.conflicts(other.claim);
+        if ((overlap or (row.claim.paths.len == 0 and other.claim.paths.len == 0)) and row.prompt.len != 0 and sameWords(row.prompt, other.prompt) and sameWords(row.scope, other.scope)) {
             row.issue = .duplicate_assignment;
             return;
         }
-        row.after(other, .overlap);
+        if (overlap) row.after(other, .overlap);
     }
 }
 

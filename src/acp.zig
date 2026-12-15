@@ -570,11 +570,14 @@ test {
     _ = @import("model_maker.zig");
 }
 
-test "ACP advertises the complete REPL command catalog including compact" {
+test "ACP advertises REPL commands except terminal-only checkpoint controls" {
     const catalog = @import("command_catalog.zig").commands;
     const advertised = proto.slashCommands();
-    try std.testing.expectEqual(catalog.len, advertised.len);
-    for (catalog, advertised) |command, exposed| {
-        try std.testing.expectEqualStrings(command.name[1..], exposed.name);
+    try std.testing.expectEqual(catalog.len - 1, advertised.len);
+    var index: usize = 0;
+    for (catalog) |command| {
+        if (std.mem.eql(u8, command.name, "/checkpoint")) continue;
+        try std.testing.expectEqualStrings(command.name[1..], advertised[index].name);
+        index += 1;
     }
 }
