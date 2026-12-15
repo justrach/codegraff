@@ -28,7 +28,25 @@ pub fn shouldStopAfterBatch(calls: []const ToolCall, repair_pending: bool) bool 
     return repair_pending and evalCallIndex(calls) != null;
 }
 
+/// The original eval is still authoritative outside a fingerprintable repo.
+/// Once bound, loss of that evidence must never fall back to a floating pass.
+/// This probe only revokes proof; it never starts a verifier or grants one.
+pub fn checkFreshness(self: *@import("agent.zig").Agent) void {
+    const cmd = self.eval_cmd orelse return;
+    if (!self.eval_verified or self.eval_repair_pending) return;
+    const expected = self.eval_fp orelse return;
+    if (@import("verify_fingerprint.zig").capture(self.gpa, self.io, cmd)) |actual| {
+        if (std.mem.eql(u8, &expected, &actual)) return;
+    }
+    self.eval_verified = false;
+    if (self.tracer) |tr| tr.note("verification", "workspace evidence stale or unavailable");
+}
+
 pub fn toolInvalidatesEval(call: ToolCall) bool {
+    if (std.mem.eql(u8, call.name, "workspace")) {
+        const action = @import("tools.zig").strField(call.input, "action") orelse return false;
+        return std.mem.eql(u8, action, "use") or std.mem.eql(u8, action, "create");
+    }
     if (isMetaName(call.name)) return false;
     if (std.mem.eql(u8, call.name, "read_file") or
         std.mem.eql(u8, call.name, "codedb") or
@@ -55,8 +73,9 @@ pub fn batchBlocksCompletion(calls: []const ToolCall) bool {
 /// succeeded. rlm, subagent and mutating MCP calls still refuse.
 pub fn batchBlocksCompletionFor(calls: []const ToolCall, writes_complete: bool) bool {
     for (calls) |call| {
-        if ((!writes_complete and (std.mem.eql(u8, call.name, "edit_file") or
-            std.mem.eql(u8, call.name, "write_file"))) or
+        if ((isMetaName(call.name) and toolInvalidatesEval(call)) or
+            (!writes_complete and (std.mem.eql(u8, call.name, "edit_file") or
+                std.mem.eql(u8, call.name, "write_file"))) or
             @import("python_repl.zig").isTool(call.name) or
             std.mem.eql(u8, call.name, "rlm") or
             std.mem.eql(u8, call.name, "subagent")) return true;

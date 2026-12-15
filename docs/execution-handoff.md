@@ -5,12 +5,27 @@ Record one process at a time. Pick a **new** file outside the checkout; keep it 
 ```sh
 d=$(mktemp -d)
 GRAFF_JOURNAL="$d/run.jsonl" graff
+graff recover "$d/run.jsonl"
 graff replay "$d/run.jsonl"
 graff replay "$d/run.jsonl" --json > "$d/handoff.json"
 graff replay "$d/run.jsonl" --issue > "$d/draft.md"
 ```
 
 The same environment switch works for `graff acp` and `graff -p`. An existing path fails closed. Recording is opt-in, synchronous, and local. Keep the journal outside source control. Use a fresh filename per invocation, including independent nested CLI launches. Delete recordings when no longer needed. Replay reads up to 64 MiB per file; it refuses bad versions, gaps, invalid transitions and malformed complete rows. An incomplete last line is flagged and ignored. A running process may still be changing the file: recheck after it exits.
+
+## Continue after an interruption
+
+`graff recover FILE` prints a read-only checklist. With `--json`, `preserve` lists results collected at the tool boundary (including failures); `reconcile` lists unresolved steps, including missing acknowledgements, open worker turns, detached launches and refused dependencies. They can overlap. Collection does not guarantee the result reached a session save. For a native `write_file`, use `graff recover FILE --check-write OP PATH` to compare an explicit file to the requested bytes. A match alone cannot tell who wrote it.
+
+1. Check that the original process is no longer working. Inspect the actual files, jobs and external state for uncertain effects. Keep confirmed work; don't rerun the whole batch.
+2. Find the matching session in `/sessions`, then `graff --resume NAME` or load it in ACP. Check the workspace and saved results. The journal deliberately has no session identifier. It cannot restore a lost transcript or merge worktrees.
+3. Give a new instruction for the remaining work. If loading the conversation repaired missing tool results, the next request gets a one-time count of interrupted reads and uncertain effects. Loading never runs a tool. Recheck any previous verification.
+
+## Completion and retries
+
+With `--eval`, a plain final without a current pass gets one reminder when budget permits. If proof is still missing, a one-shot run exits unfinished (2). In a fingerprintable Git checkout, completion rechecks the verifier command, HEAD, worktree root, diff and untracked file contents against the pre-eval snapshot. A mismatch or loss of that snapshot requires a new pass. Keep build products ignored; an eval that changes unignored inputs can invalidate itself. This is a bounded check, not a filesystem lock. Ignored inputs are not covered. Without an initial fingerprint, the existing tool-based invalidation rules still apply.
+
+If two distinct single-tool actions fail in exactly the same alternation twice, the engine withholds the next identical proposal and asks for a different step. Proposing either one again immediately stops the loop. A new approach, changed evidence, parallel batches and pending jobs break the sequence. This guard does not rerun commands or trigger speculative repairs.
 
 ## Hand off to a teammate or another agent
 
@@ -36,10 +51,12 @@ Submit separate sibling `subagent` calls in one assistant tool batch. For exampl
 ```json
 [
   {"description":"Parser","prompt":"Fix parser","isolation":"shared_cwd","write_set":["src/parser"],"run_in_background":false},
-  {"description":"Docs","prompt":"Update usage","isolation":"shared_cwd","write_set":["docs"]},
-  {"description":"Tests","prompt":"Add parser tests","isolation":"shared_cwd","write_set":["tests/parser"],"depends_on":["Parser"]}
+  {"description":"Docs","prompt":"Update usage","isolation":"shared_cwd","write_set":["docs"],"run_in_background":false},
+  {"description":"Tests","prompt":"Add parser tests","isolation":"shared_cwd","write_set":["tests/parser"],"depends_on":["Parser"],"run_in_background":false}
 ]
 ```
+
+In a parallel batch of foreground workers like this one, `Tests` can start as soon as `Parser` succeeds and capacity is available, even while `Docs` is still running. The journal's planned `wave` is not a barrier. Results stay in call order. Mixed, serial and background batches retain their existing scheduling rules.
 
 Use 1–32 literal relative paths. Overlapping shared scopes serialize. A declared scope also excludes unscoped shared writers. Two unscoped workers can still exchange findings concurrently; the stale-write guard applies. Duplicate writable briefs with overlapping or both unspecified scopes are rejected. For separate calls, prerequisites must be earlier, unambiguous foreground siblings. Inside a `tasks` array, use descriptions of earlier tasks; the scheduler waits for successful completion, not just registration. A denied, failed, cancelled or pending prerequisite cannot satisfy the dependency. A completed worktree worker does not merge its branch for you. Prefer separate worktrees for broad changes, unrestricted shell work or tools that write outside their declared scope. Declarations are cooperative. The native guard checks per-worker observations under canonical path locks, not hard-link aliases, shell programs or other processes. External metadata drift detection is best effort. On `write conflict:`, read again and reconcile; `replace: true` cannot bypass a stale observation.
 
@@ -51,4 +68,4 @@ Line REPL: `/checkpoint on`, Ctrl-P to request/withdraw pause or resume, `/check
 
 ## Offline checks
 
-`python3 scripts/test-operation-replay.py --rounds 20 --enforce-targets` uses a temporary local provider and the built binary. It exercises concurrent workers, rejection and prerequisites, both ACP versions, pause acknowledgement, cancellation and recovery by reading a journal after killing a process mid-command. Timings measure those specific operations, not model speed, production latency or full conversation restoration. The seeded Zig test separately exercises 10,000 event schedules in the reducer, not 10,000 processes.
+`python3 scripts/test-ready-workers.py` holds an unrelated worker until a dependency chain finishes. `python3 scripts/test-operation-replay.py --rounds 20 --enforce-targets` uses a temporary local provider and the built binary. It exercises concurrent workers, rejection and prerequisites, both ACP versions, pause acknowledgement, cancellation and recovery by reading a journal after killing a process mid-command. Timings measure those specific operations, not model speed, production latency or full conversation restoration. The seeded Zig test separately exercises 10,000 event schedules in the reducer, not 10,000 processes.

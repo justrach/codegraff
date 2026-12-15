@@ -148,10 +148,9 @@ pub fn runEval(self: *Agent, note: []const u8) !ExecResult {
     const met = if (combined) |s| s >= target_f else false;
     self.eval_repair_pending = exit_code != 0 or !met;
     self.eval_verified = !self.eval_repair_pending;
-    // #412: a RED remembers the tree it failed on, so the next eval over that
-    // same tree is skipped; a green forgets it, because the next RED must be
-    // measured against its own tree and never against a stale one.
-    self.eval_fp = if (self.eval_repair_pending) tree_fp else null;
+    // Only a RED can suppress a retry. Keep the pre-run identity for a green
+    // too: the verifier or another writer can change the checkout mid-run.
+    self.eval_fp = tree_fp;
     const eval_out: []const u8 = if (run.stderr.len == 0)
         run.stdout
     else if (run.stdout.len == 0)

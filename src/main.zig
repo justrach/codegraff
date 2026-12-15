@@ -85,7 +85,7 @@ test {
     _ = cli;
     _ = @import("version_status.zig");
     _ = prompts;
-    _ = .{ session, @import("subagent_spawn_job.zig"), @import("operation_journal.zig"), @import("operation_replay.zig"), @import("task_health.zig"), @import("live_control.zig") };
+    _ = .{ session, @import("subagent_spawn_job.zig"), @import("operation_journal.zig"), @import("operation_replay.zig"), @import("operation_recovery.zig"), @import("failure_cycle.zig"), @import("task_health.zig"), @import("live_control.zig") };
     _ = keys_cli;
     _ = repl_glue;
     _ = vision;

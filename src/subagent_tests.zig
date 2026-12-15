@@ -465,6 +465,32 @@ fn dispatch(_: *Agent, _: tools.ToolCtx, calls: []const tools.ToolCall, ids: []c
     }
 }
 
+// Hold position zero until all other ready work has retired. Stamp each
+// start with its ordinal and model completion in reverse launch order.
+fn dispatchReady(root: *Agent, _: tools.ToolCtx, calls: []const tools.ToolCall, ids: []const usize, results: []tools.ExecResult, ready: *batch.Ready) !void {
+    var stack: [@import("subagent_spawn.zig").max_live]usize = undefined;
+    var order: i64 = 0;
+    while (true) {
+        while (ready.next(root, calls, results)) |k| {
+            try std.testing.expect(ready.running <= ready.width);
+            stack[ready.running - 1] = k;
+            order += 1;
+            results[ids[k]] = .{ .text = "ran", .ms = order, .is_error = false };
+        }
+        if (ready.running == 0) break;
+        const k = stack[ready.running - 1];
+        const i = ids[k];
+        const label = tools.strField(calls[i].input, "description") orelse "";
+        results[i].is_error = std.mem.eql(u8, label, "fail");
+        ready.finish(k, .{
+            .is_error = results[i].is_error,
+            .pending = std.mem.eql(u8, label, "pending"),
+            .cancelled = std.mem.eql(u8, label, "cancelled"),
+            .not_started = std.mem.eql(u8, label, "refused"),
+        });
+    }
+}
+
 fn schedule(a: std.mem.Allocator, json: []const u8, width: u32, serial: bool, interactive: bool) ![]tools.ExecResult {
     const inputs = (try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{})).array.items;
     const calls = try a.alloc(tools.ToolCall, inputs.len);
@@ -478,8 +504,45 @@ fn schedule(a: std.mem.Allocator, json: []const u8, width: u32, serial: bool, in
     var budget: @import("run_budget.zig").RunBudget = .{ .max_concurrency = width };
     const ctx: tools.ToolCtx = .{ .gpa = std.testing.allocator, .io = std.testing.io, .client = undefined, .provider = undefined, .registry = null, .from_sub = false, .approvals = null, .tracer = null, .interactive_children = interactive, .run_budget = &budget };
     var root: Agent = .{ .gpa = ctx.gpa, .io = ctx.io, .arena = a, .messages = .init(a), .client = undefined, .provider = undefined, .sub = false, .label = "root", .out = null };
-    try batch.run(&root, ctx, calls, indices, results, serial, dispatch, dispatch);
+    try batch.run(&root, ctx, calls, indices, results, serial, dispatch, dispatch, dispatchReady);
     return results;
+}
+
+test "worker batch refills behind a held sibling without passing queued writers or failed prerequisites" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = try schedule(arena.allocator(),
+        \\[ {"description":"held","prompt":"Fix A","isolation":"shared_cwd","write_set":["a"]},
+        \\  {"description":"bridge","prompt":"Fix both","isolation":"shared_cwd","write_set":["a","b"]},
+        \\  {"prompt":"Fix B","isolation":"shared_cwd","write_set":["b"]},
+        \\  {"description":"fast","prompt":"Fix C"},
+        \\  {"description":"fail","prompt":"Fix D","depends_on":["fast"]},
+        \\  {"description":"blocked","prompt":"Fix E","depends_on":["held","fail"],"isolation":"shared_cwd","write_set":["i"]},
+        \\  {"prompt":"Fix F","depends_on":["blocked"]},
+        \\  {"description":"invalid","prompt":"Fix G","write_set":["../g"]},
+        \\  {"prompt":"Fix H","depends_on":["invalid"]},
+        \\  {"prompt":"Fix I","isolation":"shared_cwd","write_set":["i"]} ]
+    , 2, false, false);
+    for (r, [_]i64{ 1, 5, 6, 2, 3, 0, 0, 0, 0, 4 }) |actual, want| {
+        try std.testing.expectEqual(want, actual.ms);
+        try std.testing.expectEqual(want == 0, actual.not_started);
+    }
+}
+
+test "worker batch only accepts terminal successes and releases failed writers' ordering edges" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = try schedule(arena.allocator(),
+        \\[ {"description":"pending","prompt":"Fix A","isolation":"shared_cwd","write_set":["a"]},
+        \\  {"description":"cancelled","prompt":"Fix B"},
+        \\  {"description":"refused","prompt":"Fix C"},
+        \\  {"prompt":"Fix D","depends_on":["pending"],"isolation":"shared_cwd","write_set":["a"]},
+        \\  {"prompt":"Fix E","depends_on":["cancelled"]},
+        \\  {"prompt":"Fix F","depends_on":["refused"]},
+        \\  {"prompt":"Fix G","isolation":"shared_cwd","write_set":["a"]} ]
+    , 3, false, false);
+    for (r[3..6]) |blocked| try std.testing.expect(blocked.is_error and blocked.not_started);
+    try std.testing.expectEqual(@as(i64, 4), r[6].ms);
 }
 
 test "worker batch preflights duplicate assignments, fills disjoint slots and preserves conflicting order" {

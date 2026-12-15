@@ -6,6 +6,11 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.109
+    \\  • Recheck --eval evidence, stop alternating failures and start ready workers sooner.
+    \\  • Fold duplicate excerpts under pressure. Inspect interrupted work with graff recover FILE.
+    \\0.302.74.108
+    \\  • Coordinate write scopes, pause live turns and inspect execution journals with graff replay.
     \\0.302.74.107
     \\  • Tell a stalled turn from a quiet tool, a retry delay or an approval request.
     \\  • Keep recent corrections through compaction and save summaries even on immediate exit.

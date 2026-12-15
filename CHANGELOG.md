@@ -10,6 +10,16 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.109
+
+### More reliable execution and recovery
+
+- Require a current passing `--eval` result for successful one-shot completion. Recheck the checkout when a Git fingerprint is available.
+- Use `graff recover FILE` to review interrupted work, preserve collected results and identify uncertain effects without rerunning them. See [execution handoff](https://github.com/justrach/codegraff/blob/v0.302.74.109/docs/execution-handoff.md).
+- Interrupt alternating retries of the same two failed actions and prompt a change of approach.
+- Reduce repeated file excerpts in older conversation history under context pressure. Keep the active turn intact.
+- Start eligible foreground workers as soon as their prerequisites finish, without waiting for unrelated workers.
+
 ## v0.302.74.108
 
 ### Safer parallel edits and clearer recovery

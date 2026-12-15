@@ -1,6 +1,6 @@
 //! Plan before the first external worker launches, not in a post-join report.
-//! A wave is a set of independent tool calls. The existing batch executor
-//! still owns cancellation, hooks, result slots, journals and all joins.
+//! Waves describe the plan, not a barrier for foreground siblings. The batch
+//! executor still owns cancellation, hooks, result slots, journals and joins.
 const std = @import("std");
 const tools = @import("tools.zig");
 const Agent = @import("agent.zig").Agent;
@@ -43,6 +43,9 @@ const Row = struct {
     wave: usize = 0,
     reason: enum { independent, overlap, dependency, capacity, serial } = .independent,
     issue: ?Issue = null,
+    blockers: usize = 0, // one per dependency plus one per overlap (possibly both)
+    taken: bool = false,
+    dependency_failed: bool = false,
 
     fn after(row: *Row, prior: Row, reason: @TypeOf(row.reason)) void {
         if (row.wave <= prior.wave) {
@@ -70,13 +73,14 @@ const Row = struct {
     }
 
     fn dependenciesMet(row: Row, results: []const Result) bool {
-        for (row.dependencies) |i| {
-            const r = results[i];
-            if (r.is_error or r.cancelled or r.pending or r.not_started) return false;
-        }
+        for (row.dependencies) |i| if (!succeeded(results[i])) return false;
         return true;
     }
 };
+
+fn succeeded(result: anytype) bool {
+    return !(result.is_error or result.cancelled or result.pending or result.not_started);
+}
 
 fn sameWords(a: []const u8, b: []const u8) bool {
     var left = std.mem.tokenizeAny(u8, a, " \t\r\n");
@@ -106,6 +110,7 @@ fn dependencies(arena: Allocator, row: *Row, prior: []const Row, field: Value, m
         row.after(parent, .dependency);
     }
     row.dependencies = ids;
+    row.blockers += ids.len;
     return true;
 }
 
@@ -142,7 +147,10 @@ fn prepare(arena: Allocator, row: *Row, input: Value, prior: []const Row, intera
             row.issue = .duplicate_assignment;
             return;
         }
-        if (overlap) row.after(other, .overlap);
+        if (overlap) {
+            row.after(other, .overlap);
+            row.blockers += 1;
+        }
     }
 }
 
@@ -217,7 +225,65 @@ fn reject(self: *Agent, call: Call, result: *Result, issue: Issue) void {
     result.* = .{ .text = issue.message(), .is_error = true, .cancelled = issue == .aborted, .not_started = true };
 }
 
-pub fn run(self: *Agent, ctx: tools.ToolCtx, calls: []const Call, indices: []const usize, results: []Result, serial: bool, comptime runSerial: anytype, comptime runParallel: anytype) !void {
+/// Owner-only state. Positions in this plan are dense even when the external
+/// calls are not. Only explicit dependencies require success; a write conflict
+/// is an ordering edge, including when the earlier writer is itself queued.
+pub const Ready = struct {
+    rows: []Row,
+    width: u32,
+    running: usize = 0,
+
+    fn release(pending: *Ready, k: usize, ok: bool) void {
+        const row = pending.rows[k];
+        for (pending.rows[k + 1 ..]) |*later| {
+            if (later.issue != null) continue;
+            if (std.mem.indexOfScalar(usize, later.dependencies, row.index) != null) {
+                later.blockers -= 1;
+                if (!ok) later.dependency_failed = true;
+            }
+            // Preflight refusals were never counted as conflicting writers.
+            if (row.issue == null and row.claim.conflicts(later.claim)) later.blockers -= 1;
+        }
+    }
+
+    pub fn finish(pending: *Ready, k: usize, output: tools.ToolOutput) void {
+        pending.running -= 1;
+        pending.release(k, succeeded(output));
+    }
+
+    pub fn next(pending: *Ready, self: *Agent, calls: []const Call, results: []Result) ?usize {
+        if (pending.running >= pending.width) return null;
+        for (pending.rows, 0..) |*row, k| {
+            if (row.taken or row.issue != null) continue;
+            // A failed prerequisite is terminal. Retire this row immediately
+            // so its unused claim can't hold up a later, independent writer.
+            if (row.blockers != 0 and !row.dependency_failed) continue;
+            // Stop refilling on a pause request. Don't acknowledge a safe
+            // boundary until all already-dispatched siblings have joined.
+            if (!self.sub) {
+                const control = @import("live_control.zig");
+                if (pending.running == 0) {
+                    control.boundary(self.io);
+                } else if (control.snapshot().pauseRequested) return null;
+            }
+            row.taken = true;
+            const issue: Issue = if (@import("agent_interrupt.zig").foregroundInterrupted(self))
+                .aborted
+            else if (row.dependency_failed)
+                .dependency_failed
+            else {
+                pending.running += 1;
+                return k;
+            };
+            if (issue == .dependency_failed) @import("operation_journal.zig").schedule(self.io, row.*, pending.width, @tagName(issue));
+            reject(self, calls[row.index], &results[row.index], issue);
+            pending.release(k, false);
+        }
+        return null;
+    }
+};
+
+pub fn run(self: *Agent, ctx: tools.ToolCtx, calls: []const Call, indices: []const usize, results: []Result, serial: bool, comptime runSerial: anytype, comptime runParallel: anytype, comptime runReady: anytype) !void {
     for (indices) |i| {
         if (std.mem.eql(u8, calls[i].name, "subagent")) break;
     } else {
@@ -229,12 +295,21 @@ pub fn run(self: *Agent, ctx: tools.ToolCtx, calls: []const Call, indices: []con
     const arena = scratch.allocator();
     const width = admission.width(ctx);
     const rows = try plan(arena, calls, indices, serial, ctx.interactive_children, width);
-    const ready = try arena.alloc(usize, rows.len);
+    var foreground = !serial and width > 1;
     var last: usize = 0;
     for (rows) |row| {
+        if (!row.worker or row.background) foreground = false;
         if (row.worker) row.record(ctx, width, false);
         if (row.issue) |issue| reject(self, calls[row.index], &results[row.index], issue) else last = @max(last, row.wave);
     }
+    // A detached receipt does not release a claim. Keep the original dispatch
+    // semantics for mixed batches, serial tools and the single-wave fast path.
+    if (foreground and last != 0) {
+        var pending: Ready = .{ .rows = rows, .width = width };
+        for (rows, 0..) |row, k| if (row.issue != null) pending.release(k, false);
+        return runReady(self, ctx, calls, indices, results, &pending);
+    }
+    const ready = try arena.alloc(usize, rows.len);
     for (0..last + 1) |wave| {
         var n: usize = 0;
         for (rows) |row| {

@@ -27,6 +27,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     if (!self.sub) @import("peer_idle.zig").noteTurnStart();
     defer if (!self.sub) @import("peer_idle.zig").noteTurnEnd();
     var pending_work = empty_completion.PendingWork.begin(self);
+    var eval_reminded = false;
     var bounced_answer: empty_completion.BounceAnswer = .{};
     var length: @import("agent_length.zig").State = .{};
     self.empty_completion_retries = 0;
@@ -149,7 +150,26 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
             // Retry empty replies; reconcile plain finals with live work (#745).
             if (try bounced_answer.retry(self, final_text, hist_len)) continue;
             if (try @import("named_work.zig").handle(self, final_text)) continue;
-            if (try pending_work.finish(self, bounced_answer.finish(self, final_text))) |text| {
+            var candidate = bounced_answer.finish(self, final_text);
+            if (self.completed == null and !self.sub and !self.review_mode and !self.text_only and self.eval_cmd != null) {
+                @import("agent_eval_control.zig").checkFreshness(self);
+                if (!self.eval_verified and !self.eval_repair_pending) {
+                    const notice = "No current passing eval. Run the configured eval alone after the final change, or report what prevents verification.";
+                    if (!eval_reminded and empty_completion.PendingWork.canRequest(self) and !@import("main.zig").plan_mode) {
+                        eval_reminded = true;
+                        const a = self.historyAlloc();
+                        const note = try @import("named_work.zig").userNudge(a, self.provider.kind, notice);
+                        try self.messages.append(try @import("session_wake.zig").mark(a, note));
+                        continue;
+                    }
+                    const footer = "\n\n[Unverified: no current passing eval.]";
+                    candidate = try std.mem.concat(self.arena, u8, &.{ candidate, footer });
+                    if (self.streamed_text) {
+                        if (@import("main.zig").json_mode) self.emit(.{ .type = "text", .text = footer }) else try self.say("{s}\n", .{footer});
+                    }
+                }
+            }
+            if (try pending_work.finish(self, candidate)) |text| {
                 if (self.feedback) |inbox| if (!inbox.tryFinish(self.io)) continue;
                 // The terminal frame can win the race with a read watchdog.
                 // Keep the completed reply, then answer the new input at the

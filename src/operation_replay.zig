@@ -2,12 +2,13 @@
 //! executes recorded input, consults credentials or contacts a provider.
 const std = @import("std");
 const journal = @import("operation_journal.zig");
+const recovery = @import("operation_recovery.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const eq = std.mem.eql;
 const Record = journal.Record;
 const Recovery = enum { not_started, repeat_read, inspect_file, reconcile_effect, recover_result, check_pending, review_conflict, review_failure, check_cancellation, complete };
-const Operation = struct {
+pub const Operation = struct {
     op: u32,
     worker: u32,
     kind: journal.Kind,
@@ -163,6 +164,15 @@ pub const Replay = struct {
         if (until != null and until != self.state.seq) return error.SequenceNotFound;
     }
 
+    /// The target must always come from explicit CLI input, never a record.
+    pub fn checkWrite(self: *const Replay, io: Io, a: Allocator, dir: Io.Dir, op: u32, path: []const u8) !bool {
+        const expected = self.expected.get(op) orelse return error.NoExpectedContent;
+        const bytes = try dir.readFileAlloc(io, path, a, .limited(64 << 20));
+        defer a.free(bytes);
+        const actual = journal.digest(bytes);
+        return eq(u8, &expected, &actual);
+    }
+
     fn render(self: *const Replay, w: *Io.Writer, format: Format, match: ?bool) !void {
         if (format == .issue) return issueDraft(w, self);
         if (format == .json) {
@@ -192,17 +202,31 @@ fn issueDraft(w: *Io.Writer, replay: *const Replay) !void {
     try w.writeAll("\n\n## Repro\n[Minimal synthetic steps on the latest release.]\n\n## Root cause\n[If known, cite tag or commit:path:line. Otherwise remove this section.]\n\n## Fix\n[Expected behavior.]\n");
 }
 
-const usage = "graff replay FILE [--json | --issue] [--until SEQ] [--check-write OP FILE]\n";
+const replay_usage = "graff replay FILE [--json | --issue] [--until SEQ] [--check-write OP FILE]\n";
+const recover_usage =
+    "graff recover FILE [--json] [--check-write OP PATH]\n" ++
+    "Plan recovery offline. Nothing is run, retried or resumed.\n" ++
+    "--check-write compares a write_file request with a file you choose; it cannot prove execution.\n";
 
 pub fn maybeRun(init: std.process.Init) !bool {
-    const a = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(a);
-    if (args.len < 2 or !eq(u8, args[1], "replay")) return false;
-    const out = Io.File.stdout();
-    if (args.len == 2 or eq(u8, args[2], "--help")) {
-        try out.writeStreamingAll(init.io, usage);
-        return true;
-    }
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len < 2) return false;
+    const recover = eq(u8, args[1], "recover");
+    if (!recover and !eq(u8, args[1], "replay")) return false;
+    const usage: []const u8 = if (recover) recover_usage else replay_usage;
+    var buf: [16384]u8 = undefined;
+    var stream = Io.File.stdout().writerStreaming(init.io, &buf);
+    if (args.len == 2 or eq(u8, args[2], "--help") or eq(u8, args[2], "-h")) {
+        try stream.interface.writeAll(usage);
+    } else runCommand(init.io, init.gpa, .cwd(), &stream.interface, args, recover) catch |err| switch (err) {
+        error.BadArguments => std.process.fatal("{s}", .{usage}),
+        else => return err,
+    };
+    try stream.interface.flush();
+    return true;
+}
+
+fn runCommand(io: Io, a: Allocator, dir: Io.Dir, w: *Io.Writer, args: []const []const u8, recover: bool) !void {
     var format: Format = .human;
     var until: ?u32 = null;
     var check: ?u32 = null;
@@ -212,30 +236,27 @@ pub fn maybeRun(init: std.process.Init) !bool {
         const flag = args[i];
         if (eq(u8, flag, "--json") and format == .human) {
             format = .json;
-        } else if (eq(u8, flag, "--issue") and format == .human) {
+        } else if (!recover and eq(u8, flag, "--issue") and format == .human) {
             format = .issue;
-        } else if (eq(u8, flag, "--until") and i + 1 < args.len) {
+        } else if (!recover and eq(u8, flag, "--until") and i + 1 < args.len) {
             i += 1;
             until = try std.fmt.parseInt(u32, args[i], 10);
-        } else if (eq(u8, flag, "--check-write") and i + 2 < args.len) {
+        } else if (eq(u8, flag, "--check-write") and check == null and i + 2 < args.len) {
             check = try std.fmt.parseInt(u32, args[i + 1], 10);
             path = args[i + 2];
             i += 2;
-        } else std.process.fatal("{s}", .{usage});
+        } else return error.BadArguments;
     }
     var replay: Replay = .{};
-    defer replay.deinit(init.gpa);
-    try replay.parse(init.gpa, try Io.Dir.cwd().readFileAlloc(init.io, args[2], a, .limited(64 << 20)), until);
-    const match: ?bool = if (check) |op| blk: {
-        const expected = replay.expected.get(op) orelse return error.NoExpectedContent;
-        const actual = journal.digest(try Io.Dir.cwd().readFileAlloc(init.io, path, a, .limited(64 << 20)));
-        break :blk eq(u8, &expected, &actual);
-    } else null;
-    var buf: [16384]u8 = undefined;
-    var stream = out.writerStreaming(init.io, &buf);
-    try replay.render(&stream.interface, format, match);
-    try stream.interface.flush();
-    return true;
+    defer replay.deinit(a);
+    {
+        const data = try dir.readFileAlloc(io, args[2], a, .limited(64 << 20));
+        defer a.free(data);
+        try replay.parse(a, data, until);
+    }
+    const comparison: ?recovery.Comparison = if (check) |op| .{ .op = op, .content_matches = try replay.checkWrite(io, a, dir, op, path) } else null;
+    if (recover) return recovery.render(a, w, &replay, format == .json, comparison);
+    try replay.render(w, format, if (comparison) |c| c.content_matches else null);
 }
 
 test "operation replay: interruption, no private payload in handoff or issue" {
@@ -272,6 +293,51 @@ test "operation replay: interruption, no private payload in handoff or issue" {
     try std.testing.expectEqual(Recovery.inspect_file, earlier.ops.items[0].next);
     try std.testing.expectError(error.InvalidTransition, earlier.apply(a, .{ .phase = .started, .seq = 3, .op = id, .t_ms = earlier.state.elapsed_ms }));
     try std.testing.expectError(error.OutOfOrder, earlier.apply(a, .{ .phase = .delivered, .seq = 4, .op = id }));
+}
+
+test "operation recovery: compare only an explicit file and never export private evidence" {
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const first: Record = .{ .phase = .prepared, .kind = .write, .seq = 1, .op = 1, .input = 987654321, .expected = journal.digest("PRIVATE_BYTES") };
+    var data: [2048]u8 = undefined;
+    var journal_writer = Io.Writer.fixed(&data);
+    try std.json.Stringify.value(first, .{ .emit_null_optional_fields = false }, &journal_writer);
+    try journal_writer.writeAll("\n{\"seq\":2,\"phase\":\"started\",\"op\":1}\n{\"PRIVATE_TORN");
+    try tmp.dir.writeFile(io, .{ .sub_path = "PRIVATE_LOG", .data = journal_writer.buffered() });
+    var buf: [4096]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    const base = [_][]const u8{ "graff", "recover", "PRIVATE_LOG" };
+    try std.testing.expectError(error.BadArguments, runCommand(io, a, tmp.dir, &w, &(base ++ .{ "--until", "1" }), true));
+    try std.testing.expectError(error.BadArguments, runCommand(io, a, tmp.dir, &w, &(base ++ .{"--issue"}), true));
+    try std.testing.expectError(error.NoExpectedContent, runCommand(io, a, tmp.dir, &w, &(base ++ .{ "--check-write", "3", "missing" }), true));
+    try runCommand(io, a, tmp.dir, &w, &base, true);
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "--check-write") != null);
+    for ([_]bool{ true, false }) |same| {
+        const bytes = if (same) @as([]const u8, "PRIVATE_BYTES") else "PRIVATE_LATER";
+        try tmp.dir.writeFile(io, .{ .sub_path = "PRIVATE_PATH", .data = bytes });
+        for ([_]bool{ true, false }) |json| {
+            w = .fixed(&buf);
+            const args = base ++ .{ "--check-write", "1", "PRIVATE_PATH", "--json" };
+            try runCommand(io, a, tmp.dir, &w, args[0 .. args.len - @as(usize, @intFromBool(!json))], true);
+            for ([_][]const u8{ "PRIVATE", "987654321", "\"expected\"", "\"input\"" }) |secret| try std.testing.expect(std.mem.indexOf(u8, w.buffered(), secret) == null);
+            try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "graff --resume NAME") != null);
+            if (json) {
+                const parsed = try std.json.parseFromSlice(std.json.Value, a, w.buffered(), .{});
+                defer parsed.deinit();
+                const report = parsed.value.object;
+                try std.testing.expect(report.get("read_only").?.bool);
+                try std.testing.expectEqual(same, report.get("comparison").?.object.get("content_matches").?.bool);
+                try std.testing.expect(report.get("summary").?.object.get("torn_tail").?.bool);
+                try std.testing.expectEqual(0, report.get("preserve").?.array.items.len);
+                try std.testing.expect(report.get("reconcile").?.array.items.len >= 2);
+            }
+        }
+        const after = try tmp.dir.readFileAlloc(io, "PRIVATE_PATH", a, .limited(100));
+        defer a.free(after);
+        try std.testing.expectEqualStrings(bytes, after);
+    }
 }
 
 test "operation replay: seeded crash, cancellation, retry, lost ack and interrupted stream" {

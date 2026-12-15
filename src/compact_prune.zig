@@ -22,17 +22,7 @@ pub const default_min_inline_bytes: usize = 4096;
 pub const head_preview_bytes: usize = 512;
 pub const tail_preview_bytes: usize = 256;
 
-/// True when `body` is already a spilled handle or compaction-pruned digest.
-pub fn isAlreadySpilled(body: []const u8) bool {
-    const trimmed = std.mem.trimStart(u8, body, " \t\r\n");
-    if (std.mem.startsWith(u8, trimmed, "[tool output spilled")) return true;
-    if (std.mem.startsWith(u8, trimmed, "[spilled")) return true;
-    if (std.mem.startsWith(u8, trimmed, "[tool result handle:")) return true;
-    if (std.mem.startsWith(u8, trimmed, "[compaction-pruned:")) return true;
-    if (std.mem.indexOf(u8, body, ".graff/tool-results/") != null) return true;
-    if (std.mem.indexOf(u8, body, "[compaction-pruned:") != null) return true;
-    return false;
-}
+pub const isAlreadySpilled = repeated.isAlreadySpilled;
 
 /// Build the compact deterministic digest for an oversized tool output.
 /// Returns `null` if `body` is below `min_inline_bytes`, already spilled, or
@@ -167,6 +157,8 @@ pub fn nearPressure(used: u64, at: u64) bool {
 
 /// At 80% fold identical >=8 KiB reads; at 90% include >=4 KiB repeats
 /// and previous whole-file versions superseded by another full read.
+/// Smaller exact read_file repeats qualify together when replacing them
+/// would save at least the same tier's threshold after marker overhead.
 /// Never perturb a warm prefix, a transaction, or a server-owned window to
 /// make speculative room. This pass cannot initiate a model request.
 pub fn reduceRepeatedReads(agent: *Agent, used: u64) usize {
@@ -184,8 +176,18 @@ pub fn reduceRepeatedReads(agent: *Agent, used: u64) usize {
     var copies = repeated.olderCopies(agent.gpa, items, cutoff, min_bytes) catch return 0;
     defer copies.deinit(agent.gpa);
     var saved: usize = 0;
-    for (copies.items) |slot| saved += pruneBodyInPlace(agent.gpa, agent.historyAlloc(), slot, min_bytes);
-    return account(agent, saved);
+    for (copies.items) |slot| {
+        if (slot.string.len >= min_bytes) {
+            saved += pruneBodyInPlace(agent.gpa, agent.historyAlloc(), slot, min_bytes);
+        } else if (slot.string.len > repeated.duplicate_note.len) {
+            saved += slot.string.len - repeated.duplicate_note.len;
+            slot.* = .{ .string = repeated.duplicate_note };
+        }
+    }
+    if (saved == 0) return 0;
+    _ = account(agent, saved);
+    @import("context_savings.zig").noteCompaction(used, agent.last_context_tokens);
+    return saved;
 }
 
 /// ADR 0326: at the compaction line, preview large old tool results even if
@@ -455,4 +457,60 @@ test "compact_prune: protect a full turn and an unread parallel batch longer tha
     try agent.messages.append(try messages.textMessage(a, "user", "Actually, stop here"));
     try std.testing.expect(pruneOldToolResults(&agent, 6, 4096) > 0);
     for (12..22) |i| try std.testing.expectEqualStrings(big, content(&agent, i));
+}
+
+test "compact_prune: cold repeated 2 KiB windows shrink serialized history and the context meter once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const messages = @import("messages.zig");
+    const savings = @import("context_savings.zig");
+    const serializedLen = @import("context_tokens.zig").serializedLen;
+    var agent = testAgentFixture(a);
+    // Two passes through eight distinct 64-line windows. The second pass
+    // is still the active turn, longer than the fixed recent tail.
+    for (0..2) |pass| {
+        try agent.messages.append(try messages.textMessage(a, "user", if (pass == 0) "Inspect" else "Verify"));
+        for (0..8) |window| {
+            const id = try std.fmt.allocPrint(a, "r{d}-{d}", .{ pass, window });
+            const args = try std.json.Stringify.valueAlloc(a, .{ .path = "source.zig", .start_line = window * 64 + 1, .end_line = (window + 1) * 64 }, .{});
+            const call = try std.json.parseFromSliceLeaky(Value, a,
+                \\{"role":"assistant","tool_calls":[{"id":"","type":"function","function":{"name":"read_file","arguments":""}}]}
+            , .{});
+            const tool = call.object.get("tool_calls").?.array.items[0];
+            tool.object.getPtr("id").?.* = .{ .string = id };
+            tool.object.get("function").?.object.getPtr("arguments").?.* = .{ .string = args };
+            try agent.messages.append(call);
+            const body = try a.dupe(u8, &util.repeatBytes("const example = 0; // value: 00\n", 64));
+            body[30] = @intCast('0' + window);
+            try agent.messages.append(try messages.toolResultMessage(a, .openai, id, body, false));
+        }
+        try agent.messages.append(try messages.textMessage(a, "assistant", "Done"));
+    }
+    const before = serializedLen(Value{ .array = agent.messages });
+    const suffix = try std.json.Stringify.valueAlloc(a, agent.messages.items[18..], .{});
+    const at = agent.provider.compactAt();
+    agent.context_local_tokens = agent.fullRequestEstimateTokens();
+    agent.last_context_tokens = at - at / 5;
+    const used = agent.approxTokens();
+    agent.last_cache_read = 1;
+    try std.testing.expectEqual(0, reduceRepeatedReads(&agent, used));
+    agent.last_cache_read = 0;
+    try std.testing.expectEqual(0, reduceRepeatedReads(&agent, used - 1));
+    const prior = savings.snap(std.testing.io).compactedTokens;
+    const saved = reduceRepeatedReads(&agent, used);
+    const after = serializedLen(Value{ .array = agent.messages });
+    // JSON escapes each newline; the lifecycle event counts raw body bytes.
+    try std.testing.expectEqual(8 * (2048 - repeated.duplicate_note.len), saved);
+    try std.testing.expectEqual(saved + 8 * 64, before - after);
+    try std.testing.expectEqual((before - after) / 4, used - agent.approxTokens());
+    try std.testing.expectEqualStrings(suffix, try std.json.Stringify.valueAlloc(a, agent.messages.items[18..], .{}));
+    for (0..8) |window| {
+        const item = agent.messages.items[2 + 2 * window];
+        try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "r0-{d}", .{window}), item.object.get("tool_call_id").?.string);
+        try std.testing.expectEqualStrings(repeated.duplicate_note, item.object.get("content").?.string);
+    }
+    try std.testing.expectEqual(0, reduceRepeatedReads(&agent, at - 1));
+    try std.testing.expectEqual(1, agent.history_rewrites);
+    try std.testing.expectEqual(prior + (used - agent.approxTokens()), savings.snap(std.testing.io).compactedTokens);
 }

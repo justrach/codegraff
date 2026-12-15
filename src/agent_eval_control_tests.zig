@@ -53,6 +53,10 @@ test "workspace-changing tools stale verification while read-only tools do not" 
     try std.testing.expect(agent_tools.toolInvalidatesEval(try call(arena, "edit_file", "{}")));
     try std.testing.expect(agent_tools.toolInvalidatesEval(try call(arena, "bash", "{}")));
     try std.testing.expect(agent_tools.toolInvalidatesEval(try call(arena, "subagent", "{}")));
+    const move = try call(arena, "workspace", "{\"action\":\"use\"}");
+    try std.testing.expect(agent_tools.toolInvalidatesEval(move));
+    try std.testing.expect(eval_control.batchBlocksCompletion(&.{ move, try call(arena, "attempt_completion", "{}") }));
+    try std.testing.expect(!agent_tools.toolInvalidatesEval(try call(arena, "workspace", "{\"action\":\"list\"}")));
     try std.testing.expect(!agent_tools.toolInvalidatesEval(try call(arena, "read_file", "{}")));
     try std.testing.expect(!agent_tools.toolInvalidatesEval(try call(arena, "codedb", "{}")));
     try std.testing.expect(!agent_tools.toolInvalidatesEval(try call(arena, "mcp__codedbpro__read", "{}")));

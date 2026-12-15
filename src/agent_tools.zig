@@ -129,11 +129,21 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
             results[i] = denied;
             continue;
         }
+        if (calls.len == 1 and try self.tool_repeat.cycle.reject(self.gpa, call)) {
+            const message = @import("failure_cycle.zig").refused;
+            self.emitToolRejected(call, "failure_cycle", message);
+            results[i] = .{ .text = message, .is_error = true, .not_started = true };
+            continue;
+        }
         try self.sayToolUse(call);
         if (self.output_schema != null and std.mem.eql(u8, call.name, "structured_output")) {
             results[i] = @import("agent_request_body_responses.zig").handleStructuredOutput(self, call.input); // #543 tool-mode capture
         } else if (isMetaName(call.name) or local_tools.isInstall(call.name) or schedule.isName(call.name)) {
             results[i] = try self.handleMeta(call);
+            if (self.eval_cmd != null and eval_control.toolInvalidatesEval(call) and !results[i].is_error) {
+                self.eval_verified = false;
+                self.eval_repair_pending = false;
+            }
         } else if (try self.gateTool(call)) |denied| {
             results[i] = denied;
             checkpointed = checkpointed or shared_tree_batch.isCheckpoint(denied);
@@ -173,9 +183,16 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
         try self.ensureRootTools(self.provider.kind);
     }
     if (defer_completion) if (eval_control.completionIndex(calls)) |i| {
-        var verify_failed = ext_idx.items.len == 0;
-        for (ext_idx.items) |j| {
-            if (results[j].is_error or results[j].cancelled or results[j].pending) verify_failed = true;
+        // Include denials before dispatch, held reads and async results. The
+        // external index alone can hide a failed sibling behind a passing one.
+        var verify_failed = false;
+        for (calls, 0..) |call, j| {
+            if (j == i) continue;
+            if (std.mem.eql(u8, call.name, "attempt_completion")) {
+                results[j] = .{ .text = eval_control.completion_verify_failed, .is_error = true, .not_started = true };
+            }
+            const r = results[j];
+            if (r.is_error or r.cancelled or r.pending or r.not_started) verify_failed = true;
         }
         if (verify_failed) {
             self.emitToolRejected(calls[i], "eval_stale", eval_control.completion_verify_failed);
@@ -366,6 +383,7 @@ fn runMeta(self: *Agent, call: ToolCall) !ExecResult {
     if (std.mem.eql(u8, call.name, "yield_turn")) return @import("turn_handoff.zig").handle(self, call);
     if (@import("orchestrator_mode.zig").isMetaTool(call.name)) return @import("orchestrator_mode.zig").handleMeta(self, call);
     if (std.mem.eql(u8, call.name, "attempt_completion")) {
+        if (!self.review_mode) eval_control.checkFreshness(self);
         if (!self.review_mode and self.eval_cmd != null and (!self.eval_verified or self.eval_repair_pending)) {
             const message = if (self.eval_repair_pending)
                 "completion blocked: the latest verifier contradicted the plan; repair the failure and run eval until it meets the target"

@@ -389,9 +389,29 @@ test "#412: an unchanged worktree is not re-verified, and any change re-arms the
     // Six attempts, four verifier runs: the two no-progress ones were free.
     try std.testing.expectEqual(@as(u32, 6), agent.eval_iter);
 
-    // A green eval disarms the guard entirely - the next RED must be measured
-    // against its own tree, never against one this run already left behind.
+    // Green evidence covers only the checkout that was scored. No harness
+    // tool is involved in the next edit (e.g. another worker or editor).
+    const control = @import("agent_eval_control.zig");
     agent.eval_cmd = "printf 'score: 100\\n'";
     _ = try agent.runEval("");
-    try std.testing.expect(agent.eval_verified and agent.eval_fp == null);
+    control.checkFreshness(&agent);
+    try std.testing.expect(agent.eval_verified and agent.eval_fp != null);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = "scratch.txt", .data = "c" });
+    control.checkFreshness(&agent);
+    try std.testing.expect(!agent.eval_verified and !agent.eval_repair_pending);
+    _ = try agent.runEval("");
+    try std.testing.expect(agent.eval_verified);
+    agent.eval_cmd = "false";
+    control.checkFreshness(&agent);
+    try std.testing.expect(!agent.eval_verified);
+
+    // A different clean HEAD cannot inherit verification of a clean tree.
+    try fixtureCmd(gpa, io, &.{ "git", "add", "-A" });
+    const commit = &.{ "git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "--allow-empty", "-m", "next" };
+    try fixtureCmd(gpa, io, commit);
+    agent.eval_cmd = "printf 'score: 100\\n'";
+    _ = try agent.runEval("");
+    try fixtureCmd(gpa, io, commit);
+    control.checkFreshness(&agent);
+    try std.testing.expect(!agent.eval_verified);
 }

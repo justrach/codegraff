@@ -431,6 +431,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0410](0410-acp-turn-receipts.md) | Opted-in ACP clients address live turns, deduplicate by session and message ID, and recover receipts without replaying work. |
 | [0411](0411-progress-and-checkpoints.md) | Report inactivity without driving retries, reduce cold context progressively, and checkpoint proposed tools separately from saved results. |
 | [0412](0412-coordinated-execution-and-handoff.md) | Coordinate shared writers without blocking isolated workers; pause at root boundaries. Record typed, private execution evidence, never replay effects or turn historical proof into live proof. |
+| [0413](0413-execution-evidence-at-boundaries.md) | Recheck completion proof, reconcile interruptions without replay, limit exact failure cycles, fold cold duplicate reads and refill foreground slots on observed outcomes. |
 
 ## When to write one
 

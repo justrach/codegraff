@@ -136,9 +136,9 @@ pub fn runOneshotPrompt(gpa: Allocator, io: Io, arena: Allocator, root: *agent_m
     const saved = save(root, arena);
     const incomplete: ?result.Failure = if (root.run_budget != null and (root.run_budget.?.tool_exhausted.load(.acquire) or @import("agent_unfinished_bounce.zig").landedBudgetExhausted(root, prompt_text, answer)))
         .{ .reason = "budget_exhausted", .exit_code = 3 }
-    else if (root.eval_repair_pending or root.yielded != null or @import("subagent_interactive.zig").yielded or @import("goal_state.zig").openCount(root.todos.items, @import("goal_state.zig").currentEpoch(root.goal)) > 0)
+    else if (root.eval_repair_pending or (root.eval_cmd != null and !root.eval_verified and !root.review_mode) or root.yielded != null or @import("subagent_interactive.zig").yielded or @import("goal_state.zig").openCount(root.todos.items, @import("goal_state.zig").currentEpoch(root.goal)) > 0)
         .{ .reason = "unfinished_work", .exit_code = 2 }
-    else if (std.mem.endsWith(u8, answer, "\n\n" ++ @import("agent_model_loop.zig").marker))
+    else if (root.tool_repeat.cycle.withheld >= 2 or std.mem.endsWith(u8, answer, "\n\n" ++ @import("agent_model_loop.zig").marker))
         .{ .reason = "model_loop", .exit_code = 2 }
     else if (!saved) .{ .reason = "session_save_failed", .exit_code = 1 } else null;
 

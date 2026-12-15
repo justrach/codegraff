@@ -1,6 +1,6 @@
 //! Locate redundant reads without rewriting history. Only the result of a
 //! matching read call qualifies, never another tool (notably ask_user) that
-//! happened to return the same text. Borrow all keys from the live history;
+//! happened to return the same text. Borrow result bodies from live history;
 //! callers must finish the scan before replacing any strings.
 const std = @import("std");
 const Value = std.json.Value;
@@ -31,11 +31,53 @@ fn wholePath(arena: Allocator, args: ?Value) ?[]const u8 {
     return if (path.len == 0) null else path;
 }
 
+/// An exact later copy exists at the time of this pass. Don't suggest it is
+/// still current, or depend on another message surviving a future compaction.
+pub const duplicate_note = "[compaction-pruned: duplicate read_file output; identical bytes in a later read at pruning time]";
+const small_floor = 1024;
+
+/// Most source windows are much smaller than a whole file. Only coalesce
+/// the same literal path and range, never compacted or filtered views.
+fn windowKey(arena: Allocator, raw: Value) !?[]const u8 {
+    const Args = struct {
+        path: []const u8,
+        start_line: ?i64 = null,
+        end_line: ?i64 = null,
+        compact: ?bool = null,
+        contains: ?[]const u8 = null,
+    };
+    const args = (if (raw == .string)
+        std.json.parseFromSliceLeaky(Args, arena, raw.string, .{})
+    else
+        std.json.parseFromValueLeaky(Args, arena, raw, .{})) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    if (args.path.len == 0 or (args.compact orelse false)) return null;
+    if (args.contains) |needle| if (needle.len != 0) return null;
+    if ((args.start_line orelse 1) < 1 or (args.end_line orelse std.math.maxInt(i64)) < (args.start_line orelse 1)) return null;
+    return try std.fmt.allocPrint(arena, "{d}:{d}:{s}", .{ args.start_line orelse 0, args.end_line orelse 0, args.path });
+}
+
+/// True when `body` is already a spilled handle or compaction-pruned digest.
+pub fn isAlreadySpilled(body: []const u8) bool {
+    const trimmed = std.mem.trimStart(u8, body, " \t\r\n");
+    if (std.mem.startsWith(u8, trimmed, "[tool output spilled")) return true;
+    if (std.mem.startsWith(u8, trimmed, "[spilled")) return true;
+    if (std.mem.indexOf(u8, body, "[tool result handle:") != null) return true;
+    if (std.mem.indexOf(u8, body, ".graff/tool-results/") != null) return true;
+    if (std.mem.indexOf(u8, body, "[compaction-pruned:") != null) return true;
+    return false;
+}
+
 const Scan = struct {
     gpa: Allocator,
     scratch: Allocator,
     min_bytes: usize,
-    pending: std.StringHashMapUnmanaged(?[]const u8) = .empty,
+    pending: std.StringHashMapUnmanaged(?Value) = .empty,
+    windows: std.StringHashMapUnmanaged(*Value) = .empty,
+    small: std.ArrayList(*Value) = .empty,
+    small_savings: usize = 0,
     files: std.StringHashMapUnmanaged(*Value) = .empty,
     // StringHashMap compares the entire body, not just its hash or preview.
     last: std.StringHashMapUnmanaged(*Value) = .empty,
@@ -43,10 +85,26 @@ const Scan = struct {
 
     fn call(self: *Scan, id: []const u8, name: []const u8, args: ?Value) !void {
         if (id.len == 0) return;
-        if (std.mem.eql(u8, name, "read_file") or std.mem.eql(u8, name, "read_tool_result")) {
-            const path = if (self.min_bytes == 4096 and std.mem.eql(u8, name, "read_file")) wholePath(self.scratch, args) else null;
-            try self.pending.put(self.gpa, id, path);
+        const file = std.mem.eql(u8, name, "read_file");
+        if (file or std.mem.eql(u8, name, "read_tool_result")) {
+            try self.pending.put(self.gpa, id, if (file) args else null);
         } else _ = self.pending.remove(id);
+    }
+
+    fn smallResult(self: *Scan, args: Value, slot: *Value, protected: bool) !void {
+        const body = slot.string;
+        if (isAlreadySpilled(body) or std.mem.indexOf(u8, body, "[read_file preview:") != null or
+            std.mem.indexOf(u8, body, "[tool output truncated") != null or
+            std.mem.indexOf(u8, body, "[tool result truncated") != null) return;
+        const key = try windowKey(self.scratch, args) orelse return;
+        // A changed version starts a new run even if the file later reverts.
+        if (self.windows.fetchRemove(key)) |prev| {
+            if (prev.value != slot and std.mem.eql(u8, prev.value.string, body)) {
+                try self.small.append(self.gpa, prev.value);
+                self.small_savings +|= body.len - duplicate_note.len;
+            }
+        }
+        if (!protected) try self.windows.put(self.gpa, key, slot);
     }
 
     fn result(self: *Scan, item: Value, id_key: []const u8, body_key: []const u8, protected: bool) !void {
@@ -59,10 +117,16 @@ const Scan = struct {
             if (content.len != 1 or !is(content[0], "type", "text")) return;
             slot = content[0].object.getPtr("text") orelse return;
         }
-        if (slot.* != .string or slot.string.len < self.min_bytes or std.mem.startsWith(u8, slot.string, "[error]")) return;
-        if (matching.value) |path| {
-            if (std.mem.indexOf(u8, slot.string, "[compaction-pruned:") != null or
-                std.mem.indexOf(u8, slot.string, ".graff/tool-results/") != null) return;
+        if (slot.* != .string or slot.string.len < @min(small_floor, self.min_bytes) or std.mem.startsWith(u8, slot.string, "[error]")) return;
+        if (slot.string.len < self.min_bytes) {
+            // Chat and Messages retain the error prefix/flag. Live Responses
+            // and Interactions omit it, so don't extend the policy to them.
+            if (!std.mem.eql(u8, body_key, "content")) return;
+            return self.smallResult(matching.value orelse return, slot, protected);
+        }
+        const path_only = if (self.min_bytes == 4096) wholePath(self.scratch, matching.value) else null;
+        if (path_only) |path| {
+            if (isAlreadySpilled(slot.string)) return;
             if (self.files.fetchRemove(path)) |prev| {
                 if (prev.value != slot) try self.older.append(self.gpa, prev.value);
             }
@@ -106,17 +170,22 @@ const Scan = struct {
     }
 };
 
-/// Return borrowed string slots in history order of discovery. Caller owns
-/// the list, not the slots. Allocation failure leaves every message intact.
+/// Return borrowed string slots, large first. Caller owns the list, not the
+/// slots. Allocation failure leaves every message intact.
 pub fn olderCopies(gpa: Allocator, items: []const Value, cutoff: usize, min_bytes: usize) !std.ArrayList(*Value) {
     var scratch = std.heap.ArenaAllocator.init(gpa);
     defer scratch.deinit();
     var scan: Scan = .{ .gpa = gpa, .scratch = scratch.allocator(), .min_bytes = min_bytes };
+    defer scan.windows.deinit(gpa);
+    defer scan.small.deinit(gpa);
     defer scan.files.deinit(gpa);
     defer scan.pending.deinit(gpa);
     defer scan.last.deinit(gpa);
     errdefer scan.older.deinit(gpa);
     for (items, 0..) |msg, i| try scan.message(msg, i >= cutoff);
+    // Don't churn a prefix for isolated small repeats. The pressure tier's
+    // per-result threshold doubles as a minimum *net* aggregate saving.
+    if (scan.small_savings >= min_bytes) try scan.older.appendSlice(gpa, scan.small.items);
     return scan.older;
 }
 
@@ -196,4 +265,70 @@ test "repeated reads: no guessed matches on changed, failed, multipart or unpair
     var copies = try olderCopies(std.testing.allocator, items, items.len, 4);
     defer copies.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 0), copies.items.len);
+}
+
+test "repeated reads: net aggregate threshold ignores errors, images, edits, different ranges and versions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var history = std.json.Array.init(a);
+    const bytes = try a.alloc(u8, 1024);
+    @memset(bytes, 'x');
+    var eligible: [6]*Value = undefined;
+    for (&eligible, 0..) |*candidate, i| {
+        const pair = try std.json.parseFromSliceLeaky(Value, a,
+            \\[
+            \\ {"role":"assistant","content":[
+            \\  {"type":"tool_use","id":"a","name":"read_file","input":{"path":"a"}},
+            \\  {"type":"tool_use","id":"b","name":"read_file","input":{"path":"b"}},
+            \\  {"type":"tool_use","id":"c","name":"read_file","input":{"path":"c"}},
+            \\  {"type":"tool_use","id":"d","name":"read_file","input":{"path":"d","compact":true}},
+            \\  {"type":"tool_use","id":"e","name":"edit_file","input":{"path":"e"}},
+            \\  {"type":"tool_use","id":"f","name":"read_file","input":{"path":"f"}},
+            \\  {"type":"tool_use","id":"g","name":"read_file","input":{"path":"g","start_line":1}},
+            \\  {"type":"tool_use","id":"h","name":"read_file","input":{"path":"h"}},
+            \\  {"type":"tool_use","id":"i","name":"read_file","input":{"path":"i"}},
+            \\  {"type":"tool_use","id":"j","name":"read_file","input":{"path":"j"}}
+            \\ ]},
+            \\ {"role":"user","content":[
+            \\  {"type":"tool_result","tool_use_id":"b","content":"","is_error":true},
+            \\  {"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":""}]},
+            \\  {"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":""},{"type":"image"}]},
+            \\  {"type":"tool_result","tool_use_id":"d","content":""},
+            \\  {"type":"tool_result","tool_use_id":"e","content":""},
+            \\  {"type":"tool_result","tool_use_id":"f","content":""},
+            \\  {"type":"tool_result","tool_use_id":"g","content":""},
+            \\  {"type":"tool_result","tool_use_id":"h","content":""},
+            \\  {"type":"tool_result","tool_use_id":"i","content":""},
+            \\  {"type":"tool_result","tool_use_id":"j","content":""}
+            \\ ]}
+            \\]
+        , .{});
+        const calls = parts(pair.array.items[0], "content");
+        calls[6].object.get("input").?.object.getPtr("start_line").?.* = .{ .integer = @intCast(i + 1) };
+        const outputs = parts(pair.array.items[1], "content");
+        for (outputs) |output| {
+            var slot = output.object.getPtr("content").?;
+            if (slot.* == .array) slot = slot.array.items[0].object.getPtr("text").?;
+            slot.* = .{ .string = bytes };
+        }
+        candidate.* = parts(outputs[1], "content")[0].object.getPtr("text").?;
+        const changed = try a.dupe(u8, bytes);
+        changed[512] = @intCast(i % 2 + '0');
+        outputs[5].object.getPtr("content").?.* = .{ .string = changed };
+        outputs[7].object.getPtr("content").?.* = .{ .string = try std.fmt.allocPrint(a, "[error] {s}", .{bytes}) };
+        outputs[8].object.getPtr("content").?.* = .{ .string = try std.fmt.allocPrint(a, "{s}\n[tool result handle: tr_1]", .{bytes}) };
+        outputs[9].object.getPtr("content").?.* = .{ .string = bytes[0..1023] };
+        try history.appendSlice(pair.array.items);
+    }
+    // Four copies total 4096 raw bytes but don't clear the high tier net.
+    var four = try olderCopies(std.testing.allocator, history.items[0..10], 10, 4096);
+    defer four.deinit(std.testing.allocator);
+    try std.testing.expectEqual(0, four.items.len);
+    var low = try olderCopies(std.testing.allocator, history.items, 10, 8192);
+    defer low.deinit(std.testing.allocator);
+    try std.testing.expectEqual(0, low.items.len);
+    var high = try olderCopies(std.testing.allocator, history.items, 10, 4096);
+    defer high.deinit(std.testing.allocator);
+    try std.testing.expectEqualSlices(*Value, eligible[0..5], high.items);
 }

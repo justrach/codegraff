@@ -93,7 +93,7 @@ pub fn onLine(self: *Agent, raw: []const u8) void {
     if (std.mem.indexOf(u8, payload, "response.output_item.") == null) return;
     // An observed root must journal the complete proposal before admission.
     // Leave these calls to stepResponses even if the wire marks them async.
-    if (lifecycle.observed(self)) return;
+    if (lifecycle.observed(self) or self.tool_repeat.cycle.armed()) return;
     const parsed = std.json.parseFromSlice(std.json.Value, self.gpa, payload, .{}) catch return;
     defer parsed.deinit();
     onEvent(self, parsed.value) catch {

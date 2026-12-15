@@ -118,7 +118,7 @@ pub fn runExternal(self: *Agent, calls: []const ToolCall, ext_idx: []const usize
         tty.restore(tio);
     };
 
-    try @import("subagent_schedule.zig").run(self, ctx, calls, ext_idx, results, serial, runSerial, runParallel);
+    try @import("subagent_schedule.zig").run(self, ctx, calls, ext_idx, results, serial, runSerial, runParallel, runReady);
 
     if (ext_idx.len > 1 and !self.sub and !serial) {
         var tally: engine_events.BatchOutcome = .{ .done = 0, .failed = 0, .cancelled = 0 };
@@ -217,6 +217,48 @@ fn at(ctx: ToolCtx, i: usize) ToolCtx {
     var positioned = ctx;
     positioned.call_seq = @intCast(i);
     return positioned;
+}
+
+const Completions = Io.Queue(usize);
+
+fn runAndNotify(ctx: ToolCtx, call: ToolCall, done: *Completions, k: usize) ToolOutput {
+    defer done.putOneUncancelable(ctx.io, k) catch unreachable;
+    return execTool(ctx, call);
+}
+
+/// A notification selects which future to join, never a borrowed output.
+/// Allocate before launching: no fallible exit until every future is joined,
+/// even if the run is interrupted or the pool falls back to inline execution.
+fn runReady(self: *Agent, ctx: ToolCtx, calls: []const ToolCall, ext_idx: []const usize, results: []ExecResult, ready: *@import("subagent_schedule.zig").Ready) !void {
+    const futures = try self.gpa.alloc(Io.Future(ToolOutput), ext_idx.len);
+    defer self.gpa.free(futures);
+    const outputs = try self.gpa.alloc(?ToolOutput, ext_idx.len);
+    defer self.gpa.free(outputs);
+    @memset(outputs, null);
+    // One slot per possible outstanding send, including an inline fallback.
+    var storage: [@import("subagent_spawn.zig").max_live]usize = undefined;
+    var done: Completions = .init(&storage);
+    while (true) {
+        while (ready.next(self, calls, results)) |k| {
+            const i = ext_idx[k];
+            const args = .{ at(ctx, i), calls[i], &done, k };
+            futures[k] = self.io.concurrent(runAndNotify, args) catch self.io.async(runAndNotify, args);
+        }
+        if (ready.running == 0) break;
+        const k = done.getOneUncancelable(self.io) catch unreachable;
+        const output = futures[k].await(self.io);
+        outputs[k] = output;
+        ready.finish(k, output);
+    }
+    // As in runParallel, only the owner converts, publishes and frees results,
+    // in source order and after the final join (#1166).
+    defer for (outputs) |slot| if (slot) |output| self.gpa.free(output.text);
+    const threshold = tool_handle.effectiveThreshold(self.provider.perOutputCap());
+    const target = handleTarget(self);
+    for (ext_idx, outputs) |i, slot| {
+        const output = slot orelse continue;
+        results[i] = try takeOutput(self, calls[i], output, threshold, target);
+    }
 }
 
 fn runParallel(self: *Agent, ctx: ToolCtx, calls: []const ToolCall, ext_idx: []const usize, results: []ExecResult) !void {

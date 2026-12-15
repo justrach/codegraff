@@ -63,7 +63,10 @@ class Client:
     def read(self):
         for line in self.proc.stdout:
             msg = json.loads(line)
-            if msg.get('params', {}).get('update', {}).get('state') == 'idle':
+            # ACP v2 also emits idle for each child session. Only the root
+            # signals that its dependencies have finished and results are saved.
+            params = msg.get('params', {})
+            if params.get('sessionId') == self.sid and params.get('update', {}).get('state') == 'idle':
                 self.idle.set()
             if 'id' in msg:
                 self.replies.put(msg)
@@ -104,8 +107,8 @@ class Client:
         self.proc.stdin.close()
         self.proc.stdout.close()
 
-    def replay(self, *flags):
-        raw = subprocess.check_output([self.binary, 'replay', self.path, *flags], cwd=self.directory, timeout=5)
+    def replay(self, *flags, command='replay'):
+        raw = subprocess.check_output([self.binary, command, self.path, *flags], cwd=self.directory, timeout=5)
         assert b'PRIVATE_SAMPLE' not in raw and b'"expected"' not in raw
         return raw
 
@@ -138,6 +141,10 @@ def scenario(binary, directory, version, mode, times):
             assert data['operations'][-1]['next'] == 'reconcile_effect', data
             assert data['summary']['turns_open'] == 1 and proof.read_text() == 'x'
             assert b'uncertain outcome' in client.replay('--issue')
+            plan = json.loads(client.replay('--json', command='recover'))
+            assert plan['read_only'] and not plan['preserve']
+            assert {'open_turn', 'reconcile_effect'} <= {s['action'] for s in plan['reconcile']}
+            assert proof.read_text() == 'x'  # inspection never repeats the append
             return
         assert 'error' in client.wait(client.send('graff/pause', sessionId='wrong'))
         start = time.monotonic()
@@ -172,6 +179,8 @@ def scenario(binary, directory, version, mode, times):
         assert b'PRIVATE_SAMPLE' not in client.path.read_bytes()
         assert b'**graff:**' in client.replay('--issue')
         op = str(ops[0]['op'])
+        plan = json.loads(client.replay('--json', '--check-write', op, proof.name, command='recover'))
+        assert len(plan['preserve']) == 3 and plan['comparison']['content_matches']
         cut = json.loads(client.replay('--json', '--until', str(int(op) + 1), '--check-write', op, proof.name))
         assert cut['content_matches'] and cut['operations'][0]['next'] == 'inspect_file'
         proof.write_text('newer changes')

@@ -53,6 +53,7 @@ pub const State = struct {
     pending: bool = false,
     generation: u32 = 0,
     recovered: bool = false,
+    gaps: @import("history_wire.zig").Gaps = .{},
 
     pub fn summary(s: *const State) Summary {
         return s.snapshot;
@@ -126,7 +127,7 @@ pub const State = struct {
 /// Call before tool_repeat.reset() at a real turn boundary. A worker re-ask
 /// continues the same history. Pauses and compaction are NOT new turns.
 pub fn beginTurn(self: *Agent) void {
-    if (!self.tool_repeat.carry and !self.health.recovered) self.health = .{};
+    if (!self.tool_repeat.carry and !self.health.recovered) self.health = .{ .gaps = self.health.gaps };
     self.health.generation = self.history_rewrites;
 }
 
@@ -183,15 +184,6 @@ fn failureKey(domain: Domain, result: tools.ExecResult) u64 {
     return std.hash.Wyhash.hash(@backingInt(domain), prefix[0..n]);
 }
 
-fn invalidates(call: tools.ToolCall) bool {
-    // A workspace switch is meta, but a pass in the old tree is not portable.
-    if (eq(u8, call.name, "workspace")) {
-        const action = tools.strField(call.input, "action") orelse return false;
-        return eq(u8, action, "use") or eq(u8, action, "create");
-    }
-    return control.toolInvalidatesEval(call);
-}
-
 fn reconcile(self: *const Agent, r: *Summary) void {
     r.open_items = std.math.cast(u32, goals.unresolvedCount(self)) orelse std.math.maxInt(u32);
     // taskVerified is deliberately vacuous for ordinary chat. It can veto a
@@ -225,7 +217,7 @@ pub fn observe(self: *Agent, calls: []const tools.ToolCall, results: []const too
         const d = classify(call);
         // runTools rejects all siblings of the verifier without executing them.
         const rejected = if (verifier) |v| i != v else false;
-        if (!rejected and invalidates(call) and (!result.is_error or (!self.eval_verified and !self.eval_repair_pending))) {
+        if (!rejected and control.toolInvalidatesEval(call) and (!result.is_error or (!self.eval_verified and !self.eval_repair_pending))) {
             r.invalidated_at = r.batches;
             if (r.verdict != .none) r.freshness = .stale;
         }
@@ -290,6 +282,14 @@ fn advice(action: Intervention) []const u8 {
 /// No extra requests, transcript scans, private text, or synthetic human turns.
 pub fn beforeRequest(self: *Agent) void {
     const s = &self.health;
+    if (s.gaps.reads != 0 or s.gaps.effects != 0) {
+        // A pre-dispatch crash may predate the very first health receipt.
+        const arena = self.historyAlloc();
+        const text = std.fmt.allocPrint(arena, "Internal recovery note, not a new request: {d} interrupted reads, {d} uncertain effects. Keep saved results. Refresh only needed reads. Inspect actual files, jobs or external state before any retry. If an effect cannot be reconciled, ask before repeating it. Recheck verification.", .{ s.gaps.reads, s.gaps.effects }) catch return;
+        const note = @import("named_work.zig").userNudge(arena, self.provider.kind, text) catch return;
+        self.messages.append(@import("session_wake.zig").mark(arena, note) catch return) catch return;
+        s.gaps = .{};
+    }
     if (s.snapshot.batches == 0) return;
     const rewritten = s.generation != self.history_rewrites or s.recovered;
     if (!s.pending and !rewritten) return;
@@ -496,6 +496,20 @@ test "task health: a gate rejection keeps a pass; shell, workers and workspace s
     try equal(.stale, summary(&agent).freshness);
     for (0..3) |_| step(&agent, "attempt_completion", "stale", true);
     try equal(.run_eval, summary(&agent).intervention);
+}
+
+test "task health: recovery is one-shot even without an earlier batch receipt" {
+    var a: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer a.deinit();
+    var agent = fixture(a.allocator());
+    agent.health.gaps = .{ .reads = 1, .effects = 2 };
+    beginTurn(&agent);
+    beforeRequest(&agent);
+    beforeRequest(&agent);
+    try equal(1, agent.messages.items.len);
+    const raw = try std.json.Stringify.valueAlloc(agent.arena, agent.messages.items[0], .{});
+    try expect(std.mem.indexOf(u8, raw, "2 uncertain effects") != null);
+    try expect(!agent.eval_verified);
 }
 
 test "task health: compact semantic notice across wires is one-shot, redacted and not human input" {

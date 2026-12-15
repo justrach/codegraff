@@ -6,12 +6,29 @@ const Kind = @import("provider.zig").Provider.Kind;
 pub const tool_outcome_unknown = "[TOOL_OUTCOME_UNKNOWN: session interrupted while this tool call was in flight; verify state before re-running non-idempotent commands]";
 pub const tool_interrupted_readonly = "[TOOL_INTERRUPTED_READONLY: session interrupted while this read-only tool call was in flight; no state was modified, safe to re-run directly]";
 
+/// Tally only gaps we actually repair. Never interpret a pasted placeholder,
+/// a previous repair, or a tool's own result text as an interruption.
+pub const Gaps = struct {
+    reads: u16 = 0,
+    effects: u16 = 0,
+
+    fn missing(self: *Gaps, name: []const u8) []const u8 {
+        if (isReadOnlyTool(name)) self.reads +|= 1 else self.effects +|= 1;
+        return missingToolTextFor(name);
+    }
+};
+
 pub fn prepare(a: std.mem.Allocator, kind: Kind, history: *std.json.Array) void {
+    _ = prepareWithGaps(a, kind, history);
+}
+
+pub fn prepareWithGaps(a: std.mem.Allocator, kind: Kind, history: *std.json.Array) Gaps {
+    var gaps: Gaps = .{};
     messages.sanitizeMessagesUtf8(a, history);
     switch (kind) {
         .openai => {
             messages.normalizeOpenAIHistory(a, history);
-            repairOpenAIDanglingBatch(a, history);
+            repairOpenAIDanglingBatch(a, history, &gaps);
         },
         .responses => {
             for (history.items) |*item| {
@@ -21,7 +38,7 @@ pub fn prepare(a: std.mem.Allocator, kind: Kind, history: *std.json.Array) void 
                 repair(a, &item.object, "output", false);
             }
             messages.normalizeResponsesHistory(a, history);
-            repairResponsesDanglingBatch(a, history);
+            repairFunctionBatch(a, history, &gaps, false);
         },
         .anthropic => {
             for (history.items) |*item| {
@@ -35,10 +52,14 @@ pub fn prepare(a: std.mem.Allocator, kind: Kind, history: *std.json.Array) void 
                     repair(a, &block.object, "content", true);
                 }
             }
-            repairAnthropicDanglingBatch(a, history);
+            repairAnthropicDanglingBatch(a, history, &gaps);
         },
-        .interactions => @import("interactions_steps.zig").normalizeHistory(a, history),
+        .interactions => {
+            @import("interactions_steps.zig").normalizeHistory(a, history);
+            repairFunctionBatch(a, history, &gaps, true);
+        },
     }
+    return gaps;
 }
 
 /// A replay after pause_turn or a failed turn can end on an assistant reply.
@@ -84,7 +105,7 @@ pub fn missingToolTextFor(name: []const u8) []const u8 {
     return tool_outcome_unknown;
 }
 
-fn repairOpenAIDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) void {
+fn repairOpenAIDanglingBatch(a: std.mem.Allocator, history: *std.json.Array, gaps: *Gaps) void {
     var i: usize = 0;
     while (i < history.items.len) {
         const item = history.items[i];
@@ -122,7 +143,7 @@ fn repairOpenAIDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) voi
                 var msg: std.json.ObjectMap = .empty;
                 msg.put(a, "role", .{ .string = "tool" }) catch break;
                 msg.put(a, "tool_call_id", .{ .string = id }) catch break;
-                msg.put(a, "content", .{ .string = missingToolTextFor(name) }) catch break;
+                msg.put(a, "content", .{ .string = gaps.missing(name) }) catch break;
                 history.insert(j, .{ .object = msg }) catch break;
                 j += 1;
             }
@@ -150,7 +171,7 @@ fn makeAnthropicToolResultBlock(a: std.mem.Allocator, id: []const u8, text: []co
     return .{ .object = blk };
 }
 
-fn repairAnthropicDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) void {
+fn repairAnthropicDanglingBatch(a: std.mem.Allocator, history: *std.json.Array, gaps: *Gaps) void {
     var i: usize = 0;
     while (i < history.items.len) {
         const item = history.items[i];
@@ -193,7 +214,7 @@ fn repairAnthropicDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
                     }
                 }
                 if (!found) {
-                    const synth = makeAnthropicToolResultBlock(a, id, missingToolTextFor(name)) catch break;
+                    const synth = makeAnthropicToolResultBlock(a, id, gaps.missing(name)) catch break;
                     ucontent.array.append(synth) catch break;
                 }
             }
@@ -205,7 +226,7 @@ fn repairAnthropicDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
                 const id = strField(blk.object, "id");
                 if (id.len == 0) continue;
                 const name = strField(blk.object, "name");
-                const synth = makeAnthropicToolResultBlock(a, id, missingToolTextFor(name)) catch break;
+                const synth = makeAnthropicToolResultBlock(a, id, gaps.missing(name)) catch break;
                 blocks.append(synth) catch break;
             }
             if (blocks.items.len > 0) {
@@ -221,15 +242,17 @@ fn repairAnthropicDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
     }
 }
 
-fn isResponsesBatchItem(item: std.json.Value) bool {
+fn inFunctionBatch(item: std.json.Value, interactions: bool) bool {
     if (item != .object) return false;
     const t = strField(item.object, "type");
+    if (interactions) return std.mem.eql(u8, t, "function_call") or std.mem.eql(u8, t, "function_result") or std.mem.eql(u8, t, "thought") or std.mem.eql(u8, t, "model_output");
     if (std.mem.eql(u8, t, "function_call") or std.mem.eql(u8, t, "function_call_output") or std.mem.eql(u8, t, "reasoning")) return true;
     if (std.mem.eql(u8, t, "message") and std.mem.eql(u8, strField(item.object, "role"), "assistant")) return true;
     return false;
 }
 
-fn repairResponsesDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) void {
+fn repairFunctionBatch(a: std.mem.Allocator, history: *std.json.Array, gaps: *Gaps, comptime interactions: bool) void {
+    const result_type = if (interactions) "function_result" else "function_call_output";
     var i: usize = 0;
     while (i < history.items.len) {
         const item = history.items[i];
@@ -238,7 +261,7 @@ fn repairResponsesDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
             continue;
         }
         var j = i + 1;
-        while (j < history.items.len and isResponsesBatchItem(history.items[j])) : (j += 1) {}
+        while (j < history.items.len and inFunctionBatch(history.items[j], interactions)) : (j += 1) {}
         var k = i;
         const orig_end = j;
         while (k < orig_end) : (k += 1) {
@@ -249,22 +272,45 @@ fn repairResponsesDanglingBatch(a: std.mem.Allocator, history: *std.json.Array) 
             const name = strField(fc.object, "name");
             var found = false;
             for (history.items[i..j]) |out| {
-                if (out == .object and std.mem.eql(u8, strField(out.object, "type"), "function_call_output") and std.mem.eql(u8, callIdField(out.object), cid)) {
+                if (out == .object and std.mem.eql(u8, strField(out.object, "type"), result_type) and std.mem.eql(u8, callIdField(out.object), cid)) {
                     found = true;
                     break;
                 }
             }
             if (!found) {
-                var msg: std.json.ObjectMap = .empty;
-                msg.put(a, "type", .{ .string = "function_call_output" }) catch break;
-                msg.put(a, "call_id", .{ .string = cid }) catch break;
-                msg.put(a, "output", .{ .string = missingToolTextFor(name) }) catch break;
-                history.insert(j, .{ .object = msg }) catch break;
+                const text = gaps.missing(name);
+                const result: std.json.Value = if (interactions)
+                    @import("interactions_steps.zig").functionResult(a, cid, if (name.len > 0) name else "tool", text) catch break
+                else blk: {
+                    var msg: std.json.ObjectMap = .empty;
+                    msg.put(a, "type", .{ .string = result_type }) catch break;
+                    msg.put(a, "call_id", .{ .string = cid }) catch break;
+                    msg.put(a, "output", .{ .string = text }) catch break;
+                    break :blk .{ .object = msg };
+                };
+                history.insert(j, result) catch break;
                 j += 1;
             }
         }
         i = j;
     }
+}
+
+test "crash-tail Interactions preserves a saved sibling and reports only new gaps" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var hist = (try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\[{"type":"function_call","id":"a","name":"shell"},
+        \\ {"type":"function_call","id":"b","name":"read_file"},
+        \\ {"type":"function_call","id":"c","name":"edit_file"},
+        \\ {"type":"function_result","call_id":"c","name":"edit_file","result":[{"type":"text","text":"saved"}]}]
+    , .{})).array;
+    try std.testing.expectEqual(Gaps{ .reads = 1, .effects = 1 }, prepareWithGaps(a, .interactions, &hist));
+    try std.testing.expectEqual(Gaps{}, prepareWithGaps(a, .interactions, &hist));
+    try std.testing.expectEqual(6, hist.items.len);
+    try std.testing.expectEqualStrings("shell", strField(hist.items[4].object, "name"));
+    try std.testing.expectEqualStrings(tool_outcome_unknown, strField(hist.items[4].object.get("result").?.array.items[0].object, "text"));
 }
 
 fn repair(a: std.mem.Allocator, obj: *std.json.ObjectMap, field: []const u8, blocks_allowed: bool) void {

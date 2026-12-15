@@ -133,12 +133,21 @@ pub fn capture(gpa: Allocator, io: Io, verifier: []const u8) ?Digest {
     var scratch = std.heap.ArenaAllocator.init(gpa);
     defer scratch.deinit();
     const arena = scratch.allocator();
-    const status = gitStream(arena, gpa, io, &.{ "git", "status", "--porcelain", "-z", "-uall" }) orelse return null;
-    const diff = gitStream(arena, gpa, io, &.{ "git", "diff", "--binary", "HEAD" }) orelse return null;
+    // Two clean commits have identical status and diff. Include HEAD and the
+    // checkout identity. Porcelain paths are relative to the repo, not cwd.
+    const identity = gitStream(arena, gpa, io, &.{ "git", "rev-parse", "--show-toplevel", "HEAD" }) orelse return null;
+    const end = std.mem.indexOfScalar(u8, identity, '\n') orelse return null;
+    const top = std.mem.trimEnd(u8, identity[0..end], "\r");
+    const root = Io.Dir.openDirAbsolute(io, top, .{}) catch return null;
+    defer root.close(io);
+    // A new trace or eval-log row in a non-ignored .graff is not an edit.
+    const status = gitStream(arena, gpa, io, &.{ "git", "status", "--porcelain", "-z", "-uall", "--", ":/", ":(top,exclude).graff" }) orelse return null;
+    const diff = gitStream(arena, gpa, io, &.{ "git", "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD" }) orelse return null;
     const paths = untrackedPaths(arena, status) catch return null;
     if (paths.len > max_untracked_files) return null;
     var parts: std.ArrayList(Part) = .empty;
     parts.append(arena, .{ .label = "verifier", .bytes = verifier }) catch return null;
+    parts.append(arena, .{ .label = "checkout", .bytes = identity }) catch return null;
     parts.append(arena, .{ .label = "status", .bytes = status }) catch return null;
     parts.append(arena, .{ .label = "diff", .bytes = diff }) catch return null;
     var budget: usize = max_untracked_bytes;
@@ -146,7 +155,9 @@ pub fn capture(gpa: Allocator, io: Io, verifier: []const u8) ?Digest {
         // A file that will not read - deleted between the two probes, a fifo,
         // a symlink to nowhere, or simply bigger than what is left of the
         // budget - makes the whole fingerprint unknown rather than partial.
-        const body = Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(budget)) catch return null;
+        const stat = root.statFile(io, p, .{ .follow_symlinks = false }) catch return null;
+        if (stat.kind != .file) return null;
+        const body = root.readFileAlloc(io, p, arena, .limited(budget)) catch return null;
         budget -= body.len;
         parts.append(arena, .{ .label = p, .bytes = body }) catch return null;
     }

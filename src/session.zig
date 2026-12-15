@@ -454,7 +454,7 @@ pub fn loadSession(root: *Agent, keys: *Keys, arena: Allocator, name: []const u8
     root.messages = msgs;
     root.compaction_window = compaction_window;
     try @import("image_history_repair.zig").repair(root.gpa, scratch, &root.messages);
-    @import("history_wire.zig").prepare(scratch, root.provider.kind, &root.messages);
+    const gaps = @import("history_wire.zig").prepareWithGaps(scratch, root.provider.kind, &root.messages);
     // #752: truncated `function.arguments` strings 400 every later request.
     tool_call_args.repairHistory(root.gpa, scratch, root.messages.items);
     if (@import("main.zig").g_session_arena != null and !root.sub) {
@@ -468,6 +468,7 @@ pub fn loadSession(root: *Agent, keys: *Keys, arena: Allocator, name: []const u8
     root.ultracode_mode = ultracode_mode;
     root.goal = goal;
     root.health = .{};
+    root.eval_fp = null;
     root.eval_verified = false;
     root.eval_repair_pending = false;
     if (obj.get("task_health")) |saved| {
@@ -476,6 +477,7 @@ pub fn loadSession(root: *Agent, keys: *Keys, arena: Allocator, name: []const u8
             if (history.batches != 0) root.health.restore(history);
         } else |_| {} // Optional advisory metadata never prevents loading history.
     }
+    root.health.gaps = gaps;
     root.todos.clearRetainingCapacity(); // never inherit another conversation's checklist (#318)
     if (obj.get("todos")) |tv| try appendTodosFromValue(arena, &root.todos, tv);
     root.todos_dirty = false; // restored todos are persisted state, never this-process completion evidence (#318)

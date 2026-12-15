@@ -64,6 +64,7 @@ pub const Notice = enum { none, repeated, reworded };
 
 /// Turn-scoped runs of repeating batches. No heap.
 pub const Tracker = struct {
+    cycle: @import("failure_cycle.zig").State = .{},
     calls: Run = .{},
     results: Run = .{},
     carry: bool = false,
@@ -93,6 +94,7 @@ pub const Tracker = struct {
 
     /// The text that ends the turn, once a run reached its stop.
     pub fn stopText(self: *const Tracker) ?[]const u8 {
+        if (self.cycle.withheld >= 2) return @import("failure_cycle.zig").stopped;
         if (self.calls.len >= stop_at) return stop_text;
         if (self.results.len >= reworded_stop_at) return reworded_stop_text;
         return null;
@@ -243,7 +245,9 @@ pub fn observe(self: anytype, calls: []const tools.ToolCall, results: []tools.Ex
         key.* = try callKey(self.arena, call);
         name.* = call.name;
     }
-    const notice = switch (self.tool_repeat.note(fingerprint(keys, results), resultFingerprint(names, results))) {
+    const fp = fingerprint(keys, results);
+    try self.tool_repeat.cycle.observe(self.arena, calls, results, fp);
+    const notice = switch (self.tool_repeat.note(fp, resultFingerprint(names, results))) {
         .none => return,
         .repeated => nudge_text,
         .reworded => reworded_nudge_text,
