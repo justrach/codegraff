@@ -223,7 +223,7 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
             // with real tools falls back to json_object + schema-in-prompt.
             if (self.output_schema) |schema_json| {
                 const sox = @import("agent_request_body_responses.zig");
-                if (!self.sox_json_object)
+                if (@import("route_compat.zig").formatting(self.provider, self.sox_json_object) == .response_format)
                     try sox.writeResponseFormat(&s, schema_json)
                 else if (tools != null)
                     try sox.writeJsonObjectFormat(&s)

@@ -253,6 +253,16 @@ pub fn listDeferredNative(arena: Allocator) !?[]const u8 {
     return aw.writer.buffered();
 }
 
+// Route-specific advice belongs beside a verified callable schema, not in
+// the shared system prompt or the cached tool definitions (ADR 0414).
+fn writeSpec(agent: anytype, w: *Io.Writer, spec: schema.ToolSpec) !void {
+    if (@TypeOf(agent) == *@import("agent.zig").Agent and std.mem.eql(u8, spec.name, "subagent")) {
+        const hint = @import("prompt_guidance.zig").workerHint(agent) catch "";
+        if (hint.len != 0) try w.print("{s}\n", .{hint});
+    }
+    try w.print("{s}: {s}\n", .{ spec.name, spec.schema });
+}
+
 /// Fallback when neither deferred natives nor deferred MCP tools matched `query`:
 /// surface already-active native matches as callable, or explain gated/miss state.
 pub fn fallbackNativeQuery(agent: anytype, query: []const u8) !?ExecResult {
@@ -269,7 +279,7 @@ pub fn fallbackNativeQuery(agent: anytype, query: []const u8) !?ExecResult {
         if (scoreSpec(spec.name, spec.desc, query) == 0) continue;
         if (!agentCatalogHasTool(agent, spec.name)) continue;
         try seen.append(agent.arena, spec.name);
-        try active_aw.writer.print("{s}: {s}\n", .{ spec.name, spec.schema });
+        try writeSpec(agent, &active_aw.writer, spec);
         active_count += 1;
     }
     for (local_tools.catalogExtras(agent.arena)) |s| {
@@ -353,7 +363,7 @@ pub fn handleLoadNative(agent: anytype, input: Value) !?ExecResult {
                 continue;
             }
             verified += 1;
-            try aw.writer.print("{s}: {s}\n", .{ m.name, m.spec.schema });
+            try writeSpec(agent, &aw.writer, m.spec);
         }
         if (verified == 0) return null;
         const head = try std.fmt.allocPrint(
@@ -437,7 +447,7 @@ pub fn handleLoadNative(agent: anytype, input: Value) !?ExecResult {
         );
     }
     for (callable.items) |c| {
-        try out.writer.print("{s}: {s}\n", .{ c.name, c.spec.schema });
+        try writeSpec(agent, &out.writer, c.spec);
     }
     if (unavailable.items.len > 0) {
         try out.writer.writeAll("Unavailable native tool(s) in this session (not loaded, cannot be called):\n");

@@ -219,11 +219,7 @@ pub fn applyEnvKnobs(arena: Allocator, environ_map: anytype) !void {
     if (environ_map.get("GRAFF_CONTEXT_LIMIT")) |v| @import("context_limits.zig").applyEnv(v);
     // #204: GRAFF_COMPACT_PCT overrides the auto-compaction threshold as a percent
     // of the window (default 80). Clamped to 1..100; ignored if unparseable or 0.
-    if (environ_map.get("GRAFF_COMPACT_PCT")) |v| {
-        if (std.fmt.parseInt(u8, std.mem.trim(u8, v, " \t"), 10)) |pct| {
-            if (pct > 0) provider_mod.g_compact_pct_override = @min(pct, 100);
-        } else |_| {}
-    }
+    @import("compact_at.zig").applyEnv(environ_map.get("GRAFF_COMPACT_PCT"));
     // GRAFF_SERVER_COMPACT=0/false/off: force the client arm; =1/true/on:
     // force the server arm. Unset → #compact-ab assignment decides.
     if (environ_map.get("GRAFF_SERVER_COMPACT")) |v| {

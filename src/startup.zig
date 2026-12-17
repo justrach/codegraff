@@ -448,7 +448,7 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
         return true;
     }
     if ((comptime build_options.extras) and flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "doctor")) {
-        try @import("doctor_live.zig").cliCommand(gpa, io, arena, init.environ_map.get("HOME") orelse "", flags.positionals.items[1..]);
+        if (flags.doctor_compat) try @import("doctor_compat.zig").command(io, arena, init.environ_map, flags) else try @import("doctor_live.zig").cliCommand(gpa, io, arena, init.environ_map.get("HOME") orelse "", flags.positionals.items[1..]);
         return true;
     }
 

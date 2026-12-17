@@ -10,7 +10,7 @@ const Value = std.json.Value;
 const Allocator = std.mem.Allocator;
 
 pub const empty_object = "{}";
-pub const invalid_exec_message = "tool call arguments were truncated or not a JSON object; the call was not executed";
+pub const invalid_exec_message = "tool call arguments were truncated or not a JSON object; the call was not executed. Reissue only this call with one complete JSON object matching its schema, not an array or quoted JSON.";
 /// #1218: the response stopped (output limit, or a stream that ended before
 /// its terminal event) while this call was still being written. The model
 /// gets the cause and the fix, not a malformed-JSON guess it retries as-is.
@@ -23,6 +23,15 @@ pub const Parsed = struct {
     /// False: do not execute; persist `{}` instead of the raw fragment.
     valid: bool,
 };
+
+/// A present field of the wrong wire type must not look like the empty
+/// string accepted for completed no-argument calls. Keep the raw string
+/// for cut detection, but never try to coerce or run a malformed value.
+pub fn stringArguments(alloc: Allocator, obj: std.json.ObjectMap) struct { raw: []const u8, parsed: Parsed } {
+    const args = obj.get("arguments") orelse Value{ .string = "" };
+    if (args != .string) return .{ .raw = "", .parsed = .{ .input = .{ .object = .empty }, .valid = false } };
+    return .{ .raw = args.string, .parsed = parse(alloc, args.string) };
+}
 
 /// Empty arguments still run as `{}` (a completed empty call). Anything that is
 /// not a JSON object — truncated strings, arrays, scalars — is invalid.
@@ -136,8 +145,8 @@ pub fn repairMessage(gpa: Allocator, map_alloc: Allocator, m: *Value) void {
     if (tcs != .array) return;
     for (tcs.array.items) |*tc| {
         if (tc.* != .object) continue;
-        var function = tc.object.get("function") orelse continue;
-        if (function != .object) continue;
+        const function = tc.object.getPtr("function") orelse continue;
+        if (function.* != .object) continue;
         repairArgumentsField(gpa, map_alloc, &function.object);
     }
 }

@@ -361,3 +361,145 @@ test "recoverCrashTailSuffix: replays uncommitted beforeToolBatch suffix onto st
     try testing.expectEqualStrings(history_wire.tool_interrupted_readonly, saved_checkpoint.items[4].object.get("content").?.string);
     try testing.expectEqualStrings(history_wire.tool_outcome_unknown, saved_checkpoint.items[5].object.get("content").?.string);
 }
+
+const recovery = @import("session_recovery.zig");
+const receipt = @import("acp_receipts.zig");
+const main = @import("main.zig");
+const chat_path = ".graff/sessions/chat.session.json";
+
+fn resumed(a: Allocator, out: *Io.Writer) Agent {
+    return .{
+        .gpa = testing.allocator,
+        .arena = a,
+        .io = testing.io,
+        .client = undefined,
+        .provider = .{ .id = "test", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "test", .context = 100_000 },
+        .messages = .init(a),
+        .sub = false,
+        .label = "test",
+        .out = out,
+        .session_name = "chat",
+    };
+}
+
+test "session recovery: repaired gaps produce one private terminal notice and do not consume the model reminder" {
+    var scratch = std.heap.ArenaAllocator.init(testing.allocator);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const prior_json = main.json_mode;
+    const prior_unattended = main.unattended;
+    defer main.json_mode = prior_json;
+    defer main.unattended = prior_unattended;
+    main.json_mode = false;
+    main.unattended = false;
+    var output: Io.Writer.Allocating = .init(a);
+    var root = resumed(a, &output.writer);
+    root.messages = (try std.json.parseFromSliceLeaky(Value, a,
+        \\[{"role":"assistant","tool_calls":[{"id":"private-id","type":"function","function":{"name":"bash","arguments":"private command"}},{"id":"two","type":"function","function":{"name":"read_file","arguments":"{}"}}]}]
+    , .{})).array;
+    const wire = @import("history_wire.zig");
+    root.health.gaps = wire.prepareWithGaps(a, .openai, &root.messages);
+    recovery.loaded(&root, tmp.dir, chat_path, true, false);
+    try root.messages.append(try @import("session_wake.zig").message(a, "job finished"));
+    root.health.gaps.notice = recovery.beginTurn(&root);
+    try testing.expectEqual(0, output.written().len);
+    try root.messages.append(try msg(a, "user", "private prompt"));
+    const n = root.messages.items.len;
+    try testing.expect(recovery.beginTurn(&root) == null);
+    try testing.expect(recovery.beginTurn(&root) == null);
+    const line = output.written();
+    try testing.expectEqual(1, std.mem.count(u8, line, "Session recovery:"));
+    try testing.expect(std.mem.indexOf(u8, line, "Interrupted reads: 1") != null);
+    try testing.expect(std.mem.indexOf(u8, line, "Unknown action outcomes: 1") != null);
+    try testing.expect(std.mem.indexOf(u8, line, "Check files, jobs and external state") != null);
+    try testing.expect(std.mem.indexOf(u8, line, "private") == null);
+    try testing.expectEqual(n, root.messages.items.len);
+    try testing.expectEqual(wire.Gaps{ .reads = 1, .effects = 1 }, root.health.gaps);
+    root.health.gaps = wire.prepareWithGaps(a, .openai, &root.messages);
+    recovery.loaded(&root, tmp.dir, chat_path, true, false);
+    try testing.expect(root.health.gaps.notice == null);
+}
+
+test "session recovery: ACP v1 and v2 surface an interrupted checkpoint outside the JSON event stream" {
+    var scratch = std.heap.ArenaAllocator.init(testing.allocator);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var j = try receipt.testing.openOwnedAt(testing.allocator, testing.io, tmp.dir, "chat");
+        defer j.deinit();
+        try testing.expect(try j.put("private-id", "private-turn", "private text", .submitted));
+        try j.checkpoint(&.{"private-extension"});
+    }
+    const prior_json = main.json_mode;
+    main.json_mode = true;
+    defer main.json_mode = prior_json;
+    const v2 = @import("acp_v2.zig");
+    const prior_gate = v2.gate;
+    defer v2.gate = prior_gate;
+    defer v2.negotiate(null, 0);
+    v2.gate = true;
+    const params = try std.json.parseFromSliceLeaky(Value, a, "{\"protocolVersion\":2}", .{});
+    for ([_]bool{ false, true }) |draft| {
+        v2.negotiate(if (draft) params else null, 0);
+        var events: Io.Writer.Allocating = .init(a);
+        var out: Io.Writer.Allocating = .init(a);
+        var lock: Io.Mutex = .init;
+        var inbox: @import("acp_inbox.zig").Inbox = .{ .gpa = testing.allocator, .io = testing.io, .reader = undefined, .live_session = "chat", .out = &out.writer, .output_lock = &lock };
+        var root = resumed(a, &events.writer);
+        root.steer_inbox = &inbox;
+        recovery.loaded(&root, tmp.dir, chat_path, true, false);
+        try root.messages.append(try msg(a, "user", "private prompt"));
+        try testing.expect(recovery.beginTurn(&root) == null);
+        try testing.expect(recovery.beginTurn(&root) == null);
+        try testing.expectEqual(0, events.written().len);
+        try testing.expectEqual(1, root.messages.items.len);
+        const body = out.written();
+        try testing.expect(std.mem.indexOf(u8, body, "private") == null);
+        try testing.expect(std.mem.indexOf(u8, body, "possible side effects") != null);
+        const frame = try std.json.parseFromSliceLeaky(Value, a, body, .{});
+        const update = frame.object.get("params").?.object.get("update").?;
+        try testing.expectEqualStrings(if (draft) "notice" else "agent_message_chunk", update.object.get("sessionUpdate").?.string);
+    }
+}
+
+test "session recovery: machine output, foreign sessions and dismissed checkpoints stay quiet" {
+    var scratch = std.heap.ArenaAllocator.init(testing.allocator);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var j = try receipt.testing.openOwnedAt(testing.allocator, testing.io, tmp.dir, "chat");
+        defer j.deinit();
+        try testing.expect(try j.put("id", "turn", "private", .submitted));
+    }
+    var out: Io.Writer.Allocating = .init(a);
+    var root = resumed(a, &out.writer);
+    try root.messages.append(try msg(a, "user", "prompt"));
+    recovery.loaded(&root, tmp.dir, chat_path, false, false);
+    try testing.expect(root.health.gaps.notice == null);
+    recovery.loaded(&root, tmp.dir, chat_path, true, true);
+    try testing.expect(root.health.gaps.notice == null);
+    recovery.loaded(&root, tmp.dir, chat_path, true, false);
+    try testing.expect(root.health.gaps.notice != null);
+    recovery.dismissed(&root);
+    try testing.expect(root.health.gaps.notice == null);
+    const prior_json = main.json_mode;
+    const prior_unattended = main.unattended;
+    defer main.json_mode = prior_json;
+    defer main.unattended = prior_unattended;
+    for (0..3) |i| {
+        main.json_mode = i == 0;
+        main.unattended = i == 1;
+        root.health.gaps = .{ .reads = 1 };
+        recovery.loaded(&root, tmp.dir, chat_path, true, false);
+        if (i == 2) root.session_name = "different";
+        try testing.expect(recovery.beginTurn(&root) == null);
+        try testing.expect(root.health.gaps.notice == null);
+    }
+    try testing.expectEqual(0, out.written().len);
+}

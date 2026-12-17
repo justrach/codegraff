@@ -107,9 +107,6 @@ pub fn runOneshotPrompt(gpa: Allocator, io: Io, arena: Allocator, root: *agent_m
     const had_schema = pending_schema != null;
     if (pending_schema) |schema_json| {
         root.output_schema = schema_json;
-        // Gemini (via the gateway) accepts json_schema then ignores it, so the
-        // #543 sox path never learns. Force schema-in-prompt + structured_output.
-        if (std.mem.startsWith(u8, root.provider.model, "gemini")) root.sox_json_object = true;
         root.text_only = true;
         defer {
             root.text_only = false;

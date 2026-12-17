@@ -11,25 +11,20 @@ const serde = @import("serde.zig");
 // Match the minimal applyProviderInner fixture in providers.zig. No catalog
 // refresh or turn execution is involved; credentials are inert test strings.
 fn agent(arena: std.mem.Allocator, home: []const u8, p: Provider) !Agent {
-    var root: Agent = undefined;
-    root.io = std.testing.io;
-    root.jev_effort_pending = .{};
-    root.home = home;
-    root.provider = p;
-    root.subagent_provider = null;
-    root.subagent_provider_explicit = true;
-    root.arena = arena;
-    root.registry = null;
-    root.messages = std.json.Array.init(arena);
+    var root: Agent = .{
+        .gpa = std.testing.allocator,
+        .arena = arena,
+        .io = std.testing.io,
+        .client = undefined,
+        .home = home,
+        .provider = p,
+        .subagent_provider_explicit = true,
+        .messages = .init(arena),
+        .sub = false,
+        .label = "fixture",
+        .out = null,
+    };
     try root.messages.append(try @import("messages.zig").textMessage(arena, "user", "keep this conversation"));
-    root.sub = false;
-    root.strict = false;
-    root.sys_normal = "";
-    root.sys_strict = "";
-    root.tools_anthropic = "";
-    root.tools_openai = "";
-    root.tools_responses = "";
-    root.keep_context = true;
     root.last_context_tokens = 220_000;
     root.context_local_tokens = 321;
     root.last_cache_read = 12_345;

@@ -47,6 +47,10 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.yielded = null;
     if (!self.sub) self.pending_turn_shell_jobs.reset();
     self.read_miss.reset();
+    const deferred_notice = @import("session_recovery.zig").beginTurn(self);
+    defer if (deferred_notice) |notice| {
+        self.health.gaps.notice = notice;
+    };
     @import("task_health.zig").beginTurn(self);
     self.tool_repeat.reset();
     // #581: the pin latch is per user turn. Inside an orchestrator baton the

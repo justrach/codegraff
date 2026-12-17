@@ -81,13 +81,12 @@ pub fn step(comptime Host: type, self: anytype, root: std.json.ObjectMap) !?[]co
             const why = tool_call_args.takeInvalidMark(&tc.object);
             const function = tc.object.get("function") orelse continue;
             if (function != .object) continue;
-            const args_str = if (function.object.get("arguments")) |a| (if (a == .string) a.string else "") else "";
-            const parsed = tool_call_args.parse(self.scratchAlloc(), args_str); // #124: execution-only tree
+            const args = tool_call_args.stringArguments(self.scratchAlloc(), function.object);
             const name = if (function.object.get("name")) |n| (if (n == .string) n.string else "") else "";
             if (name.len == 0) continue; // can't dispatch a nameless call
             const id = if (tc.object.get("id")) |x| (if (x == .string) x.string else "") else "";
-            const cut = why == .cut or callCut(self.gpa, limited(root), tc.object, args_str);
-            try calls.append(self.gpa, .{ .id = id, .name = name, .input = parsed.input, .args_ok = parsed.valid and why == .none and !cut, .cut = cut });
+            const cut = why == .cut or callCut(self.gpa, limited(root), tc.object, args.raw);
+            try calls.append(self.gpa, .{ .id = id, .name = name, .input = args.parsed.input, .args_ok = args.parsed.valid and why == .none and !cut, .cut = cut });
         }
     };
     const msg_alloc = self.historyAlloc();

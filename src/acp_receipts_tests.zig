@@ -239,6 +239,43 @@ test "ACP receipts refuse symlinks and insecure files" {
     try t.expectError(error.FileNotFound, j.dir.statFile(io, "outside", .{}));
 }
 
+test "session recovery: receipt probe never creates state, reports live work or replays prompts" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const peek = receipts.recovery;
+    try t.expectEqual(.none, peek(a, io, tmp.dir, "chat"));
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(io, ".graff", .{}));
+    {
+        var j = try receipts.testing.openOwnedAt(a, io, tmp.dir, "chat");
+        defer j.deinit();
+        try t.expect(try j.put("id", "turn", "private text", .submitted));
+        try j.checkpoint(&.{ "read_file", "private-extension" });
+        try t.expectEqual(.none, peek(a, io, tmp.dir, "chat"));
+    }
+    const original = try read(tmp.dir);
+    defer a.free(original);
+    try t.expectEqual(.review, peek(a, io, tmp.dir, "chat"));
+    try t.expectEqual(.none, peek(a, io, tmp.dir, "other"));
+    const kept = try read(tmp.dir);
+    defer a.free(kept);
+    try t.expectEqualSlices(u8, original, kept);
+    {
+        var j = try receipts.testing.openOwnedAt(a, io, tmp.dir, "chat");
+        defer j.deinit();
+        try j.discard("turn");
+    }
+    try t.expectEqual(.none, peek(a, io, tmp.dir, "chat"));
+    {
+        var j = try receipts.testing.openOwnedAt(a, io, tmp.dir, "chat");
+        defer j.deinit();
+        try t.expect(try j.put("next", "again", "private", .submitted));
+        try j.checkpoint(&.{"read_file"});
+    }
+    try t.expectEqual(.interrupted, peek(a, io, tmp.dir, "chat"));
+    try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "corrupt" });
+    try t.expectEqual(.none, peek(a, io, tmp.dir, "chat"));
+}
+
 fn allocationFailure(alloc: std.mem.Allocator) !void {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();

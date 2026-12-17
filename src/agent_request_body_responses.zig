@@ -75,8 +75,10 @@ pub fn write(self: *Agent, s: *std.json.Stringify, tools: ?[]const u8, force_too
         try serde.writeOpenAITools(s, self.scratchAlloc(), async_payload); // #261 follow-up
         try s.objectField("tool_choice");
         try s.write(if (self.server_compaction_request or self.synthesis.keepsCatalogOrLanded(self)) "none" else if (force_tool) "required" else "auto");
-        try s.objectField("parallel_tool_calls");
-        try s.write(true);
+        if (@import("route_compat.zig").parallelOption(self.provider, self.parallel_rejected)) {
+            try s.objectField("parallel_tool_calls");
+            try s.write(true);
+        }
     }
     // Codex / ChatGPT plan service tier (/fast, /ultrafast): priority or ultrafast —
     // a ChatGPT-backend field direct API and third-party providers must never see.
@@ -85,23 +87,25 @@ pub fn write(self: *Agent, s: *std.json.Stringify, tools: ?[]const u8, force_too
         try s.objectField("service_tier");
         try s.write(tier);
     }
-    try s.objectField("reasoning");
-    try s.beginObject();
-    try s.objectField("effort");
-    // #379: compaction summaries run at low — a high-effort reasoner can
-    // complete with only reasoning items and zero output text. GRAFF_COMPACT_MIX's
-    // synthesis pass runs at session effort (compact_mix.zig); the guards still apply.
-    const effective_reasoning = self.length_effort_override orelse self.reasoning;
-    const effort = if (self.compaction_request and !self.server_compaction_request and !@import("compact_mix.zig").synthSessionEffort() and !@import("effort_route.zig").mimoRoute(self.provider.id, self.provider.model)) "low" else @import("effort_route.zig").wireEffort(self.provider.id, self.provider.model, @tagName(effective_reasoning));
-    try s.write(effort);
-    // summary:auto streams reasoning_summary_text.delta (reasoningDelta already parses it); without it silent reasoning emits NO frames — the stall watchdog cannot tell thinking from a dead socket.
-    // ADR 0231: nobody watches a -p or piped session's reasoning, and at low effort it stays short, so it goes without.
-    const unwatched = @import("ask_user.zig").g_no_human and std.mem.eql(u8, effort, "low");
-    if ((is_codex or std.mem.eql(u8, self.provider.id, "chatgpt-new")) and !unwatched) {
-        try s.objectField("summary");
-        try s.write("auto");
+    if (!self.effort_rejected) {
+        try s.objectField("reasoning");
+        try s.beginObject();
+        try s.objectField("effort");
+        // #379: compaction summaries run at low — a high-effort reasoner can
+        // complete with only reasoning items and zero output text. GRAFF_COMPACT_MIX's
+        // synthesis pass runs at session effort (compact_mix.zig); the guards still apply.
+        const effective_reasoning = self.length_effort_override orelse self.reasoning;
+        const effort = if (self.compaction_request and !self.server_compaction_request and !@import("compact_mix.zig").synthSessionEffort() and !@import("effort_route.zig").mimoRoute(self.provider.id, self.provider.model)) "low" else @import("effort_route.zig").wireEffort(self.provider.id, self.provider.model, @tagName(effective_reasoning));
+        try s.write(effort);
+        // summary:auto streams reasoning_summary_text.delta (reasoningDelta already parses it); without it silent reasoning emits NO frames — the stall watchdog cannot tell thinking from a dead socket.
+        // ADR 0231: nobody watches a -p or piped session's reasoning, and at low effort it stays short, so it goes without.
+        const unwatched = @import("ask_user.zig").g_no_human and std.mem.eql(u8, effort, "low");
+        if ((is_codex or std.mem.eql(u8, self.provider.id, "chatgpt-new")) and !unwatched) {
+            try s.objectField("summary");
+            try s.write("auto");
+        }
+        try s.endObject();
     }
-    try s.endObject();
     try s.objectField("include");
     try s.beginArray();
     if (!@import("effort_route.zig").grokFamily(self.provider.model)) try s.write("reasoning.encrypted_content");
@@ -145,9 +149,8 @@ pub fn schemaAwarePrompt(self: *Agent) ![]const u8 {
     // Anthropic `output_config.format` (provider id `anthropic`, no sox)
     // enforces server-side on the formatting turn — same light prompt as
     // Responses. minimax / kimi-anthropic stay on the tool.
-    const anthropic_tool_mode = self.provider.kind == .anthropic and
-        (self.sox_json_object or !@import("claude_wire.zig").isClaudeApi(self.provider.id, self.provider.model));
-    if ((self.provider.kind == .openai and self.sox_json_object) or anthropic_tool_mode) return std.mem.concat(self.scratchAlloc(), u8, &.{
+    const format = @import("route_compat.zig").formatting(self.provider, self.sox_json_object);
+    if (format == .structured_tool or format == .schema_prompt or format == .bridge) return std.mem.concat(self.scratchAlloc(), u8, &.{
         base,
         "\n\nA JSON output schema is enforced on your final answer. Use tools first to gather every fact you need — never guess values. This provider cannot enforce the schema server-side, so satisfy it yourself: call the structured_output tool when it is offered, otherwise reply with a single JSON object, matching exactly this schema: ",
         self.output_schema.?,
@@ -218,7 +221,7 @@ pub fn writeStructuredOutputTool(s: *std.json.Stringify, schema_json: []const u8
 /// structured_output tool, and a learned sox flag falls back to it too.
 /// True when it wrote `output_config`, with `effort` inside it (ADR 0219).
 pub fn writeAnthropicSchema(s: *std.json.Stringify, self: *const Agent, schema_json: []const u8, effort: ?[]const u8) !bool {
-    if (@import("claude_wire.zig").isClaudeApi(self.provider.id, self.provider.model) and !self.sox_json_object) {
+    if (@import("route_compat.zig").formatting(self.provider, self.sox_json_object) == .output_config) {
         try writeAnthropicOutputConfig(s, schema_json, effort);
         return true;
     }

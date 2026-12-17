@@ -76,7 +76,7 @@ pub fn applyProviderInner(root: *Agent, arena: Allocator, p: Provider, persist: 
     var note: []const u8 = "context kept";
     if (!same_format) {
         if (root.keep_context) {
-            @import("history_translate.zig").translateHistoryWithVision(arena, &root.messages, p.kind, @import("vision.zig").visionCapable(p));
+            try @import("provider_handoff.zig").translate(arena, root, p);
             note = "context translated & kept";
         } else {
             root.messages = std.json.Array.init(arena);
@@ -112,6 +112,7 @@ pub fn applyProviderInner(root: *Agent, arena: Allocator, p: Provider, persist: 
         root.cap_new = false; // per-provider token-cap quirk; relearn on rejection
         root.sox_json_object = false; // #543: json_schema support is per-provider; relearn
         root.effort_rejected = false; // new model may accept reasoning_effort; relearn
+        root.parallel_rejected = false; // likewise for parallel_tool_calls
         root.ws_off = false; // a previous Codex WS fallback must not leak across switches
         root.ws_transport_failures = 0;
         root.compact_transport_failures = 0;

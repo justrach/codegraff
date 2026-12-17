@@ -267,6 +267,8 @@ pub fn saveSessionTo(root: *Agent, arena: Allocator, dir: Io.Dir, name: []const 
 /// nothing needed writing. A synchronous caller keeps the ticket so it can ask
 /// `session_writer.errorFor` about ITS OWN write and not about someone else's.
 fn queueSave(root: *Agent, arena: Allocator, dir: Io.Dir, name: []const u8) !u64 {
+    // /clear and /new save the empty history, even when the draft is skipped.
+    if (root.messages.items.len == 0) root.health.gaps = .{};
     // #184: delay durable session creation until the conversation has meaningful
     // state — never leave a blank draft as an "Untitled session" on disk. Existing
     // files are untouched (we skip the write, we do not delete).
@@ -502,6 +504,7 @@ pub fn loadSession(root: *Agent, keys: *Keys, arena: Allocator, name: []const u8
     root.cap_new = false; // per-provider (like sox/effort below); relearn on rejection
     root.sox_json_object = false; // #543
     root.effort_rejected = false;
+    root.parallel_rejected = false;
     root.ws_off = false; // transport failures belong to the prior live session
     root.ws_transport_failures = 0;
     // A restored history is a DIFFERENT conversation, not an extension, and
@@ -520,4 +523,5 @@ pub fn loadSession(root: *Agent, keys: *Keys, arena: Allocator, name: []const u8
         subagent.g_agent_jobs.next_id = subagent_ledger.nextId();
     // ADR 0218: background jobs that outlived the last graff come back.
     @import("job_recover.zig").onLoad(root.gpa, root.io, name);
+    @import("session_recovery.zig").loaded(root, .cwd(), found.path, found.local, obj.contains("imported_from"));
 }

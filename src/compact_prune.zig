@@ -156,9 +156,9 @@ pub fn nearPressure(used: u64, at: u64) bool {
 }
 
 /// At 80% fold identical >=8 KiB reads; at 90% include >=4 KiB repeats
-/// and previous whole-file versions superseded by another full read.
-/// Smaller exact read_file repeats qualify together when replacing them
-/// would save at least the same tier's threshold after marker overhead.
+/// and earlier whole-file versions superseded at the same absolute path.
+/// Smaller exact read_file repeats must together save a meaningful share
+/// of the configured budget after marker overhead, up to the same 8/4 KiB.
 /// Never perturb a warm prefix, a transaction, or a server-owned window to
 /// make speculative room. This pass cannot initiate a model request.
 pub fn reduceRepeatedReads(agent: *Agent, used: u64) usize {
@@ -172,8 +172,12 @@ pub fn reduceRepeatedReads(agent: *Agent, used: u64) usize {
     const items = agent.messages.items;
     const cutoff = protectedCut(items, default_keep_recent_messages);
     if (cutoff == 0) return 0;
-    const min_bytes = if (used >= at - at / 10) default_min_inline_bytes else 2 * default_min_inline_bytes;
-    var copies = repeated.olderCopies(agent.gpa, items, cutoff, min_bytes) catch return 0;
+    const tier: usize = if (used >= at - at / 10) 1 else 2;
+    const min_bytes = tier * default_min_inline_bytes;
+    // At ~4 bytes/token, at/10 bytes buys back a quarter of a 10% pressure
+    // band. Require twice that at 80%, with 2/1 KiB minima on tiny windows.
+    const net_base: usize = @intCast(@min(default_min_inline_bytes, @max(1024, at / 10)));
+    var copies = repeated.olderCopiesWithNetFloor(agent.gpa, items, cutoff, min_bytes, tier * net_base) catch return 0;
     defer copies.deinit(agent.gpa);
     var saved: usize = 0;
     for (copies.items) |slot| {
@@ -459,19 +463,13 @@ test "compact_prune: protect a full turn and an unread parallel batch longer tha
     for (12..22) |i| try std.testing.expectEqualStrings(big, content(&agent, i));
 }
 
-test "compact_prune: cold repeated 2 KiB windows shrink serialized history and the context meter once" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+fn windowFixture(a: Allocator, windows: usize) !Agent {
     const messages = @import("messages.zig");
-    const savings = @import("context_savings.zig");
-    const serializedLen = @import("context_tokens.zig").serializedLen;
     var agent = testAgentFixture(a);
-    // Two passes through eight distinct 64-line windows. The second pass
-    // is still the active turn, longer than the fixed recent tail.
+    // Two passes through distinct 64-line windows. The second is still active.
     for (0..2) |pass| {
         try agent.messages.append(try messages.textMessage(a, "user", if (pass == 0) "Inspect" else "Verify"));
-        for (0..8) |window| {
+        for (0..windows) |window| {
             const id = try std.fmt.allocPrint(a, "r{d}-{d}", .{ pass, window });
             const args = try std.json.Stringify.valueAlloc(a, .{ .path = "source.zig", .start_line = window * 64 + 1, .end_line = (window + 1) * 64 }, .{});
             const call = try std.json.parseFromSliceLeaky(Value, a,
@@ -487,6 +485,85 @@ test "compact_prune: cold repeated 2 KiB windows shrink serialized history and t
         }
         try agent.messages.append(try messages.textMessage(a, "assistant", "Done"));
     }
+    return agent;
+}
+
+test "compact_prune: small windows adapt only the net duplicate budget at the configured pressure tiers" {
+    const provider = @import("provider.zig");
+    const prior = provider.g_compact_pct_override;
+    defer provider.g_compact_pct_override = prior;
+    provider.g_compact_pct_override = 80;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var agent = try windowFixture(a, 2);
+    // Only the first window repeats. Its raw 2048 bytes clear 2000, but
+    // its net savings do not, even in the higher pressure tier.
+    const changed = try a.dupe(u8, content(&agent, 10));
+    changed[1000] = 'X';
+    agent.messages.items[10].object.getPtr("content").?.* = .{ .string = changed };
+    const original = content(&agent, 4);
+    const latest = try std.json.Stringify.valueAlloc(a, agent.messages.items[6..], .{});
+    agent.provider.context = 25_000;
+    try std.testing.expectEqual(0, reduceRepeatedReads(&agent, agent.provider.compactAt() - 1));
+
+    // Lowering compact-at, not changing the model, makes the same saving
+    // material at 90%. A warm prefix still prevents the rewrite.
+    provider.g_compact_pct_override = 60;
+    const at = agent.provider.compactAt();
+    const high = at - at / 10;
+    agent.context_local_tokens = agent.fullRequestEstimateTokens();
+    agent.last_context_tokens = high;
+    try std.testing.expectEqual(0, reduceRepeatedReads(&agent, high - 1));
+    agent.last_cache_read = 1;
+    try std.testing.expect(!agent.autoCompact(std.testing.io));
+    agent.last_cache_read = 0;
+    try std.testing.expectEqual(0, agent.history_rewrites);
+    try std.testing.expect(agent.autoCompact(std.testing.io));
+    try std.testing.expectEqualStrings(repeated.duplicate_note, content(&agent, 2));
+    try std.testing.expectEqualStrings(original, content(&agent, 4));
+    try std.testing.expectEqualStrings(latest, try std.json.Stringify.valueAlloc(a, agent.messages.items[6..], .{}));
+    try std.testing.expect(agent.approxTokens() < high);
+    try std.testing.expect(!agent.autoCompact(std.testing.io));
+    try std.testing.expectEqual(1, agent.history_rewrites);
+}
+
+test "compact_prune: small windows keep a minimum net saving at 80% and never fold early" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var agent = try windowFixture(arena.allocator(), 2);
+    try std.testing.expectEqual(0, reduceRepeatedReads(&agent, agent.provider.compactAt() - 1));
+    agent.provider.context = 8_000;
+    const at = agent.provider.compactAt();
+    const low = at - at / 5;
+    try std.testing.expectEqual(0, reduceRepeatedReads(&agent, low - 1));
+    try std.testing.expectEqual(0, reduceRepeatedReads(&agent, at));
+    agent.context_local_tokens = agent.fullRequestEstimateTokens();
+    agent.last_context_tokens = low;
+    try std.testing.expectEqual(2 * (2048 - repeated.duplicate_note.len), reduceRepeatedReads(&agent, low));
+
+    // Two 1 KiB copies fall short of the 2 KiB floor after marker cost.
+    agent = try windowFixture(arena.allocator(), 2);
+    agent.provider.context = 8_000;
+    for ([_]usize{ 2, 4, 8, 10 }) |i| {
+        const slot = agent.messages.items[i].object.getPtr("content").?;
+        slot.string = slot.string[0..1024];
+    }
+    agent.context_local_tokens = agent.fullRequestEstimateTokens();
+    agent.last_context_tokens = at - 1;
+    try std.testing.expectEqual(0, reduceRepeatedReads(&agent, low));
+    try std.testing.expectEqual(0, agent.history_rewrites);
+    try std.testing.expectEqual(2 * (1024 - repeated.duplicate_note.len), reduceRepeatedReads(&agent, at - 1));
+    try std.testing.expectEqual(1, agent.history_rewrites);
+}
+
+test "compact_prune: cold repeated 2 KiB windows shrink serialized history and the context meter once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const savings = @import("context_savings.zig");
+    const serializedLen = @import("context_tokens.zig").serializedLen;
+    var agent = try windowFixture(a, 8);
     const before = serializedLen(Value{ .array = agent.messages });
     const suffix = try std.json.Stringify.valueAlloc(a, agent.messages.items[18..], .{});
     const at = agent.provider.compactAt();

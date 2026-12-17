@@ -46,6 +46,7 @@ pub const Control = struct {
                 try ctx.out.print("Cannot discard: {s}. Check /checkpoint for the interrupted turn ID.\n", .{@errorName(err)});
                 return true;
             };
+            @import("session_recovery.zig").dismissed(ctx.root);
             try ctx.out.writeAll("Recovery dismissed. Files and history were not rolled back.\n");
         } else if (!eql(u8, cmd, "status")) {
             try ctx.out.writeAll("Usage: /checkpoint [on|off|status|discard TURN_ID]\n");

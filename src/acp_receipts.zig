@@ -40,29 +40,31 @@ fn hash(text: []const u8) Digest {
     return digest;
 }
 
-fn child(io: Io, parent: Io.Dir, name: []const u8) !Io.Dir {
-    if (parent.createDir(io, name, modes.private_dir)) |_| {
-        try syncDirectory(io, parent);
-    } else |err| if (err != error.PathAlreadyExists) return err;
+fn child(io: Io, parent: Io.Dir, name: []const u8, comptime create: bool) !Io.Dir {
+    if (create) {
+        if (parent.createDir(io, name, modes.private_dir)) |_| {
+            try syncDirectory(io, parent);
+        } else |err| if (err != error.PathAlreadyExists) return err;
+    }
     const dir = try parent.openDir(io, name, .{ .follow_symlinks = false });
     errdefer dir.close(io);
     if ((try dir.stat(io)).kind != .directory) return error.UnsafeReceiptDirectory;
     return dir;
 }
 
-fn directory(io: Io, base: Io.Dir, sid: []const u8) !Io.Dir {
+fn directory(io: Io, base: Io.Dir, sid: []const u8, comptime create: bool) !Io.Dir {
     // As for pre-compaction checkpoints, walk one component at a time. Never
     // let a symlink in the checkout redirect even a temporary file.
     if (sid.len > 128 or !@import("compaction_checkpoint.zig").safeSessionName(sid) or sid[sid.len - 1] == '.')
         return error.InvalidSessionName;
-    const graff = try child(io, base, ".graff");
+    const graff = try child(io, base, ".graff", create);
     defer graff.close(io);
-    @import("graff_dir.zig").ensureIgnoreIn(io, graff);
-    const sessions = try child(io, graff, "sessions");
+    if (create) @import("graff_dir.zig").ensureIgnoreIn(io, graff);
+    const sessions = try child(io, graff, "sessions", create);
     defer sessions.close(io);
-    const session = try child(io, sessions, sid);
+    const session = try child(io, sessions, sid, create);
     defer session.close(io);
-    const dir = try child(io, session, "acp");
+    const dir = try child(io, session, "acp", create);
     errdefer dir.close(io);
     if (builtin.os.tag != .windows and (try dir.stat(io)).permissions.toMode() & 0o077 != 0)
         return error.InsecurePermissions;
@@ -79,6 +81,27 @@ fn sameFile(a: Io.File.Stat, b: Io.File.Stat) bool {
     // Windows may finalize the write time only after closing the handle.
     return a.inode == b.inode and a.size == b.size and
         (builtin.os.tag == .windows or a.mtime.nanoseconds == b.mtime.nanoseconds);
+}
+
+const lock_name = "receipts.lock";
+pub const Recovery = enum { none, interrupted, review };
+
+/// Advisory, read-only projection at session load. Never opt a session into
+/// checkpoints, wait on a live writer, or expose receipt text or identifiers.
+/// A missing, busy or invalid journal is not evidence of interruption.
+pub fn recovery(a: Allocator, io: Io, base: Io.Dir, sid: []const u8) Recovery {
+    var j: Journal = .{ .a = a, .io = io, .dir = directory(io, base, sid, false) catch return .none, .session = hash(sid) };
+    defer j.deinit();
+    const before = j.dir.statFile(io, lock_name, .{ .follow_symlinks = false }) catch return .none;
+    checkFile(before) catch return .none;
+    const file = j.dir.openFile(io, lock_name, .{ .follow_symlinks = false, .resolve_beneath = true }) catch return .none;
+    j.owner = file;
+    const st = file.stat(io) catch return .none;
+    checkFile(st) catch return .none;
+    if (!sameFile(before, st) or !(file.tryLock(io, .shared) catch return .none)) return .none;
+    j.load() catch return .none;
+    if (!j.interrupted()) return .none;
+    return if (j.reviewRequired()) .review else .interrupted;
 }
 
 pub const Journal = struct {
@@ -99,12 +122,16 @@ pub const Journal = struct {
     /// An empty name means there is no durable session. Refuse the opt-in
     /// rather than acknowledging a write to a shared or process-only journal.
     pub fn open(a: Allocator, io: Io, sid: []const u8) !Journal {
+        return openOwnedAt(a, io, .cwd(), sid);
+    }
+
+    fn openOwnedAt(a: Allocator, io: Io, base: Io.Dir, sid: []const u8) !Journal {
         // Lock a stable sibling, not the snapshot replaced by each rename.
         // Acquire before reading so simultaneous hosts cannot both admit the
         // same ID. Unlike ordinary session saves, opt-in must fail closed.
-        var j: Journal = .{ .a = a, .io = io, .dir = try directory(io, .cwd(), sid), .session = hash(sid) };
+        var j: Journal = .{ .a = a, .io = io, .dir = try directory(io, base, sid, true), .session = hash(sid) };
         errdefer j.deinit();
-        const name = "receipts.lock";
+        const name = lock_name;
         const file = j.dir.createFile(io, name, .{ .permissions = modes.private_file, .exclusive = true, .read = true }) catch |err| switch (err) {
             error.PathAlreadyExists => try j.dir.openFile(io, name, .{ .mode = .read_write, .follow_symlinks = false, .resolve_beneath = true }),
             else => return err,
@@ -117,7 +144,7 @@ pub const Journal = struct {
     }
 
     fn openAt(a: Allocator, io: Io, base: Io.Dir, sid: []const u8) !Journal {
-        var j: Journal = .{ .a = a, .io = io, .dir = try directory(io, base, sid), .session = hash(sid) };
+        var j: Journal = .{ .a = a, .io = io, .dir = try directory(io, base, sid, true), .session = hash(sid) };
         errdefer j.deinit();
         try j.load();
         return j;
@@ -397,6 +424,7 @@ pub const Journal = struct {
 
 pub const testing = if (builtin.is_test) struct {
     pub const openAt = Journal.openAt;
+    pub const openOwnedAt = Journal.openOwnedAt;
 } else struct {};
 
 test {

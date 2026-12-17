@@ -31,6 +31,8 @@ const StepAcc = struct {
     signature: []const u8 = "",
     text: std.ArrayList(u8) = .empty,
     args: std.ArrayList(u8) = .empty,
+    invalid_args: bool = false,
+    initial: ?Value = null,
 };
 
 fn ssePayload(line: []const u8) ?[]const u8 {
@@ -92,11 +94,21 @@ pub fn assemble(self: *Agent, body: []const u8) !?std.json.ObjectMap {
             if (str(st.object, "type").len > 0) acc.kind = try arena.dupe(u8, str(st.object, "type"));
             if (str(st.object, "id").len > 0) acc.id = try arena.dupe(u8, str(st.object, "id"));
             if (str(st.object, "name").len > 0) acc.name = try arena.dupe(u8, str(st.object, "name"));
+            if (st.object.get("arguments")) |args| {
+                if (args != .object) {
+                    acc.invalid_args = true;
+                } else if (args.object.count() != 0) {
+                    if (acc.initial != null) acc.invalid_args = true;
+                    acc.initial = try @import("util.zig").dupeJsonValue(arena, args);
+                }
+            }
         };
         if (v.object.get("delta")) |d| if (d == .object) {
             if (str(d.object, "text").len > 0) try acc.text.appendSlice(arena, str(d.object, "text"));
             if (str(d.object, "signature").len > 0) acc.signature = try arena.dupe(u8, str(d.object, "signature"));
-            if (str(d.object, "arguments").len > 0) try acc.args.appendSlice(arena, str(d.object, "arguments"));
+            if (d.object.get("arguments")) |args| {
+                if (args == .string) try acc.args.appendSlice(arena, args.string) else acc.invalid_args = true;
+            }
         };
     }
     if (!saw_event) return null;
@@ -118,12 +130,11 @@ pub fn assemble(self: *Agent, body: []const u8) !?std.json.ObjectMap {
         } else if (std.mem.eql(u8, st.kind, "function_call")) {
             if (st.id.len > 0) try obj.put(arena, "id", .{ .string = st.id });
             if (st.name.len > 0) try obj.put(arena, "name", .{ .string = st.name });
-            // Chunks spell a JSON string; the wire wants the object back.
-            const parsed: Value = if (st.args.items.len == 0)
-                .{ .object = .empty }
-            else
-                std.json.parseFromSliceLeaky(Value, arena, st.args.items, .{ .allocate = .alloc_always }) catch .{ .object = .empty };
-            try obj.put(arena, "arguments", if (parsed == .object) parsed else .{ .object = .empty });
+            // Preserve invalidity until dispatch. step() refuses null and
+            // repairs only the replay copy; never guess between two inputs.
+            const parsed = @import("tool_call_args.zig").parse(arena, st.args.items);
+            const bad = st.invalid_args or !parsed.valid or (st.initial != null and st.args.items.len != 0);
+            try obj.put(arena, "arguments", if (bad) .null else st.initial orelse parsed.input);
         }
         try out_steps.append(.{ .object = obj });
     }

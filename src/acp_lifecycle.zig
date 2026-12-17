@@ -86,6 +86,7 @@ pub fn admit(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Reques
     if (discard) {
         if (req.id == null) return true;
         journal.discard(field(obj, "expectedTurnId") orelse "") catch |err| return reject(w, req, err);
+        @import("session_recovery.zig").dismissed(live.root);
     }
     if (status or discard) {
         if (req.id != null) try writeStatus(arena, w, req, &journal, null);

@@ -32,6 +32,12 @@ pub fn parse(text: []const u8) ?u8 {
     return if (pct >= min_pct and pct <= max_pct) pct else null;
 }
 
+pub fn applyEnv(raw: ?[]const u8) void {
+    const v = raw orelse return;
+    const pct = std.fmt.parseInt(u8, std.mem.trim(u8, v, " \t"), 10) catch return;
+    if (pct > 0) provider_mod.g_compact_pct_override = @min(pct, 100);
+}
+
 /// Startup, after the env knobs: the flag beats the env, which beats the
 /// saved setting.
 pub fn applyStartup(io: Io, arena: Allocator) void {

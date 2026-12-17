@@ -471,6 +471,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     // Codex Responses reports capacity failures through this
                     // response.failed arm too. Keep it on the same bounded
                     // overload retry path as SSE and JSON error envelopes.
+                    if (allow_resend and @import("route_compat.zig").adaptResponses(self, failure, tools)) continue :rebuild;
                     const terminal_http_rejection = if (failure.http_status) |status| status >= 400 and status < 500 else false;
                     if (allow_resend and !terminal_http_rejection and try policy.afterServerErrorOrParseReject(self, failure.etype, failure.code, msg, &server_retries, &gw_retry)) continue :rebuild; // #748: the class keeps invalid requests off the flake ladder
                     self.last_api_reauth = @import("auth_recovery.zig").forFailure(self.provider, failure.code, msg);

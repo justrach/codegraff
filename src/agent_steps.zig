@@ -27,6 +27,21 @@ const tool_call_args = @import("tool_call_args.zig");
 const tool_call_repair = @import("tool_call_repair.zig");
 const length = @import("agent_length.zig");
 
+/// These two protocols have no native tool-error bit. Preserve the failure
+/// in text, but only trust a positive local read receipt for small duplicates.
+pub fn functionOutcome(a: std.mem.Allocator, comptime kind: @import("provider.zig").Provider.Kind, call: ToolCall, result: tools_mod.ExecResult) !Value {
+    const failed = result.is_error or result.cancelled or result.not_started;
+    var item = switch (kind) {
+        .responses => try toolResultMessage(a, .responses, call.id, result.text, failed),
+        .interactions => try @import("interactions_steps.zig").toolOutcome(a, call.id, call.name, result.text, failed),
+        else => @compileError("expected a function result wire"),
+    };
+    if (!failed and !result.pending and result.images.len == 0 and std.mem.eql(u8, call.name, "read_file")) {
+        try item.object.put(a, @import("session_wake.zig").origin_key, .{ .string = @import("compact_repeated_reads.zig").read_origin });
+    }
+    return item;
+}
+
 pub fn surfaceUnstreamedText(self: *Agent, text: []const u8) !void {
     if (self.sub or self.streamed_text or text.len == 0) return;
     if (main_mod.json_mode) {
@@ -112,12 +127,16 @@ pub fn stepResponses(self: *Agent, response: std.json.ObjectMap) !?[]const u8 {
             const name = if (item.object.get("name")) |n| (if (n == .string) n.string else continue) else continue;
             if (@import("xai_hosted.zig").isServerSideCall(itype, name)) continue;
             const call_id = if (item.object.get("call_id")) |c| (if (c == .string) c.string else continue) else continue;
-            const args = if (item.object.get("arguments")) |a| (if (a == .string) a.string else "") else "";
-            const parsed = tool_call_args.parse(self.scratchAlloc(), args); // #124: execution-only tree
-            const cut = length.callCut(self.gpa, length.limited(.responses, response), item.object, args);
-            try calls.append(self.gpa, .{ .id = call_id, .name = name, .input = parsed.input, .args_ok = parsed.valid and !cut, .cut = cut });
+            const args = tool_call_args.stringArguments(self.scratchAlloc(), item.object);
+            const cut = length.callCut(self.gpa, length.limited(.responses, response), item.object, args.raw);
+            try calls.append(self.gpa, .{ .id = call_id, .name = name, .input = args.parsed.input, .args_ok = args.parsed.valid and !cut, .cut = cut });
         }
     }
+    for (calls.items) |call| if (!call.args_ok) {
+        // The server has the broken argument string, not our repaired copy.
+        if (self.codex_ws != null) self.closeCodexWs();
+        break;
+    };
     tool_call_args.repairHistory(self.gpa, self.historyAlloc(), self.messages.items);
     self.pairContextMeterWithCurrentLocal();
 
@@ -152,7 +171,7 @@ pub fn stepResponses(self: *Agent, response: std.json.ObjectMap) !?[]const u8 {
         const results = try self.runTools(calls.items);
         const msg_alloc = self.historyAlloc();
         for (calls.items, results) |call, r| {
-            const fco = try toolResultMessage(msg_alloc, .responses, call.id, r.text, r.is_error);
+            const fco = try functionOutcome(msg_alloc, .responses, call, r);
             try self.messages.append(fco);
         }
         try turn_checkpoint.afterToolBatch(self);
@@ -379,7 +398,9 @@ pub fn assembleOpenAI(self: *Agent, body: []const u8) !?std.json.ObjectMap {
                     if (f.object.get("name")) |x| if (x == .string and x.string.len > 0) {
                         acc.acceptName(x.string);
                     };
-                    if (f.object.get("arguments")) |x| if (x == .string) try acc.args.appendSlice(result_arena, x.string);
+                    if (f.object.get("arguments")) |x| {
+                        if (x == .string) try acc.args.appendSlice(result_arena, x.string) else acc.invalid = true;
+                    }
                 };
             }
         };

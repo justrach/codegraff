@@ -53,6 +53,9 @@ pub const State = struct {
     pending: bool = false,
     generation: u32 = 0,
     recovered: bool = false,
+    // Per-turn discovery budget. A delivered suggestion consumes the rest.
+    // Like pending, this is never exported as evidence or restored as proof.
+    project_probes_left: u8 = 4,
     gaps: @import("history_wire.zig").Gaps = .{},
 
     pub fn summary(s: *const State) Summary {

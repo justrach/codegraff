@@ -60,6 +60,7 @@ pub const usage_text =
     \\  graff servers                    background servers graff started (this session's or older): pid, port, age
     \\  graff servers stop <pid>         end one (its whole process tree); `prune` drops records of dead ones
     \\  graff doctor [--json]            check background jobs, worktree leases and listeners
+    \\  graff doctor --compat [--json]   offline route capabilities (saved selection or --model provider/model)
     \\  graff replay FILE [--json]       inspect a private execution journal offline
     \\  graff recover FILE [--json]      plan safe continuation from a journal without running tools
     \\  graff keys status|enable|push|pull|…  end-to-end encrypted login vault (graff keys help)

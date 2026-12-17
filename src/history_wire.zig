@@ -11,6 +11,8 @@ pub const tool_interrupted_readonly = "[TOOL_INTERRUPTED_READONLY: session inter
 pub const Gaps = struct {
     reads: u16 = 0,
     effects: u16 = 0,
+    // Set only after a successful session load, never by wire preparation.
+    notice: ?@import("session_recovery.zig").Pending = null,
 
     fn missing(self: *Gaps, name: []const u8) []const u8 {
         if (isReadOnlyTool(name)) self.reads +|= 1 else self.effects +|= 1;

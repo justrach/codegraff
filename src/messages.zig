@@ -75,8 +75,7 @@ pub fn userPromptText(msg: Value) ?[]const u8 {
 /// anthropic returns a `tool_result` content block (the caller wraps it in a
 /// user message); openai returns a `tool` role message; responses returns a
 /// `function_call_output` item. Error reporting differs per wire format:
-/// anthropic carries a separate `is_error` flag, openai inlines an `[error]`
-/// prefix, and responses has no error channel (text only).
+/// Anthropic carries `is_error`; text-only result channels use `[error]`.
 /// A harness-authored note injected into history as if the user said it
 /// (budget landing, repair grant, empty-completion bounce, compaction handoff).
 /// Interactions rejects a bare `{"role":"user"}` — every entry on that wire is
@@ -104,7 +103,8 @@ pub fn toolResultMessage(arena: Allocator, kind: Provider.Kind, call_id: []const
         .responses => {
             try obj.put(arena, "type", .{ .string = "function_call_output" });
             try obj.put(arena, "call_id", .{ .string = call_id });
-            try obj.put(arena, "output", .{ .string = text });
+            const body = if (is_error) try std.fmt.allocPrint(arena, "[error] {s}", .{text}) else text;
+            try obj.put(arena, "output", .{ .string = body });
         },
     }
     return .{ .object = obj };

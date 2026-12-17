@@ -55,6 +55,7 @@ pub const Flags = struct {
     help_flag: bool = false,
     version_flag: bool = false,
     print_flag: bool = false,
+    doctor_compat: bool = false,
     stream_json_flag: bool = false, // --output-format stream-json: one-shot lifecycle + result
     update_force: bool = false, // graff update --force
     selftest_spinner_flag: bool = false, // --selftest-spinner: headless spinner render for the PTY anti-stealth test
@@ -181,6 +182,8 @@ pub fn parse(init: std.process.Init) !Flags {
                     main_mod.show_cost = true;
                 } else if (std.mem.eql(u8, name, "--json")) {
                     main_mod.json_mode = true;
+                } else if (std.mem.eql(u8, name, "--compat")) {
+                    flags.doctor_compat = true;
                 } else if (std.mem.eql(u8, name, "--output-format")) {
                     const format = cli_flags.value(sp, &it) orelse std.process.fatal("--output-format needs text|stream-json", .{});
                     if (!std.mem.eql(u8, format, "text") and !std.mem.eql(u8, format, "stream-json"))

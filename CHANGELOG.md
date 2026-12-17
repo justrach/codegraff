@@ -10,6 +10,16 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.110
+
+### Worktree compaction and agent compatibility
+
+- Preserve different versions of the same relative path when switching worktrees. A preview or truncated result no longer counts as a full read. Identical excerpts can still be folded under pressure, including on smaller context windows.
+- Run `graff doctor --compat` or `graff doctor --compat --json` to inspect request formats, tool options and context limits offline. The report describes local settings, not live service availability.
+- Handle explicitly rejected optional request fields without changing accounts. Refuse malformed tool calls instead of running them with empty arguments.
+- Retain tool failures and outstanding verification when keeping context across request formats. Show interrupted work on resume without repeating it.
+- Suggest project checks without executing them, and respect explicit worker selections.
+
 ## v0.302.74.109
 
 ### More reliable execution and recovery

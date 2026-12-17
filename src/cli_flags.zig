@@ -48,6 +48,7 @@ pub const table = [_]Flag{
     .{ .name = "--timing" },
     .{ .name = "--cost" },
     .{ .name = "--json" },
+    .{ .name = "--compat", .owners = &.{"doctor"} },
     .{ .name = "--output-format", .arg = .value },
     .{ .name = "--max-tool-calls", .arg = .value },
     .{ .name = "--compact-at", .arg = .value },

@@ -432,6 +432,8 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0411](0411-progress-and-checkpoints.md) | Report inactivity without driving retries, reduce cold context progressively, and checkpoint proposed tools separately from saved results. |
 | [0412](0412-coordinated-execution-and-handoff.md) | Coordinate shared writers without blocking isolated workers; pause at root boundaries. Record typed, private execution evidence, never replay effects or turn historical proof into live proof. |
 | [0413](0413-execution-evidence-at-boundaries.md) | Recheck completion proof, reconcile interruptions without replay, limit exact failure cycles, fold cold duplicate reads and refill foreground slots on observed outcomes. |
+| [0414](0414-portable-agent-defaults.md) | Carry tool outcomes across protocols; suggest checks, worker tiers and recovery steps without granting permissions or replaying effects. |
+| [0415](0415-route-compatibility.md) | Describe request policy offline, adapt only rejected options, and carry evidence rather than executable calls between protocols. |
 
 ## When to write one
 

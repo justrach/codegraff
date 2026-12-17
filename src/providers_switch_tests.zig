@@ -40,6 +40,7 @@ test "applyProviderInner preserves the server meter on an exact model re-selecti
     root.cap_new = true;
     root.sox_json_object = true;
     root.effort_rejected = true;
+    root.parallel_rejected = true;
     root.ws_off = true;
     root.ws_transport_failures = 2;
     _ = try applyProviderInner(&root, a, p, false);
@@ -51,6 +52,7 @@ test "applyProviderInner preserves the server meter on an exact model re-selecti
     try std.testing.expect(root.cap_new);
     try std.testing.expect(root.sox_json_object);
     try std.testing.expect(root.effort_rejected);
+    try std.testing.expect(root.parallel_rejected);
     try std.testing.expect(root.ws_off);
 
     var changed = p;
@@ -62,6 +64,7 @@ test "applyProviderInner preserves the server meter on an exact model re-selecti
     try std.testing.expect(!root.cap_new);
     try std.testing.expect(!root.sox_json_object); // #543: relearned per provider
     try std.testing.expect(!root.effort_rejected);
+    try std.testing.expect(!root.parallel_rejected);
     try std.testing.expect(!root.ws_off);
     try std.testing.expectEqual(@as(u8, 0), root.ws_transport_failures);
     var changed_format = changed;
@@ -194,4 +197,153 @@ test "#2035 applyProviderInner keeps a below-estimate Responses count across sam
     @memset(real_output, 'x');
     try root.messages.append(try @import("messages.zig").textMessage(a, "user", real_output));
     try std.testing.expect(root.inputOverCompactThreshold());
+}
+
+const messages = @import("messages.zig");
+const wake = @import("session_wake.zig");
+const expect = std.testing.expect;
+const equal = std.testing.expectEqual;
+
+fn route(kind: Provider.Kind) Provider {
+    const id: []const u8 = switch (kind) {
+        .openai => "deepseek",
+        .responses => "openai",
+        .anthropic => "anthropic",
+        .interactions => "google",
+    };
+    const keys: Keys = .{ .values = @splat(null) };
+    const spec = provider_mod.specFor(id).?;
+    var p = keys.build(spec, "PRIVATE_KEY", spec.default_model);
+    p.account = "PRIVATE_ACCOUNT";
+    return p;
+}
+
+fn switchRoot(a: std.mem.Allocator, kind: Provider.Kind, json: []const u8) !Agent {
+    return .{
+        .gpa = a,
+        .arena = a,
+        .io = std.testing.io,
+        .client = undefined,
+        .provider = route(kind),
+        .subagent_provider = route(.openai),
+        .subagent_provider_explicit = true,
+        .messages = (try std.json.parseFromSliceLeaky(Value, a, json, .{})).array,
+        .sub = false,
+        .label = "fixture",
+        .out = null,
+    };
+}
+
+fn switched(root: *Agent, kind: Provider.Kind) ![]const u8 {
+    _ = try applyProviderInner(root, root.arena, route(kind), false);
+    try equal(kind, root.provider.kind);
+    try equal(Provider.Kind.openai, root.subagent_provider.?.kind);
+    try equal(root.last_context_tokens, root.fullRequestEstimateTokens());
+    const gaps = @import("history_wire.zig").prepareWithGaps(root.arena, kind, &root.messages);
+    try equal(0, gaps.reads);
+    try equal(0, gaps.effects);
+    const json = try std.json.Stringify.valueAlloc(root.arena, root.messages.items, .{});
+    for ([_][]const u8{ "PRIVATE_", "\"tool_calls\"", "\"tool_use\"", "\"tool_result\"", "\"function_call\"", "\"function_result\"", "\"function_call_output\"" }) |bad|
+        try expect(std.mem.indexOf(u8, json, bad) == null);
+    return json;
+}
+
+test "provider handoff: edit and bounced completion survive multiple wire changes, never as calls or proof" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var root = try switchRoot(a, .responses,
+        \\[{"role":"user","content":"fix parser"},
+        \\ {"role":"assistant","content":"PRIVATE_preamble"},
+        \\ {"type":"reasoning","encrypted_content":"PRIVATE_thought"},
+        \\ {"type":"function_call","call_id":"PRIVATE_edit","name":"edit_file","arguments":"PRIVATE_args"},
+        \\ {"type":"function_call_output","call_id":"PRIVATE_edit","output":"replaced 1 occurrence in src/parser.zig"},
+        \\ {"type":"function_call","call_id":"PRIVATE_finish","name":"attempt_completion","arguments":"{\"result\":\"PRIVATE_unsupported_claim\"}"},
+        \\ {"type":"function_call_output","call_id":"PRIVATE_finish","output":"[error] completion blocked: verification missing"}]
+    );
+    root.eval_cmd = "PRIVATE_verifier";
+    root.eval_repair_pending = true;
+    try root.todos.append(a, .{ .content = "verify parser (PRIVATE_description)", .status = "pending" });
+    try root.todos.append(a, .{ .content = "verify parked work", .status = "pending", .retired = true });
+    root.health.snapshot = .{ .batches = 2, .edits = 1, .failures = 1, .open_items = 99, .verdict = .passed, .freshness = .stale };
+    root.health.errors[0] = 1234567890;
+    for ([_]Provider.Kind{ .interactions, .openai, .anthropic, .responses }) |kind| {
+        const json = try switched(&root, kind);
+        try std.testing.expectEqualStrings("fix parser", messages.latestUserText(root.messages.items));
+        try equal(3, root.messages.items.len);
+        for (root.messages.items[1..]) |item| try expect(wake.isNotice(item));
+        try expect(std.mem.indexOf(u8, json, "edit_file: replaced 1 occurrence in src/parser.zig") != null);
+        try expect(std.mem.indexOf(u8, json, "attempt_completion [error]: completion blocked") != null);
+        try expect(std.mem.indexOf(u8, json, "Open verification items: 1") != null);
+        try expect(std.mem.indexOf(u8, json, "Recorded edits: 1; failures: 1") != null);
+        try expect(std.mem.indexOf(u8, json, "eval needs repair") != null);
+        try expect(std.mem.indexOf(u8, json, "passed") == null and std.mem.indexOf(u8, json, "1234567890") == null);
+        try expect(root.eval_repair_pending and !root.eval_verified and root.completed == null);
+        try equal(2, root.health.snapshot.batches);
+        try equal(0, root.history_rewrites);
+        try equal(1, root.history_edits);
+        const body = try root.buildBody(null, false, false, false);
+        try expect(std.mem.indexOf(u8, body, "attempt_completion [error]: completion blocked") != null);
+        try expect(std.mem.indexOf(u8, body, wake.origin_key) == null);
+        try expect(std.mem.indexOf(u8, body, "PRIVATE_unsupported_claim") == null);
+    }
+}
+
+test "provider handoff: Messages parallel errors and sensitive results remain ordered before the next human turn" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var root = try switchRoot(arena.allocator(), .anthropic,
+        \\[{"role":"user","content":"change it"},
+        \\ {"role":"assistant","content":[{"type":"thinking","thinking":"PRIVATE_plan"},{"type":"tool_use","id":"a","name":"shell","input":{}},{"type":"tool_use","id":"b","name":"edit_file","input":{}}]},
+        \\ {"role":"user","content":[{"type":"tool_result","tool_use_id":"b","is_error":true,"content":[{"type":"text","text":"miss in"},{"type":"image","data":"PRIVATE_image"},{"type":"thought","text":"PRIVATE_thought"},{"type":"text","text":"file.zig"}]},{"type":"tool_result","tool_use_id":"a","content":"account PRIVATE_ACCOUNT"}]},
+        \\ {"role":"user","content":"new direction"}]
+    );
+    _ = try switched(&root, .responses);
+    const items = root.messages.items;
+    try equal(4, items.len);
+    try expect(std.mem.indexOf(u8, extractText(root.arena, items[1]), "edit_file [error]: miss in file.zig") != null);
+    try expect(std.mem.indexOf(u8, extractText(root.arena, items[2]), "shell: [sensitive result withheld]") != null);
+    try expect(messages.trailingUserIs(items, "new direction"));
+}
+
+test "provider handoff: Interactions preserves typed human prompt, failed check and final, not opaque steps" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var root = try switchRoot(arena.allocator(), .interactions,
+        \\[{"type":"user_input","content":[{"type":"text","text":"check parser"}]},
+        \\ {"type":"model_output","content":[{"type":"text","text":"PRIVATE_preamble"}]},
+        \\ {"type":"thought","signature":"PRIVATE_signature"},
+        \\ {"type":"function_call","id":"c","name":"eval","arguments":{"command":"PRIVATE_cmd"}},
+        \\ {"type":"function_result","call_id":"c","name":"eval","result":[{"type":"text","text":"[error] assertion 42"}]},
+        \\ {"type":"model_output","content":[{"type":"thought","text":"PRIVATE_inner"},{"type":"text","text":"Not fixed yet."}]}]
+    );
+    const json = try switched(&root, .openai);
+    try std.testing.expectEqualStrings("check parser", messages.latestUserText(root.messages.items));
+    try expect(std.mem.indexOf(u8, json, "eval [error]: assertion 42") != null);
+    try std.testing.expectEqualStrings("Not fixed yet.", extractText(root.arena, root.messages.items[2]));
+}
+
+test "provider handoff: Chat receipts are bounded, keep errors through read bursts and respect keep-context off" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var root = try switchRoot(a, .openai,
+        \\[{"role":"user","content":"fix it"},
+        \\ {"role":"assistant","reasoning_content":"PRIVATE_reason","tool_calls":[{"id":"a","function":{"name":"shell","arguments":"PRIVATE_argv"}}]},
+        \\ {"role":"tool","tool_call_id":"a","content":"[error] fixture failed"}]
+    );
+    for (0..20) |i| {
+        const id = try std.fmt.allocPrint(a, "read-{d}", .{i});
+        const body = try std.fmt.allocPrint(a, "line {d} {s}", .{ i, &@import("util.zig").repeatBytes("é", 2000) });
+        try root.messages.append(try messages.toolResultMessage(a, .openai, id, body, false));
+    }
+    var clear = root;
+    clear.keep_context = false;
+    _ = try switched(&clear, .anthropic);
+    try equal(0, clear.messages.items.len);
+    const json = try switched(&root, .anthropic);
+    try expect(std.mem.indexOf(u8, json, "shell [error]: fixture failed") != null);
+    try expect(std.mem.indexOf(u8, json, "line 19") != null);
+    try expect(json.len < 5000 and std.unicode.utf8ValidateSlice(json));
+    try std.testing.expectEqualStrings("fix it", messages.latestUserText(root.messages.items));
 }

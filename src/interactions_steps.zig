@@ -122,8 +122,14 @@ fn modalitySum(v: ?Value) i64 {
 /// call id is known. Interactions requires `name` and rejects the request
 /// without it; the live turn path uses `functionResult` with the real name.
 pub fn fallbackResult(arena: Allocator, call_id: []const u8, text: []const u8, is_error: bool) !Value {
-    const body = if (is_error) try std.fmt.allocPrint(arena, "[error] {s}", .{text}) else text;
-    return functionResult(arena, call_id, "tool", body);
+    return toolOutcome(arena, call_id, "tool", text, is_error);
+}
+
+pub fn toolOutcome(arena: Allocator, call_id: []const u8, name: []const u8, text: []const u8, is_error: bool) !Value {
+    const messages = @import("messages.zig");
+    const clean = if (text.len == 0) messages.empty_result else messages.sanitizeUtf8(arena, text);
+    const body = if (is_error) try std.fmt.allocPrint(arena, "[error] {s}", .{clean}) else clean;
+    return functionResult(arena, call_id, name, body);
 }
 
 /// One image as an Interactions content part: raw base64 plus its mime type.
@@ -181,15 +187,20 @@ pub fn step(self: *@import("agent.zig").Agent, root: std.json.ObjectMap) !?[]con
 
     var calls: std.ArrayList(agent_steps.ToolCall) = .empty;
     defer calls.deinit(self.gpa);
-    for (steps.array.items) |st| {
-        if (!std.mem.eql(u8, stepType(st), "function_call")) continue;
+    const start = self.messages.items.len - steps.array.items.len;
+    for (self.messages.items[start..]) |*st| {
+        if (!std.mem.eql(u8, stepType(st.*), "function_call")) continue;
         const name = if (st.object.get("name")) |n| (if (n == .string) n.string else "") else "";
         if (name.len == 0) continue; // can't dispatch a nameless call
         const id = if (st.object.get("id")) |x| (if (x == .string) x.string else "") else "";
-        // Unlike every other wire, `arguments` is already a JSON object here —
-        // there is no argument string to parse.
-        const input: Value = if (st.object.get("arguments")) |a| (if (a == .object) a else .{ .object = .empty }) else .{ .object = .empty };
-        try calls.append(self.gpa, .{ .id = id, .name = name, .input = input });
+        // Repair the echo only, never dispatch a malformed call as {}.
+        const args = st.object.get("arguments") orelse Value{ .object = .empty };
+        const input: Value = if (args == .object) args else .{ .object = .empty };
+        if (args != .object) {
+            try st.object.put(msg_alloc, "arguments", input);
+            self.ix_chain.clear(); // the stored interaction holds the invalid step
+        }
+        try calls.append(self.gpa, .{ .id = id, .name = name, .input = input, .args_ok = args == .object });
     }
     self.pairContextMeterWithCurrentLocal();
 
@@ -197,7 +208,7 @@ pub fn step(self: *@import("agent.zig").Agent, root: std.json.ObjectMap) !?[]con
         @import("turn_checkpoint.zig").beforeToolBatch(self);
         const results = try self.runTools(calls.items);
         for (calls.items, results) |call, r| {
-            try self.messages.append(try functionResult(msg_alloc, call.id, call.name, r.text));
+            try self.messages.append(try agent_steps.functionOutcome(msg_alloc, .interactions, call, r));
         }
         try @import("turn_checkpoint.zig").afterToolBatch(self);
         const eval_control = @import("agent_eval_control.zig");

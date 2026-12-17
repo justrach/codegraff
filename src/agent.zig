@@ -271,7 +271,8 @@ pub const Agent = struct {
     streamed_args_len: usize = 0, // raw bytes emitted for it (gates re-print suppression)
     cap_new: bool = false, // provider rejected max_tokens → use max_completion_tokens
     sox_json_object: bool = false, // #543/#550: rejected json_schema / output_config → tool or json_object + schema-in-prompt
-    effort_rejected: bool = false, // model rejected reasoning_effort → drop it (e.g. gpt-5.5 on chat/completions wants /v1/responses)
+    effort_rejected: bool = false,
+    parallel_rejected: bool = false, // Responses optional parallel_tool_calls switch, not local scheduling
     output_schema: ?[]const u8 = null, // --output-schema: JSON schema the final answer must satisfy (response_format / text.format, #502)
     next_ask_id: u64 = 1,
     tui_header_shown: bool = false,
@@ -279,9 +280,7 @@ pub const Agent = struct {
     // 600-line goal); member-aliased so `self.prompt()` still reads as one
     // of Agent's own methods.
     pub const prompt = prompt_ui.prompt;
-    // say()/sayApiError() human-facing lines and emit() — the structured
-    // --json JSONL writer — live in agent_output.zig (#422, 600-line cap).
-    // Member-aliased so `self.say(...)`/`self.emit(...)` resolve unchanged.
+    // Human-facing lines and the structured --json writer (#422).
     pub const say = @import("agent_output.zig").say;
     pub const sayApiError = @import("agent_output.zig").sayApiError;
     pub const emit = @import("agent_output.zig").emit;

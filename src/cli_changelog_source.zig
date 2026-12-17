@@ -1,11 +1,11 @@
-//! Build-time CLI changelog. Keep all release notes intact.
-
-/// Printed by `graff changelog` — a terse "what's new" for recent releases.
-/// (`graff --version` is one line since ADR 0364.)
-/// Keep it short and current; bump alongside the version each release.
+//! Build-time `graff changelog` (ADR 0364). Keep all release notes intact.
+/// Bump alongside the version each release.
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.110
+    \\  • Keep distinct reads across worktrees. Inspect request settings offline with graff doctor --compat.
+    \\  • Refuse malformed calls and carry failed checks across format changes.
     \\0.302.74.109
     \\  • Recheck --eval evidence, stop alternating failures and start ready workers sooner.
     \\  • Fold duplicate excerpts under pressure. Inspect interrupted work with graff recover FILE.

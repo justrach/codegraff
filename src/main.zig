@@ -81,7 +81,7 @@ test {
     _ = serde;
     _ = mcp_cli;
     _ = @import("adopt.zig");
-    _ = @import("adopt_sessions_tests.zig");
+    _ = .{ @import("adopt_sessions_tests.zig"), @import("agent_compat_tests.zig") };
     _ = cli;
     _ = @import("version_status.zig");
     _ = prompts;
@@ -567,7 +567,7 @@ test { // ── Unit tests (`zig build test`): pull in tests from imported modu
     _ = .{ @import("agent_empty_completion.zig"), @import("agent_unfinished_bounce.zig"), @import("agent_length_cutoff.zig"), @import("agent_model_loop.zig"), @import("publication_policy_tests.zig"), @import("jobs_completion_tests.zig"), @import("headless_result.zig"), @import("oneshot.zig"), @import("agent_length.zig"), @import("agent_length_tests.zig"), @import("provider_nanoattention.zig"), @import("provider_nanoattention_tests.zig") };
     _ = .{ @import("provider_routing_tests.zig"), @import("codegraff_messages_tests.zig"), @import("tool_result_empty_tests.zig"), @import("history_wire.zig"), @import("path_lookup.zig"), @import("agents_prepare.zig"), @import("catalog_price.zig"), @import("readline_paste_number_tests.zig"), @import("test_hooks.zig"), @import("peer_wake_loop.zig") };
     _ = .{ @import("list_dir_nearmiss.zig"), @import("tool_preview_tests.zig"), @import("worker_read_locations.zig"), @import("worker_read_focus.zig"), @import("subagent_batch.zig"), @import("worker_events.zig"), @import("worker_finding_tool.zig"), @import("worker_resume_reads.zig"), @import("worker_handoff.zig"), @import("worker_transport_timing.zig"), @import("stream_reconnect.zig"), @import("oauth_kimi.zig"), @import("signin_link.zig"), @import("followups.zig") };
-    _ = .{ @import("repo_map.zig"), @import("cli_text.zig"), @import("boot_prewarm.zig") };
+    _ = .{ @import("repo_map.zig"), @import("cli_text.zig"), @import("boot_prewarm.zig"), @import("project_checks_tests.zig") };
     _ = @import("agent_overflow_tests.zig"); // #414: and, through it, agent_overflow.zig's table tests
     _ = @import("agent_gateway_retry.zig"); // #1019: flake vs overflow classification must stay reachable
     _ = .{ @import("agent_responses.zig"), @import("responses_error_metadata.zig"), @import("provider_error_copy_tests.zig"), @import("acp_responses_error_test.zig"), @import("compaction_checkpoint_tests.zig"), @import("agent_context_meter_tests.zig") }; // Responses failures, attempt diagnostics, and checkpoint recovery

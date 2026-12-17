@@ -21,6 +21,31 @@ The same environment switch works for `graff acp` and `graff -p`. An existing pa
 2. Find the matching session in `/sessions`, then `graff --resume NAME` or load it in ACP. Check the workspace and saved results. The journal deliberately has no session identifier. It cannot restore a lost transcript or merge worktrees.
 3. Give a new instruction for the remaining work. If loading the conversation repaired missing tool results, the next request gets a one-time count of interrupted reads and uncertain effects. Loading never runs a tool. Recheck any previous verification.
 
+## Defaults across agents
+
+No journal or extra configuration is required for these behaviors. Use your usual provider and login.
+
+- **Resume:** On the next ordinary human turn after loading a saved session, the terminal or ACP can show one `Session recovery:` notice. It distinguishes interrupted reads from actions with unknown outcomes. It also checks for an existing interrupted local checkpoint without enabling recording. A missing or busy checkpoint is not proof of success. No action is replayed.
+- **Project checks:** Without `--eval`, after a successful native edit the agent can receive one `Project checks (not run):` suggestion per turn. It uses nearby manifests for JavaScript/TypeScript (npm, pnpm, Yarn or Bun), Zig, Python (pytest or Ruff), Rust and Go. Unsupported or ambiguous projects may get no suggestion. Discovery never runs scripts, installs dependencies or counts as a pass. Review the project's commands before running them with normal approvals.
+- **Workers:** When the root loads the `subagent` schema, Graff can suggest available tiers for mechanical changes, routine coding and harder reviews. On a single-model ladder, leave `tier` unset. Advice does not change routing, override pins or authorize a switch to another account.
+- **Tool results:** The agent can distinguish failed tools from successful output on Chat Completions, Responses, Messages and Interactions. Under context pressure, older identical small reads can be folded in eligible cold history. The latest result is retained. Old function results without a local success marker do not qualify for this optimization. The duplicate scan resets on workspace tool switches. A relative path alone never proves a different file version is redundant, even when a slash switch or session restore left no tool call. Previews and truncated output do not replace full reads.
+
+The offline `agent compatibility:` tests exercise both Grok routes, OpenAI Responses, Claude Messages, the Claude Agent tool-result bridge, Gemini Interactions and a Chat Completions provider. They feed synthetic replies through native tools and inspect the next request, not live credentials, subscriptions or third-party executables. A separate agent running outside Graff does not inherit these behaviors.
+
+## Check a route before starting work
+
+```sh
+graff doctor --compat
+graff doctor --compat --model xai/grok-4.6 --json
+graff doctor --compat --model claude-agent
+```
+
+This is an **offline report** of the request Graff would build: protocol, tool format, parallel-call option, effort control, final schema method and context limits. It reads the saved selection or, if none exists, lists provider defaults. A bare catalog model can match several providers. Use `provider/model` to select one. Uncatalogued models use the route's fallback estimates. This command does not test a login, call a model, or launch a bridge. `provider_default` means no explicit parallel-call flag; local worker scheduling is separate.
+
+If a Responses endpoint explicitly rejects the parallel-call or reasoning option, Graff can remove that option and rebuild once within the existing attempt budget. It does not switch accounts. Malformed tool inputs receive an error rather than executing as empty calls. Interactions uses the requested schema in final formatting instructions, not a server-enforced grammar. On smaller windows, repeated reads can be folded for smaller net savings near the compaction threshold without touching the latest result.
+
+With `/keepcontext on` (the default), a cross-format model switch can include up to eight recent tool-result excerpts as historical notes, prioritizing edits, errors and checks. These may contain project data despite filtering. Use `/keepcontext off` **before** changing formats to clear history on that switch. For a fresh conversation regardless of format, start a new session. No call is replayed and no excerpt counts as a verification pass.
+
 ## Completion and retries
 
 With `--eval`, a plain final without a current pass gets one reminder when budget permits. If proof is still missing, a one-shot run exits unfinished (2). In a fingerprintable Git checkout, completion rechecks the verifier command, HEAD, worktree root, diff and untracked file contents against the pre-eval snapshot. A mismatch or loss of that snapshot requires a new pass. Keep build products ignored; an eval that changes unignored inputs can invalidate itself. This is a bounded check, not a filesystem lock. Ignored inputs are not covered. Without an initial fingerprint, the existing tool-based invalidation rules still apply.
