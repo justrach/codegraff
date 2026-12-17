@@ -10,6 +10,15 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.112
+
+### Clearer credit usage and spending controls
+
+- See credit spending automatically in the line prompt when using Codegraff credits. `/cost` and `/usage` separate settled charges from estimates. Balance and payment management stay on the website.
+- Set `--credit-budget USD` to stop new credit requests once recorded spending reaches the threshold. This is a local safeguard, not an account cap: estimates can vary and calls already in flight can exceed it.
+- After a credit or key limit, graff asks before switching to an allowed metered API key. Without confirmation it stops instead of switching.
+- ACP clients can read credit usage and budget status on the active credit route.
+
 ## v0.302.74.111
 
 ### Clearer terminal progress and verification

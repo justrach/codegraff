@@ -207,8 +207,7 @@ pub const ReasoningEffort = enum { low, medium, high, xhigh, max, ultra, none };
 /// The federated-learning privacy ceiling (learning_privacy.Mode).
 pub const PrivacyTier = enum { local, aggregate, templates, examples };
 
-/// What the cost meter can say. Deliberately not a pre-formatted string: only
-/// `.usd` has a figure, and the other three are states, not numbers.
+/// Numeric usage stays separate from the terminal's formatting.
 pub const CostMeter = union(enum) {
     /// The meter is off (--no-cost): the segment does not exist.
     hidden,
@@ -219,6 +218,8 @@ pub const CostMeter = union(enum) {
     unpriced,
     /// Session spend so far, in US dollars.
     usd: f64,
+    /// Spend on Codegraff only, never the account's available balance.
+    credits: struct { usd: ?f64, estimated: bool },
 };
 
 /// The live context meter. Present only once a response has reported usage;

@@ -8,7 +8,7 @@ const Agent = @import("agent.zig").Agent;
 const context_tokens = @import("context_tokens.zig");
 const messages_mod = @import("messages.zig");
 const pricing = @import("pricing.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const g_cost = &pricing.g_cost;
 
 test "recordUsage (#202): floors the meter from the local estimate when usage is absent" {
@@ -114,6 +114,7 @@ pub fn recordUsage(self: *Agent, root: std.json.ObjectMap, req_body_len: usize) 
     // Estimate the serialized body while replacing inline image transport bytes
     // with bounded vision tokens, then floor it at the full-input estimate.
     const fallback = requestBodyEstimateTokens(self, req_body_len);
+    if (!@import("request_usage_attempts.zig").checkCreditUsage(self, root)) return floorContextTokens(self, fallback);
     const usage = root.get("usage") orelse return floorContextTokens(self, fallback);
     if (usage != .object) return floorContextTokens(self, fallback);
     const u = usage.object;
@@ -136,7 +137,9 @@ pub fn recordUsage(self: *Agent, root: std.json.ObjectMap, req_body_len: usize) 
             const cache = usageInt(u, "cache_read_input_tokens");
             const cache_write = usageInt(u, "cache_creation_input_tokens");
             if (cache > 0) self.last_cache_read = @intCast(cache);
-            @import("cache_billing.zig").record(self, u, usageInt(u, "input_tokens"), cache, cache_write, usageInt(u, "output_tokens"));
+            const input = usageInt(u, "input_tokens");
+            const output = usageInt(u, "output_tokens");
+            if (!settled.record(self, root, input, cache, cache_write, output)) @import("cache_billing.zig").record(self, u, input, cache, cache_write, output);
         },
         .openai => {
             const total = usageInt(u, "total_tokens");
@@ -152,9 +155,13 @@ pub fn recordUsage(self: *Agent, root: std.json.ObjectMap, req_body_len: usize) 
             // nests cached_tokens / cache_write_tokens(_details) under prompt_tokens_details.
             const cache = @import("openai_prompt_cache.zig").readChatUsage(u);
             if (cache.cached > 0) self.last_cache_read = @intCast(cache.cached);
-            self.recordCost(@max(usageInt(u, "prompt_tokens") - cache.cached - cache.written, 0), cache.cached, cache.written, usageInt(u, "completion_tokens"));
+            const input = @max(usageInt(u, "prompt_tokens") - cache.cached - cache.written, 0);
+            const output = usageInt(u, "completion_tokens");
+            if (!settled.record(self, root, input, cache.cached, cache.written, output)) {
+                self.recordCost(input, cache.cached, cache.written, output);
+                @import("openai_prompt_cache.zig").billTwelveHour(self, cache);
+            }
             @import("usage_trace.zig").noteReasoning(root);
-            @import("openai_prompt_cache.zig").billTwelveHour(self, cache);
         },
         .responses => {}, // codex uses recordUsageResponses on its own path.
     }
@@ -187,14 +194,11 @@ pub fn usageInt(obj: std.json.ObjectMap, name: []const u8) i64 {
     return 0;
 }
 
-/// Record one request's usage into the session-wide tally (g_cost) and trace: token counts always; USD only for metered seats with a price_table row.
-/// #471: the seat is classified from the provider AND how its credential was
-/// obtained — a flat-rate login (codex/kimi/xai) tallies as sub_calls and adds
-/// $0, while an env key on that same provider is metered like any other.
+const settled = @import("pricing_settled.zig");
+/// #471: price estimates use the credential source as well as the model.
 pub fn recordCost(self: *Agent, ordinary_in: i64, cache_in: i64, cache_write_in: i64, out: i64) void {
-    g_cost.addForProvider(self.io, billing.forProvider(self.provider), self.provider.id, self.provider.model, ordinary_in, cache_in, cache_write_in, out);
-    @import("usage_trace.zig").note(self, ordinary_in, cache_in, cache_write_in, out);
-    if (!self.sub) @import("prompt_cache_hud.zig").noteUsage(@intCast(@max(cache_in, 0)), @intCast(@max(cache_write_in, 0)));
+    g_cost.addForProvider(self.io, cost_classification.forProvider(self.provider), self.provider.id, self.provider.model, ordinary_in, cache_in, cache_write_in, out);
+    settled.noteTokens(self, ordinary_in, cache_in, cache_write_in, out);
 }
 
 /// #174: ~4-bytes/token estimate of the FULL history serialized as Responses
@@ -443,11 +447,9 @@ test "inputOverCompactThreshold (#260): a fresh Base64 image is vision context, 
 }
 
 pub fn recordUsageResponses(self: *Agent, response: std.json.ObjectMap, req_body_len: usize) void {
-    const usage_known = @import("request_usage_attempts.zig").noteResponsesUsage(self.io, g_cost, response);
+    const usage_known = @import("request_usage_attempts.zig").noteResponsesUsage(self.io, g_cost, self.provider.id, response);
     self.last_cache_read = 0;
     self.last_usage_includes_output = false;
-    // Estimate serialized input with bounded vision tokens for inline images.
-    // Preserve the context meter when the provider omits usage.
     const est = requestBodyEstimateTokens(self, req_body_len);
     // A held Codex WS sends only previous_response_id + the unsent delta, so
     // body/4 can be tiny even when the preceding response reported a near-full
@@ -474,17 +476,11 @@ pub fn recordUsageResponses(self: *Agent, response: std.json.ObjectMap, req_body
     // covered. Never advance that anchor; conservative double-counting is
     // corrected by the next full re-anchor and cannot miss compaction.
     self.last_usage_includes_output = usage_covers_output and self.codex_prev_id == null;
-    // #174: the server's chained number undercounts what the next full-history
-    // resend will cost, and the resend is the request that gets rejected — so
-    // the meter must never sit below the local full-input estimate. Same
-    // correction codex CLI applies (get_non_last_reasoning_items_tokens).
-    // Without it a long Extra-high session reads "95k/270k" right up until the
-    // backend rejects the resend for exceeding the window, and auto-compaction
-    // (gated on this meter) never rescues it.
     const cache = @import("openai_prompt_cache.zig").readResponsesUsage(u);
     if (cache.cached > 0) self.last_cache_read = @intCast(cache.cached);
-    if (usage_known) {
-        self.recordCost(@max(in_tokens - cache.cached - cache.written, 0), cache.cached, cache.written, out_tokens);
+    const input = @max(in_tokens - cache.cached - cache.written, 0);
+    if (usage_known and !settled.record(self, response, input, cache.cached, cache.written, out_tokens)) {
+        self.recordCost(input, cache.cached, cache.written, out_tokens);
         @import("openai_prompt_cache.zig").billTwelveHour(self, cache);
     }
 }

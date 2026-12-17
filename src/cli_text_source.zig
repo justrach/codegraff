@@ -128,7 +128,8 @@ pub const usage_text =
     \\  --safe           with -p: keep approval prompts instead of the implied --yolo
     \\  --output-format text|stream-json  one-shot output; stream-json emits run_started and result
     \\  --timing         show per-tool wall-clock on result lines
-    \\  --cost           show running session spend in the prompt
+    \\  --cost           show running session spend in the prompt (automatic for Codegraff credits)
+    \\  --credit-budget USD  stop new Codegraff model calls at estimated spend (0 blocks; in-flight calls can exceed it)
     \\  --json           structured stdio protocol (JSON in, JSONL events out)
     \\  --max-run-tool-calls N  aggregate root/descendant tool ceiling for this invocation
     \\  --max-tool-calls N  reject root tool calls after N per turn (JSON-safe budget)

@@ -412,6 +412,7 @@ pub const LiveTurn = struct {
 pub fn describeError(err: anyerror, last_api_error: ?[]const u8) []const u8 {
     return switch (err) {
         error.ApiError, error.ProviderQuotaExceeded, error.ProviderAuthenticationFailed, error.ProviderAccessDenied => last_api_error orelse "Provider request failed",
+        error.RunBudgetExhausted => last_api_error orelse "Run budget reached",
         error.EmptyCompletion => last_api_error orelse @import("agent_empty_completion.zig").exhausted_text,
         error.OutputLengthExceeded => last_api_error orelse @import("agent_length.zig").exhausted_message,
         // ADR 0382: the request ladder words why it gave up; a client showed

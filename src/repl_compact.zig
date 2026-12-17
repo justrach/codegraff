@@ -98,7 +98,7 @@ pub fn replCompactCb(ctx_ptr: ?*anyopaque, gpa: Allocator, history: []const repl
             error.EmptySummary => gpa.dupe(u8, "compaction failed: empty summary, history unchanged"),
             error.IncompleteSummary => gpa.dupe(u8, "compaction failed: incomplete summary, history unchanged"),
             error.ApiError => gpa.dupe(u8, "compaction failed: provider error, history unchanged"),
-            error.CompactionOff => gpa.dupe(u8, "compaction is off: Codegraff credits are used up"),
+            error.CompactionOff => gpa.dupe(u8, @import("gateway_compact.zig").credit_limit_off),
             else => gpa.dupe(u8, "compaction failed, history unchanged"),
         }) catch "";
         return false;

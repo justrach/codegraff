@@ -12,7 +12,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const models_rank = @import("models_rank");
 const pricing = @import("pricing.zig");
 const provider_mod = @import("provider.zig");
@@ -25,7 +25,7 @@ pub const Row = struct {
     /// Context window in tokens; the table prints it, and 80% of it, in k.
     context: u64,
     provider: []const u8,
-    /// `billing.seatBadge()` — plan / plan* (separate quota) / credits / api / local.
+    /// `cost_classification.seatBadge()` — plan / plan* (separate quota) / credits / api / local.
     cost: []const u8,
     has_key: bool = false,
     vision: bool = false,
@@ -50,7 +50,7 @@ pub fn writeRows(
             .idx = i,
             .score = models_rank.electionRank(
                 keys.get(m.provider) != null,
-                billing.costFor(m.provider, keys.source(m.provider)),
+                cost_classification.costFor(m.provider, keys.source(m.provider)),
             ),
         };
     }
@@ -61,7 +61,7 @@ pub fn writeRows(
             .name = m.name,
             .context = pricing.contextFor(m.provider, m.name),
             .provider = m.provider,
-            .cost = billing.seatBadge(m.provider, m.name, keys.source(m.provider)),
+            .cost = cost_classification.seatBadge(m.provider, m.name, keys.source(m.provider)),
             .has_key = keys.get(m.provider) != null,
             .vision = is_vision(m.name),
             .current = std.mem.eql(u8, m.name, current_model) and std.mem.eql(u8, m.provider, current_provider),

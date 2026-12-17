@@ -86,6 +86,21 @@ such as Zed can run graff as an external agent. Recipe:
 
 </details>
 
+### Codegraff credits
+
+When you use Codegraff credits, the line prompt shows spending automatically.
+`/cost` or `/usage` separates settled charges from estimates for this run.
+Check your actual balance and manage payments on the [billing dashboard](https://codegraff.com/dashboard/billing).
+
+Use `graff --credit-budget 2.50` or set `GRAFF_CREDIT_BUDGET_USD=2.50` to stop
+new credit requests when recorded spending reaches $2.50. `0` blocks them
+from the start. This is a local threshold, not an account cap: estimates can
+vary, calls already in flight can exceed it, and a new process starts fresh.
+With a budget, graff stops on unknown prices or incomplete credit usage and
+skips unbudgeted credit services (hosted compaction, Jev and credit-backed
+`llm_query`). Other providers do not draw from this budget. After a credit
+or key limit, switching to an allowed metered API fallback requires confirmation.
+
 ### Fullscreen terminal UI
 
 ```sh

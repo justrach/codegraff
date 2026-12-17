@@ -7,7 +7,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const engine = @import("acp_engine.zig");
 const pricing = @import("pricing.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const models_rank = @import("models_rank");
 const LiveTurn = @import("acp_live_turn.zig").LiveTurn;
 
@@ -48,7 +48,7 @@ pub fn choices(arena: Allocator, catalog: []const pricing.ModelInfo, keys: anyty
     const ranked = try arena.alloc(models_rank.Scored, catalog.len);
     for (catalog, 0..) |m, i| ranked[i] = .{
         .idx = i,
-        .score = models_rank.electionRank(keys.get(m.provider) != null, billing.costFor(m.provider, keys.source(m.provider))),
+        .score = models_rank.electionRank(keys.get(m.provider) != null, cost_classification.costFor(m.provider, keys.source(m.provider))),
     };
     @import("stable_sort.zig").sort(models_rank.Scored, ranked, {}, models_rank.scoredLess);
     var out: std.ArrayList(Choice) = .empty;

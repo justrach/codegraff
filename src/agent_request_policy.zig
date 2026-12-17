@@ -6,7 +6,7 @@ const Agent = @import("agent.zig").Agent;
 const http = @import("http.zig");
 const RetryPlan = http.RetryPlan;
 const oauth = @import("oauth.zig");
-const billing = @import("billing.zig"); // #471 seat billing class
+const cost_classification = @import("cost_classification.zig"); // #471 seat billing class
 const credential_failover = @import("credential_failover.zig"); // #471 parked metered key
 const oauth_helpers = @import("oauth_helpers.zig"); // tests pin g_codex_home, the resolver startup sets
 const telemetry = @import("telemetry.zig");
@@ -578,7 +578,7 @@ test "recoverContextOverflow (#193): overflow trims + retries once; guard and no
 /// hits the same cap afterwards moves onto the promoted key too, and an agent
 /// already on it falls through to the normal error path (ADR 0386).
 pub fn handOffExhaustedPlan(self: *Agent) bool {
-    if (billing.forProvider(self.provider) != .sub) return false;
+    if (cost_classification.forProvider(self.provider) != .sub) return false;
     const handover = credential_failover.handOver(self.provider.id, self.provider.api_key) orelse return false;
     const promotion = handover.promotion;
     self.provider.api_key = self.arena.dupe(u8, promotion.key) catch promotion.key;

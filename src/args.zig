@@ -123,6 +123,8 @@ pub const Flags = struct {
 pub fn parse(init: std.process.Init) !Flags {
     const gpa = init.gpa;
     const arena = init.arena.allocator();
+    const credits = @import("credit_usage.zig");
+    if (init.environ_map.get("GRAFF_CREDIT_BUDGET_USD")) |usd| credits.limit_micro_usd = credits.parseLimit(usd) orelse std.process.fatal("GRAFF_CREDIT_BUDGET_USD requires non-negative USD with up to 6 decimal places", .{});
     var flags: Flags = .{};
     {
         var owned: std.ArrayList(cli_flags.Flag) = .empty; // command-owned flags seen (ADR 0374)
@@ -201,6 +203,9 @@ pub fn parse(init: std.process.Init) !Flags {
                 } else if (std.mem.eql(u8, name, "--max-model-calls")) {
                     const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--max-model-calls needs a non-negative integer — graff --help", .{});
                     main_mod.max_model_calls = std.fmt.parseInt(u64, mv, 10) catch std.process.fatal("--max-model-calls needs a non-negative integer, got '{s}'", .{mv});
+                } else if (std.mem.eql(u8, name, "--credit-budget")) {
+                    const usd = cli_flags.value(sp, &it) orelse std.process.fatal("--credit-budget requires USD", .{});
+                    credits.limit_micro_usd = credits.parseLimit(usd) orelse std.process.fatal("--credit-budget requires non-negative USD with up to 6 decimal places", .{});
                 } else if (std.mem.eql(u8, name, "--max-model-attempts")) {
                     const mv = cli_flags.value(sp, &it) orelse std.process.fatal("--max-model-attempts needs a non-negative integer — graff --help", .{});
                     @import("run_budget.zig").cli_max_model_attempts = std.fmt.parseInt(u64, mv, 10) catch std.process.fatal("--max-model-attempts needs a non-negative integer, got '{s}'", .{mv});

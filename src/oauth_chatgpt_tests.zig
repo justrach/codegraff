@@ -76,7 +76,7 @@ test "ChatGPT sign-in: the chatgpt-new provider is a flat-rate plan on the publi
     try std.testing.expectEqual(provider.ProviderSpec.LoginKind.chatgpt_browser, spec.login);
     try std.testing.expect(spec.sub_login);
     try std.testing.expectEqualStrings("https://api.openai.com/v1/responses", spec.url);
-    try std.testing.expectEqual(@import("billing.zig").Billing.sub, @import("billing.zig").forSeat("chatgpt-new", "gpt-6.1-sol", .login));
+    try std.testing.expectEqual(@import("cost_classification.zig").Billing.sub, @import("cost_classification.zig").forSeat("chatgpt-new", "gpt-6.1-sol", .login));
     // The route uses the verified subscription default, not the API maximum.
     try std.testing.expectEqual(@as(u64, 500_000), @import("pricing.zig").contextFor("chatgpt-new", "gpt-6.1-sol"));
     const p: provider.Provider = .{ .id = "chatgpt-new", .kind = .responses, .auth = .bearer, .url = spec.url, .api_key = "", .model = "gpt-6.1-sol", .context = 500_000 };

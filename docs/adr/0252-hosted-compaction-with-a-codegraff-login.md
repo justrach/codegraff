@@ -46,10 +46,10 @@ account like any other request and returns a settled charge receipt.
 - Refusals and failures:
   - A refused key (401/403) turns hosted compaction off for the session and
     compaction stays local.
-  - Exhausted credits (`insufficient_credits`, `key_budget_exceeded`) turn it
-    off for the session as well. Compaction continues with the local summary,
-    and graff says once that it is local and lossy until the account is topped
-    up. `gateway_compact.on_credits_exhausted = .off` stops compaction instead.
+  - A credit or key limit (`insufficient_credits`, `key_budget_exceeded`) turns
+    hosted compaction off for the session as well. Graff explains the local,
+    lossy fallback and points to the billing dashboard. It does not initiate a
+    purchase. `gateway_compact.on_credits_exhausted = .off` stops compaction instead.
   - Any other failure — a 5xx, a timeout, a reply that does not check out —
     falls back to the local summary for that compaction only and is noted in
     the trace.

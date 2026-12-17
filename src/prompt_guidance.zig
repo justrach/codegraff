@@ -14,7 +14,7 @@ const Agent = @import("agent.zig").Agent;
 const Provider = @import("provider.zig").Provider;
 const ladder = @import("subagent_tier_ladder.zig");
 const pin = @import("subagent_pin.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const pricing = @import("pricing.zig");
 const bench = @import("bench_priors.zig");
 
@@ -53,7 +53,7 @@ fn otherPlan(id: []const u8) bool {
     const keys = bench.g_keys orelse return false;
     for (pin.subscription_providers) |sid| {
         if (std.mem.eql(u8, sid, id)) continue;
-        if (keys.get(sid) != null and billing.costFor(sid, keys.source(sid)) == .plan) return true;
+        if (keys.get(sid) != null and cost_classification.costFor(sid, keys.source(sid)) == .plan) return true;
     }
     return false;
 }
@@ -64,7 +64,7 @@ fn candidate(base: Provider, l: ladder.TierLadder, tier: ladder.Tier) ?[]const u
     const rung = l.modelFor(tier) orelse return null;
     const model = @import("subagent_selection.zig").liveLadderModel(base.id, rung) orelse return null;
     if (@import("plan_usage_live.zig").isModelBlocked(base.id, model)) return null;
-    if (std.mem.eql(u8, base.model, model) or billing.freeAtTheMargin(base)) return model;
+    if (std.mem.eql(u8, base.model, model) or cost_classification.freeAtTheMargin(base)) return model;
     if (!pin.rungAffordableOn(base, model)) return null;
     const current = pricing.priceForProvider(base.id, base.model) orelse return null;
     const next = pricing.priceForProvider(base.id, model) orelse return null;

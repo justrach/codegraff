@@ -3,7 +3,7 @@
 const std = @import("std");
 const Io = std.Io;
 const provider = @import("provider.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const store = @import("credential_store.zig");
 const failover = @import("credential_failover.zig");
 const policy = @import("agent_request_policy.zig");
@@ -37,7 +37,7 @@ test "Anthropic OAuth routing preserves Bearer on model pins but API keys stay m
     try std.testing.expect(keys.set("anthropic", "oauth-test", .login));
     const plan = try keys.providerById("anthropic", "claude-opus-5-5");
     try std.testing.expectEqual(provider.Provider.Auth.bearer, plan.auth);
-    try std.testing.expectEqual(billing.Billing.sub, billing.forProvider(plan));
+    try std.testing.expectEqual(cost_classification.Billing.sub, cost_classification.forProvider(plan));
     const pinned = provider.Provider.withModel(plan, "claude-sonnet-5-5");
     try std.testing.expectEqual(provider.Provider.Auth.bearer, pinned.auth);
     try std.testing.expectEqualStrings(plan.api_key, pinned.api_key);
@@ -45,14 +45,14 @@ test "Anthropic OAuth routing preserves Bearer on model pins but API keys stay m
     try std.testing.expect(keys.set("anthropic", "console-test", .profile));
     const console = try keys.providerById("anthropic", "claude-opus-5-5");
     try std.testing.expectEqual(provider.Provider.Auth.bearer, console.auth);
-    try std.testing.expect(billing.forProvider(console) != .sub);
+    try std.testing.expect(cost_classification.forProvider(console) != .sub);
     const console_pin = provider.Provider.withModel(console, "claude-sonnet-5-5");
     try std.testing.expectEqual(provider.Provider.Auth.bearer, console_pin.auth);
     try std.testing.expectEqual(provider.Keys.CredentialSource.profile, console_pin.source);
     try std.testing.expect(keys.set("anthropic", "api-test", .environment));
     const metered = try keys.providerById("anthropic", "claude-opus-5-5");
     try std.testing.expectEqual(provider.Provider.Auth.x_api_key, metered.auth);
-    try std.testing.expect(billing.forProvider(metered) != .sub);
+    try std.testing.expect(cost_classification.forProvider(metered) != .sub);
     try std.testing.expectEqual(provider.Provider.Auth.x_api_key, provider.Provider.withModel(metered, "claude-sonnet-5-5").auth);
 }
 
@@ -80,7 +80,7 @@ test "Anthropic OAuth stored plan outranks env key and quota handoff restores AP
     try std.testing.expectEqualStrings("api-test", agent.provider.api_key);
     try std.testing.expectEqual(provider.Keys.CredentialSource.environment, agent.provider.source);
     try std.testing.expectEqual(provider.Provider.Auth.x_api_key, agent.provider.auth);
-    try std.testing.expect(billing.forProvider(agent.provider) != .sub);
+    try std.testing.expect(cost_classification.forProvider(agent.provider) != .sub);
     try std.testing.expect(!policy.handOffExhaustedPlan(&agent));
 }
 
@@ -155,8 +155,8 @@ test "Anthropic Console profiles stay metered with ordinary formatting unlike na
         };
         const subscription = source == .login;
         try std.testing.expectEqual(subscription, wire.active(agent.provider));
-        try std.testing.expectEqual(subscription, billing.forProvider(agent.provider) == .sub);
-        try std.testing.expectEqual(if (subscription) billing.CostClass.plan else .api, billing.costFor("anthropic", source));
+        try std.testing.expectEqual(subscription, cost_classification.forProvider(agent.provider) == .sub);
+        try std.testing.expectEqual(if (subscription) cost_classification.CostClass.plan else .api, cost_classification.costFor("anthropic", source));
         try std.testing.expectEqual(if (source == .environment) provider.Provider.Auth.x_api_key else .bearer, agent.provider.auth);
         var headers: [12]std.http.Header = undefined;
         const hs = @import("http_headers.zig").providerHeaders(std.testing.io, agent.provider, "Bearer synthetic-token", &headers);

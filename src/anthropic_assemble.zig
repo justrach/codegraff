@@ -47,6 +47,7 @@ pub fn assembleAnthropic(self: *Agent, body: []const u8) !?std.json.ObjectMap {
     var stop_reason: ?Value = null;
     var stop_details: ?Value = null; // a refusal's category (ADR 0219)
     var usage_delta: ?Value = null;
+    var receipt: ?Value = null;
     var saw_block_stop = false;
     var named_error = false; // the data lines follow an `event: error` name
     var it = std.mem.tokenizeScalar(u8, body, '\n');
@@ -64,6 +65,9 @@ pub fn assembleAnthropic(self: *Agent, body: []const u8) !?std.json.ObjectMap {
         // the message is done being read.
         if (try sse_error.envelope(result_arena, v.object, named_error)) |env| return env;
         named_error = false;
+        if (v.object.get("codegraff_billing")) |bill| {
+            if (@import("credit_usage.zig").active(self.provider.id)) receipt = bill;
+        }
         const t = v.object.get("type") orelse continue;
         if (t != .string) continue;
         if (std.mem.eql(u8, t.string, "message_start")) {
@@ -128,6 +132,7 @@ pub fn assembleAnthropic(self: *Agent, body: []const u8) !?std.json.ObjectMap {
     try r.put(scratch, "stop_reason", stop_reason orelse Value{ .string = "end_turn" });
     if (stop_details) |sd| try r.put(scratch, "stop_details", sd);
     if (stop_reason == null) try r.put(scratch, "incomplete", .{ .bool = true });
+    if (receipt) |bill| try r.put(scratch, "codegraff_billing", bill);
     if (usage_delta) |ud| {
         var usage: std.json.ObjectMap = .empty;
         if (r.get("usage")) |base| if (base == .object) {

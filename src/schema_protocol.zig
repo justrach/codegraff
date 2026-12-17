@@ -55,6 +55,7 @@ pub const flags =
     \\  {"flag": "--max-tool-calls", "arg": "N", "description": "hard per-turn root tool-call budget; rejected calls emit tool_rejected/tool_result"},
     \\  {"flag": "--no-model-resends", "arg": null, "description": "Disable automatic resends within each model request; combine with --max-model-calls 1 to also limit logical calls"},
     \\  {"flag": "--max-model-calls", "arg": "N", "description": "opt-in invocation-wide logical model-call ceiling shared by root, review, subagents, title, compaction, and judges; in-request resends reuse the same permit; default unlimited"},
+    \\  {"flag": "--credit-budget", "arg": "USD", "description": "stop new Codegraff model requests once recorded credit spend reaches this estimate; 0 blocks sends; not an invoice cap"},
     \\  {"flag": "--max-model-attempts", "arg": "N", "description": "opt-in strict invocation-wide ceiling on provider requests sent: every send, including each transport retry and reconnect, draws one; when it runs out the run stops as budget_exhausted and reports the last provider error instead of resending; default unlimited"},
     \\  {"flag": "--dedupe-tool-calls", "arg": null, "description": "reject duplicate root tool name+normalized-input calls per turn"},
     \\  {"flag": "--no-telemetry", "arg": null, "description": "disable anonymous OTEL usage telemetry for this run"},

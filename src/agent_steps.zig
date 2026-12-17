@@ -322,6 +322,7 @@ pub fn assembleOpenAI(self: *Agent, body: []const u8) !?std.json.ObjectMap {
     var role: []const u8 = "assistant";
     var finish: ?Value = null;
     var usage: ?Value = null;
+    var receipt: ?Value = null;
     var message_id: []const u8 = "";
     var thought_signature: []const u8 = "";
     var extra_content: ?Value = null;
@@ -342,6 +343,10 @@ pub fn assembleOpenAI(self: *Agent, body: []const u8) !?std.json.ObjectMap {
         // instead of falling through to the truncated-body retry (#748).
         if (try sse_error.envelope(result_arena, v.object, named_error)) |env| return env;
         named_error = false;
+        // Settlement may arrive in a separate chunk without any choices.
+        if (v.object.get("codegraff_billing")) |bill| {
+            if (@import("credit_usage.zig").active(self.provider.id)) receipt = bill;
+        }
         // The final usage chunk (stream_options.include_usage) may have
         // an empty choices array.
         if (v.object.get("usage")) |u| if (u == .object) {
@@ -458,6 +463,7 @@ pub fn assembleOpenAI(self: *Agent, body: []const u8) !?std.json.ObjectMap {
     var r: std.json.ObjectMap = .empty;
     try r.put(result_arena, "choices", .{ .array = choices });
     if (usage) |u| try r.put(result_arena, "usage", u);
+    if (receipt) |bill| try r.put(result_arena, "codegraff_billing", bill);
     if (finish == null) try r.put(result_arena, "incomplete", .{ .bool = true });
     return r;
 }

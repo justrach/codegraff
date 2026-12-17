@@ -9,7 +9,7 @@ const std = @import("std");
 const Agent = @import("agent.zig").Agent;
 const pricing = @import("pricing.zig");
 const pricing_cache = @import("pricing_cache.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 
 /// Tokens this response wrote to the 1-hour cache.
 pub fn hourTokens(usage: std.json.ObjectMap) i64 {
@@ -23,14 +23,14 @@ pub fn hourTokens(usage: std.json.ObjectMap) i64 {
 pub fn record(self: *Agent, usage: std.json.ObjectMap, ordinary: i64, cache_read: i64, cache_write: i64, out: i64) void {
     self.recordCost(ordinary, cache_read, cache_write, out);
     const hour = hourTokens(usage);
-    if (hour == 0 or billing.forProvider(self.provider) != .priced) return;
+    if (hour == 0 or cost_classification.forProvider(self.provider) != .priced) return;
     const p = pricing.priceForProvider(self.provider.id, self.provider.model) orelse return;
     const prompt: u64 = @intCast(@max(ordinary, 0) +| @max(cache_read, 0) +| @max(cache_write, 0));
     const extra = pricing_cache.hourWriteExtraUsd(p, self.provider.model, prompt, hour);
     if (extra == 0) return;
     pricing.g_cost.mutex.lockUncancelable(self.io);
     defer pricing.g_cost.mutex.unlock(self.io);
-    pricing.g_cost.usd += extra;
+    pricing.g_cost.addEstimateLocked(self.provider.id, extra);
 }
 
 test "ADR 0220: usage.cache_creation names the 1-hour writes" {

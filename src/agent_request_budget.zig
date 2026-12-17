@@ -61,6 +61,13 @@ pub fn admitSend(self: *Agent, failed: ?anyerror) !void {
     try a.admit(self);
 }
 
+fn checkCredits(self: *Agent) !void {
+    if (@import("credit_usage.zig").refusal(self.io, self.provider.id, self.provider.model)) |reason| {
+        self.last_api_error = reason;
+        return error.RunBudgetExhausted;
+    }
+}
+
 /// Per-request send ledger for the strict attempt ceiling.
 pub const Attempts = struct {
     sent: usize = 0,
@@ -80,6 +87,7 @@ pub const Attempts = struct {
     /// Right before bytes go out. The one place every send of a request,
     /// whatever retry path led here, draws from the strict ceiling.
     pub fn admit(a: *Attempts, self: *Agent) !void {
+        try checkCredits(self);
         if (self.run_budget) |budget| _ = budget.reserveAttempt() catch |err| return a.refuse(self, budget.max_model_attempts, err);
         a.sent += 1;
     }
@@ -87,6 +95,7 @@ pub const Attempts = struct {
     /// Before a retry's backoff: when no send is left, end now rather than
     /// announce and sleep through a retry that cannot be sent.
     pub fn beforeRetry(a: *Attempts, self: *Agent) !void {
+        try checkCredits(self);
         const budget = self.run_budget orelse return;
         if (!budget.attemptLeft()) return a.refuse(self, budget.max_model_attempts, error.RunBudgetExhausted);
     }

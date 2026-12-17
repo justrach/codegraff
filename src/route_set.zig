@@ -19,7 +19,7 @@ const Allocator = std.mem.Allocator;
 const agent_mod = @import("agent.zig");
 const provider_mod = @import("provider.zig");
 const pricing = @import("pricing.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 
 const Agent = agent_mod.Agent;
 const Keys = provider_mod.Keys;
@@ -126,7 +126,7 @@ pub fn addEntry(io: Io, arena: Allocator, home: []const u8, set_name: []const u8
 }
 
 /// The seat that wins a lane right now: a keyed flat-rate login beats every
-/// metered seat (it is free at the margin, billing.zig's rule), then the
+/// metered seat (it is free at the margin, cost_classification.zig's rule), then the
 /// cheapest keyed seat by list price, then keyed-but-unpriced. Unkeyed seats
 /// are display-only — the report shows them, the pick never lands on them.
 pub fn winner(entries: []const Entry, keys: Keys) ?Entry {
@@ -136,7 +136,7 @@ pub fn winner(entries: []const Entry, keys: Keys) ?Entry {
         const key = keys.get(e.provider) orelse continue;
         _ = key;
         const source = keys.source(e.provider);
-        const score: f64 = switch (billing.forSeat(e.provider, e.model, source)) {
+        const score: f64 = switch (cost_classification.forSeat(e.provider, e.model, source)) {
             .sub, .local => -1,
             .priced => blk: {
                 const p = pricing.priceFor(e.model) orelse break :blk std.math.inf(f64);
@@ -154,7 +154,7 @@ pub fn winner(entries: []const Entry, keys: Keys) ?Entry {
 
 fn billingLabel(entry: Entry, keys: Keys) []const u8 {
     if (keys.get(entry.provider) == null) return "no key";
-    return switch (billing.forSeat(entry.provider, entry.model, keys.source(entry.provider))) {
+    return switch (cost_classification.forSeat(entry.provider, entry.model, keys.source(entry.provider))) {
         .sub => "flat-rate",
         .local => "local",
         .priced => "metered",

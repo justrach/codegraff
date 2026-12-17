@@ -96,6 +96,21 @@ test "agent compatibility: reject wrong argument types and accept a corrected ca
     }
 }
 
+test "credit usage: keep a separate settlement chunk through chat and messages assembly" {
+    const receipt = "data: {\"codegraff_billing\":{\"settled\":true,\"currency\":\"USD\",\"charge_micro_usd\":42}}\n";
+    const chat = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1}}\n" ++ receipt ++ "data: [DONE]\n";
+    const msg = "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":10}}}\n" ++
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n" ++ receipt;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var agent = fixture(arena.allocator(), "codegraff");
+    for ([_][]const u8{ chat, msg }, 0..) |wire, i| {
+        agent.provider.kind = if (i == 0) .openai else .anthropic;
+        const root = (try agent.assembleStream(wire)).?;
+        try equal(@as(?u64, 42), @import("pricing_gateway.zig").settledCharge(.{ .object = root }));
+    }
+}
+
 test "agent compatibility: malformed streaming fragments cannot become completed no-argument calls" {
     const chat =
         \\data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"bad","function":{"name":"todo_read","arguments":[]}}]},"finish_reason":"tool_calls"}]}

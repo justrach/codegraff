@@ -16,7 +16,7 @@ const term = @import("term.zig");
 const tty = term.tty;
 
 const pricing = @import("pricing.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const models_rank = @import("models_rank");
 
 const main_mod = @import("main.zig");
@@ -259,7 +259,7 @@ pub fn modelPicker(root: *Agent, keys: *Keys, arena: Allocator, out: *Io.Writer)
         for (model_table, 0..) |m, i| {
             if (pickScore(.{ .name = m.name, .desc = m.provider }, query.items)) |s| {
                 const has_key = keys.get(m.provider) != null;
-                const seat = billing.costFor(m.provider, keys.source(m.provider));
+                const seat = cost_classification.costFor(m.provider, keys.source(m.provider));
                 scored.append(arena, .{ .idx = i, .score = s + models_rank.electionRank(has_key, seat) }) catch {};
             }
         }

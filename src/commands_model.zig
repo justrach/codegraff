@@ -507,7 +507,7 @@ pub fn compactFailureText(err: anyerror, announced: bool) ?[]const u8 {
         error.InvalidCompactionResponse => "compaction failed: incomplete or invalid compacted history, history unchanged",
         error.Interrupted, error.Canceled => "compaction cancelled, history unchanged",
         error.ApiError => "compaction failed: provider error, history unchanged",
-        error.CompactionOff => "compaction is off: Codegraff credits are used up",
+        error.CompactionOff => @import("gateway_compact.zig").credit_limit_off,
         else => "compaction failed, history unchanged",
     };
 }

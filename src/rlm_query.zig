@@ -46,6 +46,10 @@ pub fn run(ctx: ToolCtx, args_json: []const u8) ToolOutput {
     defer policy_scratch.deinit();
     if (@import("hard_policy_context.zig").check(ctx.io, policy_scratch.allocator(), ctx.agent_cwd, ctx.hard_policy, "provider.use", ctx.provider.id)) |reason|
         return .{ .text = ctx.gpa.dupe(u8, reason) catch &.{}, .is_error = true };
+    // This auxiliary path does not report usage. Never bypass a credit budget.
+    const credits = @import("credit_usage.zig");
+    if (credits.limit_micro_usd != null and credits.active(ctx.provider.id))
+        return .{ .text = ctx.gpa.dupe(u8, "rlm: llm_query unavailable under --credit-budget (untracked usage)") catch &.{}, .is_error = true };
     const body = buildBody(ctx.gpa, ctx.provider, prompt) catch {
         return .{ .text = ctx.gpa.dupe(u8, "rlm: llm_query could not build request") catch &.{}, .is_error = true };
     };
@@ -56,12 +60,14 @@ pub fn run(ctx: ToolCtx, args_json: []const u8) ToolOutput {
     // keyed by its Agent and never taken here.
     if (std.mem.eql(u8, ctx.provider.id, "claude-agent")) return viaClaudeAgent(ctx, body);
     const raw = http.postWatched(ctx.gpa, ctx.io, ctx.client, ctx.provider, body, null) catch |err| {
+        if (credits.active(ctx.provider.id)) @import("pricing.zig").g_cost.failedFor(ctx.io, ctx.provider.id, 1);
         return .{
             .text = std.fmt.allocPrint(ctx.gpa, "rlm: llm_query failed: {s}", .{@errorName(err)}) catch &.{},
             .is_error = true,
         };
     };
     defer ctx.gpa.free(raw);
+    if (credits.active(ctx.provider.id)) @import("pricing.zig").g_cost.missingFor(ctx.io, ctx.provider.id);
     return extract(ctx.gpa, ctx.provider.kind, raw);
 }
 

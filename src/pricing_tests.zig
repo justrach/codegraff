@@ -461,5 +461,5 @@ test "pricing Astra resolves using only a gateway credential" {
     const resolved = try keys.providerFor("gpt-6-astra");
     try std.testing.expectEqualStrings("codegraff", resolved.id);
     try std.testing.expectEqual(@as(u64, 1_050_000), resolved.context);
-    try std.testing.expectEqual(@import("billing.zig").Billing.priced, @import("billing.zig").forProvider(resolved));
+    try std.testing.expectEqual(@import("cost_classification.zig").Billing.priced, @import("cost_classification.zig").forProvider(resolved));
 }

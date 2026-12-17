@@ -435,6 +435,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0414](0414-portable-agent-defaults.md) | Carry tool outcomes across protocols; suggest checks, worker tiers and recovery steps without granting permissions or replaying effects. |
 | [0415](0415-route-compatibility.md) | Describe request policy offline, adapt only rejected options, and carry evidence rather than executable calls between protocols. |
 | [0416](0416-turn-presentation.md) | Share observed turn progress between the line terminal and ACP without inferring verification or replaying work. |
+| [0417](0417-credit-usage.md) | Separate credit spend from account balance, stop on an optional local budget, and confirm metered fallback after credit limits. |
 
 ## When to write one
 

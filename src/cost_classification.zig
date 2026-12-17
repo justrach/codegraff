@@ -1,4 +1,5 @@
-//! Which billing class one provider SEAT falls into (#471).
+//! Local cost classification for the model picker and /cost (#471).
+//! No checkout or balance changes here: the website and backend handle payments.
 //!
 //! Split out of pricing.zig because the answer is not a property of a price
 //! sheet. `pricing.priceFor` is keyed by model NAME alone — `price_overlay` is
@@ -11,8 +12,8 @@
 //!   2. HOW this session's credential was obtained
 //!      (`Keys.CredentialSource` — `.login` vs metered keys/Console profiles).
 //!
-//! It is the login that is flat-rate, not the vendor. `graff login xai` buys a
-//! SuperGrok plan; `XAI_API_KEY` is metered api.x.ai access. Same provider,
+//! It is the login that is flat-rate, not the vendor. `graff login xai` uses an
+//! existing SuperGrok plan; `XAI_API_KEY` is metered api.x.ai access. Same provider,
 //! same model, different bill — so classification takes the source, and a
 //! caller that only knows the provider id gets the metered answer.
 //!
@@ -35,7 +36,7 @@ const provider_mod = @import("provider.zig");
 pub const Billing = pricing.Billing;
 pub const CredentialSource = provider_mod.Keys.CredentialSource;
 
-/// True when a `/login` on this provider buys a flat-rate plan. Reads the
+/// True when a `/login` on this provider uses a flat-rate plan. Reads the
 /// declaration on the provider spec; an unknown id (a workspace router) is
 /// metered, which is the safe direction — it over-reports cost rather than
 /// hiding spend.
@@ -86,7 +87,7 @@ pub const CostClass = enum {
 /// Classify a seat. Where a credential exists it decides — the same discipline
 /// `forSeat` uses, because it is the LOGIN that is flat-rate and not the
 /// vendor. A seat with no credential yet falls back to the provider table and
-/// there advertises what signing in would buy, which is the only useful thing
+/// there advertises what signing in would use, which is the only useful thing
 /// to say on a row the user cannot pick yet.
 /// A key that spends a membership plan, not a meter. Kimi Code keys are made
 /// in the Kimi Code console, only work on api.kimi.com/coding, and draw on the

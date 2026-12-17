@@ -286,6 +286,8 @@ pub fn runSinglePhaseWithFallback(root: *Agent, keys: *Keys, arena: Allocator, o
             // hydrate deferred account catalogs before choosing a fallback.
             ensureModelQueryCatalogs(root, keys.*, "");
             const fallback = nextFallbackProvider(keys.*, failed_id, attempted[0..attempted_len], root.fallback_allow) orelse return err;
+            // Consent can veto this exact rotation, never authorize a new route.
+            if (!@import("credit_fallback.zig").allow(root, fallback, err, detail)) return err;
             attempted[attempted_len] = fallback.id;
             attempted_len += 1;
             const note = try applyFallbackProvider(root, arena, fallback);

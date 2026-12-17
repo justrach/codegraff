@@ -121,6 +121,7 @@ fn line(w: *Io.Writer, st: PromptStatus, cols: usize) !void {
     const cost: []const u8 = switch (st.cost) {
         .hidden => "",
         .subscription => "sub",
+        .credits => |c| if (c.usd) |usd| std.fmt.bufPrint(&cbuf, "credits {s}${d:.4}", .{ if (c.estimated) @as([]const u8, "~") else "", usd }) catch "credits" else "credits · /cost",
         .unpriced => "$?",
         .usd => |usd| std.fmt.bufPrint(&cbuf, "${d:.2}", .{usd}) catch "",
     };

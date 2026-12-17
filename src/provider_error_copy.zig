@@ -16,6 +16,9 @@ const quota = @import("agent_request_quota.zig");
 const overflow = @import("agent_overflow.zig");
 const util = @import("util.zig");
 
+/// Display only. Never open checkout or take a payment URL from an error body.
+pub const billing_dashboard = "https://codegraff.com/dashboard/billing";
+
 pub const Kind = enum {
     model_unavailable,
     capacity_throttle,
@@ -226,7 +229,7 @@ pub fn classify(in: Input) Classification {
     }
     if (quota.classify(in.etype, code, in.message)) |fault| return switch (fault) {
         .quota => blk: {
-            const is_credits = containsAnyCI(c, &.{ "402", "insufficient_quota", "credit", "billing", "payment", "funds" }) or
+            const is_credits = containsAnyCI(c, &.{ "402", "insufficient_quota", "credit", "billing", "payment", "funds", "key_budget_exceeded" }) or
                 containsAnyCI(in.etype, &.{ "insufficient_quota", "credit", "billing", "payment" }) or
                 containsAnyCI(in.message, &.{ "credit", "billing", "payment required", "insufficient_quota", "exceeded your current quota", "insufficient funds" });
             const attr: Attribution = if (is_gw and !containsAnyCI(in.etype, &.{"exceeded_current_quota_error"}) and !containsAnyCI(in.message, &.{ "5-hour", "kimi", "claude", "chatgpt" })) .gateway else base_attr;
@@ -373,7 +376,10 @@ pub fn format(arena: Allocator, in: Input) !Formatted {
         .credits_quota => {
             const target = if (cls.attribution == .gateway) "Codegraff account" else subject;
             try hw.print("{s} is out of credits or billing allowance.", .{target});
-            base_remedy = "Top up your account credits, or switch models with /model.";
+            base_remedy = if (cls.attribution == .gateway)
+                "Check your balance at " ++ billing_dashboard ++ " or switch models with /model."
+            else
+                "Check your provider's usage limits or switch models with /model.";
             allow_retry_prefix = false;
         },
         .compaction_rejected => {

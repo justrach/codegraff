@@ -38,7 +38,7 @@ pub fn isQuotaExceeded(body: []const u8) bool {
         "daily_limit_exceeded",
         // A Claude subscription past its extra usage answers 400
         // invalid_request_error with only this phrase to go on.
-                                "out of extra usage",
+                                "out of extra usage",           "key_budget_exceeded",
     };
     for (needles) |needle| if (util.indexOfIgnoreCase(body, needle) != null) return true;
     return false;
@@ -110,13 +110,13 @@ pub fn transportCode(err: anyerror) ?[]const u8 {
 /// metered API key. Bounded one-way: once on `.shared`, a second cap falls
 /// through to `handOffExhaustedPlan` or surfaces the quota error.
 pub fn stepDownSeparateQuotaPool(self: *@import("agent.zig").Agent) bool {
-    const billing = @import("billing.zig");
-    if (billing.forProvider(self.provider) != .sub) return false;
-    if (billing.quotaPoolFor(self.provider.id, self.provider.model, self.provider.source) != .separate) return false;
+    const cost_classification = @import("cost_classification.zig");
+    if (cost_classification.forProvider(self.provider) != .sub) return false;
+    if (cost_classification.quotaPoolFor(self.provider.id, self.provider.model, self.provider.source) != .separate) return false;
     const ladder = @import("subagent_tier_ladder.zig").forProvider(self.provider.id) orelse return false;
     const fallback = @import("subagent_selection.zig").liveLadderModel(self.provider.id, ladder.frontier) orelse ladder.frontier;
     if (std.mem.eql(u8, fallback, self.provider.model)) return false;
-    if (billing.quotaPoolFor(self.provider.id, fallback, self.provider.source) == .separate) return false;
+    if (cost_classification.quotaPoolFor(self.provider.id, fallback, self.provider.source) == .separate) return false;
     const exhausted_model = self.provider.model;
     self.provider = self.provider.withModel(fallback);
     if (self.tracer) |tr| tr.note("quota_pool_stepdown", "separate plan quota exhausted — switched to shared plan frontier");
@@ -311,6 +311,7 @@ test "terminal provider faults: credit variants outrank transient wording and au
         "This request requires more credits",                              "credit balance too low", "billing_hard_limit_reached", "insufficient_credits",
         "credits_exhausted",                                               "credit_limit_exceeded",  "insufficient_funds",         "HTTP 402",
         "The API key has exhausted credit; server_error, try again later", "exhausted_credits",      "credit_balance_too_low",     "subscription_sharing_v2_usage_limit_exceeded",
+        "key_budget_exceeded",
     }) |msg| {
         try std.testing.expect(isQuotaExceeded(msg));
         try std.testing.expectEqual(Fault.quota, classify("server_error", null, msg).?);

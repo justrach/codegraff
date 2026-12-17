@@ -8,7 +8,7 @@ const Allocator = std.mem.Allocator;
 const provider_mod = @import("provider.zig");
 const proto = @import("acp_protocol.zig");
 const pricing = @import("pricing.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const models_rank = @import("models_rank");
 const LiveTurn = @import("acp_live_turn.zig").LiveTurn;
 
@@ -63,7 +63,7 @@ pub fn liveModels(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.R
         .idx = i,
         .score = models_rank.electionRank(
             keys.get(m.provider) != null,
-            billing.costFor(m.provider, keys.source(m.provider)),
+            cost_classification.costFor(m.provider, keys.source(m.provider)),
         ),
     };
     @import("stable_sort.zig").sort(models_rank.Scored, ranked, {}, models_rank.scoredLess);
@@ -82,8 +82,8 @@ pub fn liveModels(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.R
             .maker = @import("model_maker.zig").of(m.provider, m.name),
             .context = pricing.contextFor(m.provider, m.name),
             .authenticated = keys.get(m.provider) != null,
-            .cost = billing.costFor(m.provider, keys.source(m.provider)).badge(),
-            .separateQuota = billing.quotaPoolFor(m.provider, m.name, keys.source(m.provider)) == .separate,
+            .cost = cost_classification.costFor(m.provider, keys.source(m.provider)).badge(),
+            .separateQuota = cost_classification.quotaPoolFor(m.provider, m.name, keys.source(m.provider)) == .separate,
             .current = std.mem.eql(u8, m.name, root.provider.model) and std.mem.eql(u8, m.provider, root.provider.id),
             .effortLevels = if (supports_effort) er.levels(m.provider, m.name) else &.{},
             .fastSupported = service_tier.supportsFast(m.provider),

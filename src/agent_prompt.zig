@@ -113,11 +113,14 @@ fn standing(self: *const Agent) engine_events.StandingWork {
     return out;
 }
 
-/// Same order of questions the inline meter asked: off, then flat-rate, then
-/// unpriced, and only then is a real figure snapshotted.
+/// Credit spend is visible by default, independent of the optional API meter.
 fn cost(self: *Agent) engine_events.CostMeter {
+    if (@import("credit_usage.zig").active(self.provider.id)) {
+        const t = pricing.g_cost.snap(self.io).credits;
+        return .{ .credits = .{ .usd = if (t.complete() and (t.settledCalls > 0 or t.estimatedCalls > 0)) t.known() else null, .estimated = t.estimatedCalls != 0 } };
+    }
     if (!main_mod.show_cost) return .hidden;
-    switch (@import("billing.zig").forProvider(self.provider)) {
+    switch (@import("cost_classification.zig").forProvider(self.provider)) {
         .sub => return .subscription,
         .local => return .{ .usd = 0 },
         .priced, .unpriced => {},

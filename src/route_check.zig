@@ -5,7 +5,7 @@
 //! resolution as a real session (startup.resolveKeys), the same seat chooser
 //! (Keys.providerFor — including the #377 family-alias phase that seats
 //! `kimi-k3` on a logged-in kimi instead of the gateway), and the usage
-//! footer's own billing classifier (pricing.billingFor). Dispatched from the
+//! footer's cost classifier (cost_classification.forProvider). Dispatched from the
 //! `graff models`/`route` block in startup.runSubcommand, so the live catalog
 //! caches are already loaded and gateway spellings resolve exactly as they
 //! would in-session.
@@ -14,7 +14,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const pricing = @import("pricing.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const report = @import("route_report.zig");
 const provider_mod = @import("provider.zig");
 const startup_keys = @import("startup_keys.zig");
@@ -52,7 +52,7 @@ fn answerFor(p: provider_mod.Provider) Answer {
     return .{ .seat = .{
         .pid = p.id,
         .model = p.model,
-        .billing = billing.forProvider(p),
+        .billing = cost_classification.forProvider(p),
         .source = p.source,
     } };
 }
@@ -145,7 +145,7 @@ pub fn command(io: Io, gpa: Allocator, arena: Allocator, environ_map: anytype, s
     @import("credential_failover.zig").loadMissingAndPlans(io, gpa, arena, home, &rk.keys);
     if (sub_args.len == 0) {
         const d = rk.default_provider;
-        try out.print("session default: {s}/{s} · auth: {s} · billing: {s}\n\n", .{ d.id, d.model, d.source.label(), billingLabel(billing.forProvider(d)) });
+        try out.print("session default: {s}/{s} · auth: {s} · billing: {s}\n\n", .{ d.id, d.model, d.source.label(), billingLabel(cost_classification.forProvider(d)) });
         // #471: which providers are actually reachable, what each bills, and
         // the worker tiers it offers — the question that decides where every
         // unpinned subagent lands.

@@ -519,7 +519,7 @@ pub fn run(ctx: *Ctx) !void {
                 session.saveSession(ctx.root, ctx.arena, ctx.root.session_name) catch {};
                 continue;
             },
-            error.ProviderQuotaExceeded, error.ProviderAuthenticationFailed, error.ProviderAccessDenied => |e| {
+            error.RunBudgetExhausted, error.ProviderQuotaExceeded, error.ProviderAuthenticationFailed, error.ProviderAccessDenied => |e| {
                 const detail = ctx.root.last_api_error orelse @errorName(e);
                 if (telemetry.g_telem) |t| t.errorEvent("api", detail);
                 if (main_mod.json_mode) {

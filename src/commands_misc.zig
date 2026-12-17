@@ -200,7 +200,10 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
     }
     if (std.mem.eql(u8, line, "/cost") or std.mem.eql(u8, line, "/usage")) {
         const c = g_cost.snap(root.io);
-        try renderSessionUsage(c, out);
+        const credits = @import("credit_usage.zig");
+        if (credits.active(root.provider.id)) {
+            try credits.render(out, c, credits.limit_micro_usd);
+        } else try renderSessionUsage(c, out);
         try inspector.show(root, out);
         if (comptime bo.extras) @import("plan_usage.zig").appendTo(root.io, root.gpa, arena, root.home, keys, root.provider.id, out);
         try out.flush();

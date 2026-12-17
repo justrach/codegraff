@@ -63,7 +63,7 @@ const std = @import("std");
 const provider_mod = @import("provider.zig");
 const Provider = provider_mod.Provider;
 const pricing = @import("pricing.zig");
-const billing = @import("billing.zig"); // #471: seat billing class (flat-rate login vs metered key)
+const cost_classification = @import("cost_classification.zig"); // #471: seat billing class (flat-rate login vs metered key)
 const bench_priors = @import("bench_priors.zig");
 const fleet = @import("fleet.zig");
 const selection = @import("subagent_selection.zig");
@@ -376,10 +376,10 @@ pub fn subscriptionRung(tier: Tier, effort: ?Effort, base: Provider) ?Resolved {
     }
     const keys = bench_priors.g_keys orelse return null;
     const hard = tier == .frontier and isHardEffort(effort);
-    const base_is_plan = billing.forProvider(base) == .sub or blk: {
+    const base_is_plan = cost_classification.forProvider(base) == .sub or blk: {
         if (base.source != .none) break :blk false;
         const bp = keys.providerById(base.id, base.model) catch break :blk false;
-        break :blk billing.costFor(base.id, bp.source) == .plan;
+        break :blk cost_classification.costFor(base.id, bp.source) == .plan;
     };
     const local_score: ?f64 = if (base_is_plan)
         if (rungScoreFor(base.id, tier, hard)) |lr| lr.score else null
@@ -393,7 +393,7 @@ pub fn subscriptionRung(tier: Tier, effort: ?Effort, base: Provider) ?Resolved {
         const prov = keys.providerById(sid, cand.model) catch continue; // not logged in → not a candidate
         // Only logged-in flat-rate subscriptions qualify; metered API keys
         // (XAI_API_KEY / ANTHROPIC_API_KEY) on sub-capable specs must not.
-        if (billing.costFor(sid, prov.source) != .plan) continue;
+        if (cost_classification.costFor(sid, prov.source) != .plan) continue;
         const beats = (best == null and local_score == null) or cand.score > best_score;
         if (beats) {
             // source=ladder: it IS a ladder rung, just the subscription's own.
@@ -425,7 +425,7 @@ fn subscriptionModel(query: []const u8, base: Provider, src: Source) ?Resolved {
             if (!std.mem.eql(u8, model.provider, sid)) continue;
             if (!std.mem.eql(u8, model.name, query) and !pricing.modelAliasEquals(model.name, query)) continue;
             const prov = keys.providerById(sid, model.name) catch continue; // not logged in → not a candidate
-            if (billing.costFor(sid, prov.source) != .plan) continue;
+            if (cost_classification.costFor(sid, prov.source) != .plan) continue;
             const s = bench_priors.scoreFor(sid, model.name) orelse 0;
             if (best == null or s > best_score) {
                 best = .{ .provider = prov, .outcome = .model_sub_routed, .source = src };
@@ -450,7 +450,7 @@ fn subscriptionModel(query: []const u8, base: Provider, src: Source) ?Resolved {
 /// from a remote sheet on every `graff models refresh` and matches on bare
 /// model name — so this cannot rely on `priceFor` returning null.
 pub fn rungAffordableOn(base: Provider, rung_model: []const u8) bool {
-    if (billing.freeAtTheMargin(base)) return true;
+    if (cost_classification.freeAtTheMargin(base)) return true;
     return rungAffordable(base.model, rung_model);
 }
 

@@ -164,6 +164,7 @@ fn skipForError(err: anyerror) []const u8 {
     return switch (err) {
         error.JevUnauthorized => auth_skip_text,
         error.JevNoCredits => credit_skip_text,
+        error.JevCreditBudget => "Jev effort selection skipped under --credit-budget; session effort is unchanged.",
         error.JevRateLimited => rate_skip_text,
         else => skip_text,
     };
@@ -177,7 +178,7 @@ const settledCharge = @import("pricing_gateway.zig").settledCharge;
 
 fn noteGatewayUsage(io: Io, tally: *pricing.CostTally, arena: Allocator, raw: []const u8) void {
     const parsed = std.json.parseFromSliceLeaky(Value, arena, raw, .{}) catch {
-        tally.missingUsage(io);
+        tally.missingFor(io, "codegraff");
         return;
     };
     const usage = if (parsed == .object) parsed.object.get("usage") orelse .null else Value.null;
@@ -195,7 +196,7 @@ fn noteGatewayUsage(io: Io, tally: *pricing.CostTally, arena: Allocator, raw: []
             return;
         }
     }
-    tally.missingUsage(io);
+    tally.missingFor(io, "codegraff");
 }
 
 fn fetch(ctx: ToolCtx, arena: Allocator, body: []const u8) ![]const u8 {
@@ -203,9 +204,11 @@ fn fetch(ctx: ToolCtx, arena: Allocator, body: []const u8) ![]const u8 {
 }
 
 fn fetchWithin(gpa: Allocator, io: Io, client: *std.http.Client, arena: Allocator, body: []const u8, timeout_ms: u32) ![]const u8 {
+    // This optional service reports settlement only after the request.
+    if (@import("credit_usage.zig").limit_micro_usd != null) return error.JevCreditBudget;
     const bearer = try gatewayBearer(arena, state.key);
     var completed = false;
-    defer if (!completed) pricing.g_cost.failedWithoutUsage(io, 1);
+    defer if (!completed) pricing.g_cost.failedFor(io, "codegraff", 1);
     const res = try buffered_https.post(gpa, arena, io, client, endpoint, bearer, body, timeout_ms);
     switch (res.status) {
         200 => {},

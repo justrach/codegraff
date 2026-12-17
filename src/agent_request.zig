@@ -75,7 +75,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
         self.jev_effort_pending.invalidate(self.io)
     else
         @import("jev_effort_state.zig").apply(self);
-    var usage_attempts: @import("request_usage_attempts.zig").Ledger = .{};
+    var usage_attempts: @import("request_usage_attempts.zig").Ledger = .{ .provider_id = self.provider.id };
     defer usage_attempts.finish(self.io, &@import("pricing.zig").g_cost);
     errdefer {
         if (@import("agent_async_tools.zig").started(self)) self.closeCodexWs();
@@ -503,7 +503,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
                     try sayTypedApiError(self, etype, ecode, emsg, errorRequestId(root), 1 + server_retries + gw_retry.parse_retries);
                     return error.ApiError;
                 };
-                if (self.provider.kind == .openai) {
+                if (self.provider.kind == .openai and !@import("credit_usage.zig").active(self.provider.id)) {
                     const usage = root.get("usage");
                     if (usage == null or usage.? != .object) @import("pricing.zig").g_cost.missingUsage(self.io);
                 }

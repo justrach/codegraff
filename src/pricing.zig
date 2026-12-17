@@ -48,7 +48,7 @@ pub fn priceForProvider(provider: []const u8, model: []const u8) ?ModelPrice {
 /// per token, a server on this machine bills nothing at all, price_table rows
 /// bill per token, anything without a reliable settled charge is unpriced for
 /// the session tally.
-/// Classifying a SEAT is billing.zig's job — it needs the provider spec and the
+/// Classifying a SEAT is cost_classification.zig's job — it needs the provider spec and the
 /// credential source, neither of which belongs in a price sheet.
 pub const Billing = enum { sub, local, priced, unpriced };
 
@@ -67,6 +67,9 @@ pub fn usdFor(p: ModelPrice, uncached_in: i64, cache_in: i64, out: i64) f64 {
 pub const CostTally = struct {
     mutex: Io.Mutex = .init,
     usd: f64 = 0,
+    credits: @import("credit_usage.zig").Totals = .{},
+    external_usd: f64 = 0,
+    local_calls: u64 = 0,
     in_tokens: u64 = 0, // ordinary + cache-write input
     cache_tokens: u64 = 0, // cache-read input
     cache_write_tokens: u64 = 0,
@@ -77,7 +80,7 @@ pub const CostTally = struct {
     missing_usage_calls: u64 = 0, // completed responses whose usage was absent
     unpriced_calls: u64 = 0, // no reliable settled charge (or no price_table row)
 
-    /// `billing` is the caller's already-classified seat (billing.forSeat): a
+    /// `billing` is the caller's already-classified seat (cost_classification.forSeat): a
     /// flat-rate login and a metered env key on the SAME provider+model are
     /// different classes, so the tally cannot derive it itself (#471).
     pub fn add(self: *CostTally, io: Io, billing: Billing, model: []const u8, ordinary_in: i64, cache_in: i64, cache_write_in: i64, out: i64) void {
@@ -93,13 +96,24 @@ pub const CostTally = struct {
         self.out_tokens +|= @intCast(@max(out, 0));
         switch (billing) {
             .sub => self.sub_calls +|= 1,
-            .local => {}, // a known $0, so the total stays complete
-            .unpriced => self.unpriced_calls +|= 1,
-            // No `.?`: the class comes from the caller; a dropped row falls back.
-            .priced => {
-                if (priceForProvider(provider, model)) |p| self.usd += usdForUsage(p, model, ordinary_in, cache_in, cache_write_in, out) else self.unpriced_calls +|= 1;
+            .local => self.local_calls +|= 1,
+            .unpriced, .priced => {
+                const p = if (billing == .priced) priceForProvider(provider, model) else null;
+                if (p) |rate| {
+                    self.addEstimateLocked(provider, usdForUsage(rate, model, ordinary_in, cache_in, cache_write_in, out));
+                    if (@import("credit_usage.zig").active(provider)) self.credits.estimatedCalls +|= 1;
+                } else {
+                    self.unpriced_calls +|= 1;
+                    if (@import("credit_usage.zig").active(provider)) self.credits.unpricedCalls +|= 1;
+                }
             },
         }
+    }
+
+    // Includes cache-write surcharges; the caller holds the tally lock.
+    pub fn addEstimateLocked(self: *CostTally, provider: []const u8, amount: f64) void {
+        self.usd += amount;
+        if (@import("credit_usage.zig").active(provider)) self.credits.estimatedUsd += amount else self.external_usd += amount;
     }
 
     pub fn addSettled(self: *CostTally, io: Io, input: i64, output: i64, charge_micro_usd: u64) void {
@@ -107,16 +121,26 @@ pub const CostTally = struct {
     }
 
     pub fn missingUsage(self: *CostTally, io: Io) void {
+        self.missingFor(io, "");
+    }
+
+    pub fn missingFor(self: *CostTally, io: Io, provider: []const u8) void {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         self.api_calls +|= 1;
         self.missing_usage_calls +|= 1;
+        if (@import("credit_usage.zig").active(provider)) self.credits.missingUsageCalls +|= 1;
     }
 
     pub fn failedWithoutUsage(self: *CostTally, io: Io, count: u64) void {
+        self.failedFor(io, "", count);
+    }
+
+    pub fn failedFor(self: *CostTally, io: Io, provider: []const u8, count: u64) void {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         self.unreported_failed_attempts +|= count;
+        if (@import("credit_usage.zig").active(provider)) self.credits.uncertainAttempts +|= count;
     }
 
     /// Consistent copy for rendering (taken under the lock).
@@ -537,7 +561,7 @@ pub fn providerModelInTable(provider_id: []const u8, model: []const u8) bool {
     return false;
 }
 
-// Seat classification lives in billing.zig. Discovery / price-overlay / default
+// Seat classification lives in cost_classification.zig. Discovery / price-overlay / default
 // catalog tests live in pricing_tests.zig (600-line cap).
 test "completed response without usage marks totals incomplete without inventing tokens or cost" {
     var tally: CostTally = .{};

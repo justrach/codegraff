@@ -20,7 +20,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const provider_mod = @import("provider.zig");
-const billing_mod = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const tier_ladder = @import("subagent_tier_ladder.zig");
 const credential_store = @import("credential_store.zig");
 const credential_failover = @import("credential_failover.zig");
@@ -82,7 +82,7 @@ pub fn rows(io: Io, arena: Allocator, keys: provider_mod.Keys, home: []const u8)
         var row: Row = .{
             .id = spec.id,
             .source = source,
-            .billing = billing_mod.forSeat(spec.id, model, source),
+            .billing = cost_classification.forSeat(spec.id, model, source),
             .login_available = on_disk,
             .key_standing_by = credential_failover.standingBy(spec.id),
             .failed_over = credential_failover.promoted(spec.id),

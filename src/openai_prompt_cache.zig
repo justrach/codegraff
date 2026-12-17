@@ -132,14 +132,14 @@ pub fn billTwelveHour(self: *Agent, usage: Usage) void {
         @import("prompt_cache_hud.zig").noteWriteSplit(@intCast(usage.write_12h), @intCast(@max(usage.write_30m, 0)));
         @import("usage_trace.zig").noteWriteSplit(usage.write_12h, usage.write_30m);
     }
-    if (usage.write_12h <= 0 or @import("billing.zig").forProvider(self.provider) != .priced) return;
+    if (usage.write_12h <= 0 or @import("cost_classification.zig").forProvider(self.provider) != .priced) return;
     const p = @import("pricing.zig").priceForProvider(self.provider.id, self.provider.model) orelse return;
     const extra = @import("pricing_cache.zig").twelveHourWriteExtraUsd(p, self.provider.model, usage.write_12h);
     if (extra == 0) return;
     const pricing = @import("pricing.zig");
     pricing.g_cost.mutex.lockUncancelable(self.io);
     defer pricing.g_cost.mutex.unlock(self.io);
-    pricing.g_cost.usd += extra;
+    pricing.g_cost.addEstimateLocked(self.provider.id, extra);
 }
 
 fn readDetails(usage: std.json.ObjectMap, field: []const u8, cached_in: i64) Usage {

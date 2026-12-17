@@ -199,8 +199,16 @@ fn turnError(d: *Dispatch, w: *Io.Writer, req: proto.Request, err: anyerror) !vo
             } });
         return respond(w, req, .{ .stopReason = "cancelled" });
     }
-    if (err == error.RunBudgetExhausted)
+    if (err == error.RunBudgetExhausted) {
+        if (@import("credit_usage.zig").limit_micro_usd != null) {
+            if (d.error_message) |describe| {
+                const reason = describe(d.ctx, err);
+                if (std.mem.startsWith(u8, reason, "Codegraff ") and std.mem.indexOf(u8, reason, "--credit-budget") != null)
+                    return respond(w, req, .{ .stopReason = "max_turn_requests", ._meta = .{ .@"graff/creditBudgetMessage" = reason } });
+            }
+        }
         return respond(w, req, .{ .stopReason = "max_turn_requests" });
+    }
     const message = if (d.error_message) |describe| describe(d.ctx, err) else @errorName(err);
     if (d.error_recovery) |recover| if (recover(d.ctx, err)) |data| {
         if (req.id != null) try proto.writeErrorData(w, req.id, data.rpcCode(), message, data);

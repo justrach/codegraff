@@ -55,7 +55,7 @@ pub const ProviderSpec = struct {
     /// provider is one field rather than a hardcoded id list in a second file.
     ///
     /// It is the login that is flat-rate, not the vendor: an env key or `/key`
-    /// on the SAME provider still bills per token, so billing.zig reads this
+    /// on the SAME provider still bills per token, so cost_classification.zig reads this
     /// only when the credential's `Keys.CredentialSource` is `.login`. The
     /// codegraff gateway is deliberately false — its device login draws on
     /// metered credits, not a plan.

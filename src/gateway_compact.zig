@@ -28,6 +28,8 @@ const pricing = @import("pricing.zig");
 const acp_compaction = @import("acp_compaction.zig");
 
 pub const endpoint = "https://gateway.codegraff.com/v1/compact";
+const billing_hint = " Check limits at " ++ @import("provider_error_copy.zig").billing_dashboard;
+pub const credit_limit_off = "Compaction is off for this session: Codegraff credit or key limit reached." ++ billing_hint;
 const default_model = "clef";
 
 /// Bytes a trimmed tool result keeps: head and tail around a gap, plus the
@@ -141,6 +143,9 @@ fn goalText(self: *const Agent) ?[]const u8 {
 /// summary exactly as before.
 pub fn run(self: *Agent) anyerror!?usize {
     if (!@import("agent_clef_compact.zig").enabled() or g_disabled or self.review_mode) return null;
+    // The hosted decision service has no preflight tariff. A credit budget
+    // leaves this local; ordinary summarization still goes through admission.
+    if (@import("credit_usage.zig").limit_micro_usd != null) return null;
     const key = loginKey(self.io) orelse return null;
     switch (g_trip.load(.acquire)) {
         .none => {},
@@ -176,13 +181,13 @@ pub fn run(self: *Agent) anyerror!?usize {
         },
         error.OutOfMemory => return err,
         else => {
-            pricing.g_cost.failedWithoutUsage(self.io, 1);
+            pricing.g_cost.failedFor(self.io, "codegraff", 1);
             return fallback(self, &acp_run, @errorName(err));
         },
     };
     defer self.gpa.free(raw);
     const root = std.json.parseFromSliceLeaky(Value, a, raw, .{ .allocate = .alloc_always }) catch {
-        pricing.g_cost.failedWithoutUsage(self.io, 1);
+        pricing.g_cost.failedFor(self.io, "codegraff", 1);
         return fallback(self, &acp_run, "unreadable reply");
     };
     if (refusal(root)) |code| return refused(self, &acp_run, code);
@@ -227,9 +232,9 @@ fn refused(self: *Agent, acp_run: *acp_compaction.Run, code: []const u8) anyerro
     if (self.tracer) |tr| tr.note("hosted_compact_off", code);
     const off = credits and on_credits_exhausted == .off;
     const why = if (off)
-        "compaction is off: Codegraff credits are used up — top up to turn it back on"
+        credit_limit_off
     else if (credits)
-        "Codegraff credits are used up: compacting locally (a lossy summary) until you top up"
+        "Codegraff credit or key limit reached: compacting locally (a lossy summary) for this session." ++ billing_hint
     else
         "hosted compaction unavailable (Codegraff key refused); compacting locally";
     acp_run.finish(.failed, null, why);
@@ -250,7 +255,7 @@ fn noteUsage(io: Io, root: Value) void {
             return;
         }
     }
-    pricing.g_cost.missingUsage(io);
+    pricing.g_cost.missingFor(io, "codegraff");
 }
 
 fn count(v: ?Value) ?i64 {

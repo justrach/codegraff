@@ -53,26 +53,43 @@ pub fn writeForProvider(w: *std.Io.Writer, sid: []const u8, tally: *pricing.Cost
         break :blk if (list.items.len > 0) list.items else null;
     } else null;
 
-    try proto.writeNotification(w, "_codegraff/usage", .{
-        .sessionId = sid,
-        .usage = .{
-            .scope = "connection",
-            .usage_complete = complete,
-            .cost_complete = cost_complete,
-            .cost_usd = if (cost_complete) @as(?f64, c.usd) else null,
-            .known_cost_usd = c.usd,
-            .input_tokens = c.in_tokens +| c.cache_tokens,
-            .cache_read_tokens = c.cache_tokens,
-            .cache_write_tokens = c.cache_write_tokens,
-            .output_tokens = c.out_tokens,
-            .api_calls = c.api_calls,
-            .missing_usage_calls = c.missing_usage_calls,
-            .unreported_failed_attempts = c.unreported_failed_attempts,
-            .subscription_calls = c.sub_calls,
-            .unpriced_calls = c.unpriced_calls,
-            .planWindows = plan_windows,
-        },
-    });
+    const usage = .{
+        .scope = "connection",
+        .usage_complete = complete,
+        .cost_complete = cost_complete,
+        .cost_usd = if (cost_complete) @as(?f64, c.usd) else null,
+        .known_cost_usd = c.usd,
+        .input_tokens = c.in_tokens +| c.cache_tokens,
+        .cache_read_tokens = c.cache_tokens,
+        .cache_write_tokens = c.cache_write_tokens,
+        .output_tokens = c.out_tokens,
+        .api_calls = c.api_calls,
+        .missing_usage_calls = c.missing_usage_calls,
+        .unreported_failed_attempts = c.unreported_failed_attempts,
+        .subscription_calls = c.sub_calls,
+        .unpriced_calls = c.unpriced_calls,
+        .planWindows = plan_windows,
+    };
+    const credits = @import("credit_usage.zig");
+    if (credits.active(provider_id)) {
+        const WithCredits = struct {
+            base: @TypeOf(usage),
+            details: credits.Report,
+
+            pub fn jsonStringify(self: @This(), j: *std.json.Stringify) !void {
+                try j.beginObject();
+                inline for (comptime std.meta.fieldNames(@TypeOf(self.base))) |name| {
+                    try j.objectField(name);
+                    try j.write(@field(self.base, name));
+                }
+                try j.objectField("codegraffCredits");
+                try j.write(self.details);
+                try j.endObject();
+            }
+        };
+        const extended: WithCredits = .{ .base = usage, .details = credits.report(c.credits, credits.limit_micro_usd) };
+        try proto.writeNotification(w, "_codegraff/usage", .{ .sessionId = sid, .usage = extended });
+    } else try proto.writeNotification(w, "_codegraff/usage", .{ .sessionId = sid, .usage = usage });
 }
 
 test "ACP usage preserves failed-attempt uncertainty and subscription unknown dollars" {

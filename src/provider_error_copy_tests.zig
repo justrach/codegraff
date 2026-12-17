@@ -143,6 +143,14 @@ test "#1756: quota and access-denied faults preserve cap markers and structured 
     try testing.expect(std.mem.startsWith(u8, agent.last_api_error.?, "Kimi (kimi-k3.1-pro-highspeed) has reached its plan usage limit."));
     try testing.expectEqualStrings("quota_exhausted", agent.last_api_error_detail.?.kind);
     try testing.expectEqualStrings("req_kimi_1", agent.last_api_error_detail.?.request_id.?);
+    try testing.expect(std.mem.indexOf(u8, agent.last_api_error.?, copy.billing_dashboard) == null);
+
+    for ([_][]const u8{ "codegraff", "openai" }) |id| {
+        const limit = try copy.format(a, .{ .provider = makeProvider(id, "gpt-5"), .code = "insufficient_credits" });
+        try testing.expectEqual(std.mem.eql(u8, id, "codegraff"), std.mem.indexOf(u8, limit.detail.remedy, copy.billing_dashboard) != null);
+        try testing.expect(std.mem.indexOf(u8, limit.detail.remedy, "/model") != null);
+        try testing.expect(util.indexOfIgnoreCase(limit.detail.remedy, "top up") == null);
+    }
 
     var denied = makeTestAgent(a, null, "codegraff", "claude-opus-4-6");
     const derr = quota.handle(&denied, "permission_error", "403", "Model route forbidden for this tier.", &refreshed);

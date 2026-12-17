@@ -10,7 +10,7 @@ const engine = @import("acp_engine.zig");
 const LiveTurn = @import("acp_live_turn.zig").LiveTurn;
 const agent_quota = @import("agent_request_quota.zig");
 const bench = @import("bench_priors.zig");
-const billing = @import("billing.zig");
+const cost_classification = @import("cost_classification.zig");
 const claude_agent = @import("claude_agent.zig");
 const failover = @import("credential_failover.zig");
 const models_table = @import("models_table.zig");
@@ -86,13 +86,13 @@ test "Fable separate quota pool: REPL/ACP identification, intra-plan stepdown, a
     const a = arena.allocator();
 
     // Billing pool classification & picker badges across plan vs metered credentials.
-    try std.testing.expectEqual(billing.QuotaPool.separate, billing.quotaPoolFor("anthropic", "claude-fable-5-2", .login));
-    try std.testing.expectEqual(billing.QuotaPool.separate, billing.quotaPoolFor("claude-agent", "claude-fable-5-2[1m]", .login));
-    try std.testing.expectEqual(billing.QuotaPool.shared, billing.quotaPoolFor("anthropic", "claude-opus-5-5", .login));
-    try std.testing.expectEqual(billing.QuotaPool.none, billing.quotaPoolFor("anthropic", "claude-fable-5-2", .environment));
-    try std.testing.expectEqualStrings("plan*", billing.seatBadge("anthropic", "claude-fable-5-2", .login));
-    try std.testing.expectEqualStrings("plan", billing.seatBadge("anthropic", "claude-opus-5-5", .login));
-    try std.testing.expectEqualStrings("api", billing.seatBadge("anthropic", "claude-fable-5-2", .environment));
+    try std.testing.expectEqual(cost_classification.QuotaPool.separate, cost_classification.quotaPoolFor("anthropic", "claude-fable-5-2", .login));
+    try std.testing.expectEqual(cost_classification.QuotaPool.separate, cost_classification.quotaPoolFor("claude-agent", "claude-fable-5-2[1m]", .login));
+    try std.testing.expectEqual(cost_classification.QuotaPool.shared, cost_classification.quotaPoolFor("anthropic", "claude-opus-5-5", .login));
+    try std.testing.expectEqual(cost_classification.QuotaPool.none, cost_classification.quotaPoolFor("anthropic", "claude-fable-5-2", .environment));
+    try std.testing.expectEqualStrings("plan*", cost_classification.seatBadge("anthropic", "claude-fable-5-2", .login));
+    try std.testing.expectEqualStrings("plan", cost_classification.seatBadge("anthropic", "claude-opus-5-5", .login));
+    try std.testing.expectEqualStrings("api", cost_classification.seatBadge("anthropic", "claude-fable-5-2", .environment));
 
     // REPL /models renders `plan*` badge cleanly; ACP graff/models exposes `separateQuota: true`.
     const keys = keysFor(&.{.{ .id = "anthropic", .val = "tok", .src = .login }});

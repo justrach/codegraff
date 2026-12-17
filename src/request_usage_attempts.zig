@@ -2,6 +2,7 @@
 const std = @import("std");
 const pricing = @import("pricing.zig");
 pub const Ledger = struct {
+    provider_id: []const u8 = "",
     unresolved: u64 = 0,
     pub fn begin(self: *Ledger) void {
         self.unresolved +|= 1;
@@ -10,7 +11,7 @@ pub const Ledger = struct {
         self.unresolved -|= 1;
     }
     pub fn finish(self: *Ledger, io: std.Io, tally: *pricing.CostTally) void {
-        if (self.unresolved != 0) tally.failedWithoutUsage(io, self.unresolved);
+        if (self.unresolved != 0) tally.failedFor(io, self.provider_id, self.unresolved);
         self.unresolved = 0;
     }
 };
@@ -30,7 +31,7 @@ test "usage ledger excludes validation and successful calls from failed attempts
     try usage.put(std.testing.allocator, "output_tokens", .{ .integer = 2 });
     try response.put(std.testing.allocator, "usage", .{ .object = usage });
     ledger.completed();
-    _ = noteResponsesUsage(std.testing.io, &tally, response);
+    _ = noteResponsesUsage(std.testing.io, &tally, "", response);
     tally.add(std.testing.io, .sub, "fixture", 10, 0, 0, 2);
     ledger.finish(std.testing.io, &tally);
     ledger.finish(std.testing.io, &tally); // no duplicate accounting on cleanup
@@ -55,11 +56,11 @@ test "usage ledger records completed Responses absent and malformed usage as unk
     defer response.deinit(std.testing.allocator);
     ledger.begin();
     ledger.completed();
-    _ = noteResponsesUsage(std.testing.io, &tally, response);
+    _ = noteResponsesUsage(std.testing.io, &tally, "", response);
     try response.put(std.testing.allocator, "usage", .null);
     ledger.begin();
     ledger.completed();
-    _ = noteResponsesUsage(std.testing.io, &tally, response);
+    _ = noteResponsesUsage(std.testing.io, &tally, "", response);
     ledger.finish(std.testing.io, &tally);
     try std.testing.expectEqual(@as(u64, 2), tally.api_calls);
     try std.testing.expectEqual(@as(u64, 2), tally.missing_usage_calls);
@@ -73,8 +74,31 @@ fn nonnegative(obj: std.json.ObjectMap, name: []const u8, required: bool) bool {
     return value == .integer and value.integer >= 0;
 }
 
+/// The gateway can serve either chat or messages. A partial usage block is
+/// not evidence of a zero-dollar call, even when the context meter can recover.
+pub fn checkCreditUsage(agent: *@import("agent.zig").Agent, root: std.json.ObjectMap) bool {
+    if (!@import("credit_usage.zig").active(agent.provider.id)) return true;
+    const valid = blk: {
+        const usage = root.get("usage") orelse break :blk false;
+        if (usage != .object) break :blk false;
+        const u = usage.object;
+        switch (agent.provider.kind) {
+            .openai => {
+                if (!nonnegative(u, "prompt_tokens", true) or !nonnegative(u, "completion_tokens", true)) break :blk false;
+                const cache = @import("openai_prompt_cache.zig").readChatUsage(u);
+                break :blk cache.cached +| cache.written <= u.get("prompt_tokens").?.integer;
+            },
+            .anthropic => break :blk nonnegative(u, "input_tokens", true) and nonnegative(u, "output_tokens", true) and
+                nonnegative(u, "cache_read_input_tokens", false) and nonnegative(u, "cache_creation_input_tokens", false),
+            else => break :blk true,
+        }
+    };
+    if (!valid) pricing.g_cost.missingFor(agent.io, agent.provider.id);
+    return valid;
+}
+
 /// Missing or malformed token components cannot establish a complete cost receipt.
-pub fn noteResponsesUsage(io: std.Io, tally: *pricing.CostTally, response: std.json.ObjectMap) bool {
+pub fn noteResponsesUsage(io: std.Io, tally: *pricing.CostTally, provider: []const u8, response: std.json.ObjectMap) bool {
     const valid = blk: {
         const value = response.get("usage") orelse break :blk false;
         if (value != .object) break :blk false;
@@ -88,7 +112,7 @@ pub fn noteResponsesUsage(io: std.Io, tally: *pricing.CostTally, response: std.j
         }
         break :blk true;
     };
-    if (!valid) tally.missingUsage(io);
+    if (!valid) tally.missingFor(io, provider);
     return valid;
 }
 
@@ -104,7 +128,7 @@ test "Responses usage rejects partial malformed negative and impossible cached c
         "{\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"input_tokens_details\":{\"cached_tokens\":11}}}",
     }) |raw| {
         const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), raw, .{});
-        try std.testing.expect(!noteResponsesUsage(std.testing.io, &tally, parsed.object));
+        try std.testing.expect(!noteResponsesUsage(std.testing.io, &tally, "", parsed.object));
     }
     try std.testing.expectEqual(@as(u64, 5), tally.missing_usage_calls);
     try std.testing.expectEqual(@as(u64, 0), tally.in_tokens);
