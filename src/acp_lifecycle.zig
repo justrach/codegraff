@@ -319,6 +319,8 @@ pub const Turn = struct {
                 .willRetry = r.willRetry,
             }) catch {};
         } else if (self.settled and self.seq > 1) {
+            var report = self.watch.report(self.now(), @import("task_health.zig").current(self.agent));
+            if (next != .completed and report.verification == .verified) report.verification = .unverified;
             proto.writeNotification(self.out, "graff/turn", .{
                 .sessionId = base.sessionId,
                 .turnId = base.turnId,
@@ -328,6 +330,7 @@ pub const Turn = struct {
                 .reclaimedBytes = self.watch.reclaimed,
                 .compactedTokens = self.watch.compacted,
                 .toolTokens = self.watch.tool_tokens,
+                .report = report,
             }) catch {};
         } else proto.writeNotification(self.out, "graff/turn", base) catch {};
     }
@@ -360,8 +363,14 @@ pub const Turn = struct {
         self.lock.lockUncancelable(self.journal.io);
         defer self.lock.unlock(self.journal.io);
         switch (event) {
-            .results => |batch| {
-                self.journal.staged.stage(batch);
+            .response => {
+                self.watch.work.response();
+                self.watch.last = self.now();
+                return;
+            },
+            .results => |data| {
+                self.journal.staged.stage(data.batch);
+                self.watch.work.results(data.calls, data.batch);
                 self.watch.last = self.now();
                 return;
             },
@@ -381,7 +390,10 @@ pub const Turn = struct {
                 if (p == .requesting) self.submitted(self.first);
                 self.update(p, null);
             },
-            .retry => |r| self.update(if (r.offline) .offline else .retrying, r.detail),
+            .retry => |r| {
+                self.watch.work.retry(r.detail, r.offline);
+                self.update(if (r.offline) .offline else .retrying, r.detail);
+            },
             .applied => |text| {
                 // Queue order disambiguates intentional identical follow-ups.
                 for (self.journal.rows()[self.first + 1 ..], self.first + 1..) |row, i| {

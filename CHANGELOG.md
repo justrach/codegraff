@@ -10,6 +10,16 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.111
+
+### Clearer terminal progress and verification
+
+- Group successful reads and code lookups in the line terminal. Press Enter at the `↵ raw` hint for individual results. Writes, errors and commands stay separate.
+- See queued dependencies and running worker activity in `/workers`. Compact status lines keep the important details visible on narrow terminals.
+- Use `/compact-at` or `/usage` to see the estimated context left before compaction and before the full window limit.
+- See what changed and whether the configured eval is current after a turn. A resumed reply does not imply that interrupted work succeeded.
+- ACP clients can read progress counts, final verification and context estimates. The example turn panel checks the tracked turn after reconnecting without replaying work.
+
 ## v0.302.74.110
 
 ### Worktree compaction and agent compatibility

@@ -23,6 +23,35 @@ pub fn publishIntervalMs(snapshot_bytes: usize) i64 {
     const spaced: i64 = @intCast(@min(snapshot_bytes * 1000 / publish_bytes_per_sec, max_publish_interval_ms));
     return @max(spaced, min_publish_interval_ms);
 }
+/// Measurements since this recorder started, not inferred from the bounded
+/// event tail. A path names the latest call's input, never a claimed edit.
+pub const Progress = struct {
+    startedAt: i64,
+    toolCalls: usize = 0,
+    lastTool: ?[]const u8 = null,
+    lastPath: ?[]const u8 = null,
+
+    pub fn elapsedMs(self: Progress, at: i64) u64 {
+        return @intCast(@max(0, at -| self.startedAt));
+    }
+
+    /// Borrow event strings only for the duration of a publish. No pointers
+    /// retained across ring eviction, and no command or result in the index.
+    fn withLastCall(self: Progress, events: []const Event) Progress {
+        var p = self;
+        var i = events.len;
+        while (i > 0) {
+            i -= 1;
+            const e = events[i];
+            if (!std.mem.eql(u8, e.type, "tool_call")) continue;
+            if (e.name.len > 0) p.lastTool = e.name;
+            if ((e.input_key == .path or e.input_key == .file) and e.text.len > 0 and e.text.len <= 256) p.lastPath = e.text;
+            break;
+        }
+        return p;
+    }
+};
+
 pub const Meta = struct {
     id: []const u8,
     label: []const u8,
@@ -32,6 +61,12 @@ pub const Meta = struct {
     status: []const u8 = "working",
     updatedAt: i64 = 0,
     truncated: bool = false,
+    progress: ?Progress = null,
+
+    pub fn elapsedMs(self: Meta, now: i64) ?u64 {
+        const p = self.progress orelse return null;
+        return p.elapsedMs(if (std.mem.eql(u8, self.status, "working")) now else self.updatedAt);
+    }
 };
 pub const InputKey = enum { path, file, command, url, description };
 pub const Event = struct { type: []const u8, id: []const u8 = "", name: []const u8 = "", text: []const u8 = "", is_error: bool = false, input_key: InputKey = .description };
@@ -105,6 +140,8 @@ pub const Recorder = struct {
     events: std.ArrayList(Event) = .empty,
     mu: Io.Mutex = .init,
     last_write: i64 = 0,
+    tool_calls: usize = 0,
+    notices: @import("subagent_status.zig").Notices = .{},
     /// Size of the last snapshot written; spaces the next unforced publish.
     last_bytes: usize = 0,
     /// Snapshots written, for tests.
@@ -205,6 +242,7 @@ pub const Recorder = struct {
             self.meta.truncated = true;
         }
         try self.events.append(self.a, .{ .type = ev.type, .id = id, .name = name, .text = owned, .is_error = ev.is_error, .input_key = ev.input_key });
+        if (std.mem.eql(u8, ev.type, "tool_call")) self.tool_calls += 1;
     }
     pub fn finish(self: *Recorder, ok: bool, report: []const u8) void {
         self.mu.lockUncancelable(self.io);
@@ -245,14 +283,19 @@ pub const Recorder = struct {
         const now = util.unixMs(self.io);
         if (!force and now - self.last_write < publishIntervalMs(self.last_bytes)) return;
         self.meta.updatedAt = now;
+        if (self.meta.progress == null) self.meta.progress = .{ .startedAt = now };
+        self.meta.progress.?.toolCalls = self.tool_calls;
+        var meta = self.meta;
+        meta.progress = meta.progress.?.withLastCall(self.events.items);
         var buf: [100]u8 = undefined;
         const data_name = std.fmt.bufPrint(&buf, "{s}.json", .{self.meta.id}) catch return;
-        const written = writeAtomic(self.io, self.a, self.dir, data_name, Snapshot{ .agent = self.meta, .events = self.events.items, .response = self.response }) catch return;
+        const written = writeAtomic(self.io, self.a, self.dir, data_name, Snapshot{ .agent = meta, .events = self.events.items, .response = self.response }) catch return;
         const meta_name = std.fmt.bufPrint(&buf, "{s}.meta", .{self.meta.id}) catch return;
-        _ = writeAtomic(self.io, self.a, self.dir, meta_name, self.meta) catch return;
+        _ = writeAtomic(self.io, self.a, self.dir, meta_name, meta) catch return;
         self.last_write = now;
         self.last_bytes = written;
         self.writes += 1;
+        if (!force) self.notices.publish(self.io, meta);
     }
 };
 
@@ -319,6 +362,60 @@ test "child activity coalesces deltas and bounds retained events and text" {
     defer legacy.deinit();
     try std.testing.expectEqualStrings("", legacy.value.provider);
     try std.testing.expectEqualStrings("", legacy.value.model);
+    try std.testing.expect(legacy.value.elapsedMs(1000) == null);
+}
+
+test "worker progress: recorder counts survive eviction, path stays with the last call" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var r = try Recorder.init(std.testing.allocator, io, try tmp.dir.realPathFileAlloc(io, ".", a), "child", "Plan", "Inspect");
+    defer r.deinit();
+    for (0..max_events) |_| try r.append(.{ .type = "tool_call", .name = "read_file" });
+    try r.append(.{ .type = "tool_call", .name = "read_file", .text = "src/a.zig", .input_key = .path });
+    try r.append(.{ .type = "tool_result", .name = "read_file", .text = "body" });
+    r.publish(true);
+    const row = (try @import("acp_agent_activity.zig").list(a, io, r.dir))[0];
+    try std.testing.expect(row.truncated);
+    const p = row.progress.?;
+    try std.testing.expectEqual(max_events + 1, p.toolCalls);
+    try std.testing.expectEqualStrings("read_file", p.lastTool.?);
+    try std.testing.expectEqualStrings("src/a.zig", p.lastPath.?);
+    try std.testing.expectEqual(@as(u64, 2100), row.elapsedMs(p.startedAt + 2100).?);
+    try r.append(.{ .type = "tool_call", .name = "bash", .text = "private command", .input_key = .command });
+    r.finish(true, "report");
+    const final = (try @import("terminal_workers.zig").snapshot(a, io, r.dir, "child")).agent;
+    try std.testing.expectEqualStrings("bash", final.progress.?.lastTool.?);
+    try std.testing.expect(final.progress.?.lastPath == null);
+    try std.testing.expectEqual(final.elapsedMs(final.updatedAt), final.elapsedMs(final.updatedAt + 5000));
+}
+
+test "worker progress: pulses require changed activity, stay one line and fit a narrow terminal" {
+    const status = @import("subagent_status.zig");
+    var notices: status.Notices = .{};
+    var meta: Meta = .{ .id = "child", .label = "Plan", .task = "", .updatedAt = 5000, .progress = .{ .startedAt = 1000, .toolCalls = 1, .lastTool = "read_file", .lastPath = "src/界.zig" } };
+    try std.testing.expect(!notices.due(meta));
+    meta.updatedAt = 17000;
+    try std.testing.expect(notices.due(meta));
+    var line = status.Line.init(80);
+    line.progress(meta, meta.updatedAt);
+    try std.testing.expectEqualStrings("Plan · working 16s · 1 tool call · last read_file src/界.zig · /workers", line.text());
+    meta.updatedAt += 90000;
+    try std.testing.expect(!notices.due(meta));
+    meta.progress.?.toolCalls += 1;
+    try std.testing.expect(notices.due(meta));
+    meta.label = "bad\nlabel";
+    meta.progress.?.lastPath = "bad\x1b[2J";
+    for (0..120) |cols| {
+        line = status.Line.init(cols);
+        line.progress(meta, meta.updatedAt);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(line.text()));
+        try std.testing.expect(std.mem.indexOfAny(u8, line.text(), "\n\x1b") == null);
+        try std.testing.expect(try std.unicode.utf8CountCodepoints(line.text()) <= cols -| 1);
+    }
 }
 
 test "frontendless child SSE reaches its own activity sink and final snapshot" {

@@ -203,7 +203,18 @@ pub fn detail(root: *Agent, a: A, child: activity.Snapshot, tools: bool, thought
     return buffer.written();
 }
 
+fn metrics(a: A, row: activity.Meta, at: i64) ![]const u8 {
+    const progress = row.progress orelse return "";
+    var buf: [32]u8 = undefined;
+    const duration = @import("tool_pulse.zig").formatElapsed(&buf, row.elapsedMs(at).?);
+    return std.fmt.allocPrint(a, "{s} · {d} call{s} · ", .{ duration, progress.toolCalls, if (progress.toolCalls == 1) "" else "s" });
+}
+
 pub fn drawList(a: A, out: *Io.Writer, rows: []const activity.Meta, selected: usize, cols: usize, height: usize) !usize {
+    return drawListAt(a, out, rows, selected, cols, height, null);
+}
+
+fn drawListAt(a: A, out: *Io.Writer, rows: []const activity.Meta, selected: usize, cols: usize, height: usize, now: ?i64) !usize {
     try clipped(out, try std.fmt.allocPrint(a, "{s}{s}Workers{s}  {d} recent agents", .{ style.bold, style.accent, style.reset, rows.len }), cols -| 1);
     try out.print("\n{s}", .{style.muted});
     try clipped(out, "Click an agent to inspect its activity", cols -| 1);
@@ -218,7 +229,8 @@ pub fn drawList(a: A, out: *Io.Writer, rows: []const activity.Meta, selected: us
         try out.writeAll("\n    ");
         const seat = if (row.model.len == 0) "starting" else try oneLine(a, row.model);
         try out.writeAll(style.muted);
-        try clipped(out, seat, cols -| 5);
+        const summary = try std.mem.concat(a, u8, &.{ try metrics(a, row, now orelse row.updatedAt), seat });
+        try clipped(out, summary, cols -| 5);
         try out.writeAll("\n\n");
     }
     if (rows.len == 0) try clipped(out, "No subagents yet.", cols -| 1);
@@ -267,13 +279,14 @@ fn browse(root: *Agent, out: *Io.Writer, dir: Io.Dir, initial: []const u8) !void
         try out.writeAll("\x1b[2J\x1b[H");
         var off: usize = 0;
         if (id.len == 0) {
-            off = try drawList(a, out, rows, selected, cols, height);
+            off = try drawListAt(a, out, rows, selected, cols, height, @import("util.zig").unixMs(root.io));
         } else if (snapshot(a, root.io, dir, id)) |child| {
             const title = try std.fmt.allocPrint(a, "← Workers  /  {s}{s}{s}", .{ style.bold, try oneLine(a, child.agent.label), style.reset });
             try clipped(out, title, cols -| 1);
             try out.writeByte('\n');
             try out.writeAll(statusColor(child.agent.status));
-            try clipped(out, try std.fmt.allocPrint(a, "{s} · {s}", .{ try oneLine(a, child.agent.status), try oneLine(a, child.agent.model) }), cols -| 1);
+            const stats = try metrics(a, child.agent, @import("util.zig").unixMs(root.io));
+            try clipped(out, try std.fmt.allocPrint(a, "{s} · {s}{s}", .{ try oneLine(a, child.agent.status), stats, try oneLine(a, child.agent.model) }), cols -| 1);
             try out.writeAll("\n\n");
             const lines = try wrap(a, try detail(root, a, child, tools, thoughts), cols -| 3);
             const room = height -| 5;
@@ -377,7 +390,8 @@ pub fn tryHandle(root: *Agent, line: []const u8, out: *Io.Writer) !bool {
             try out.writeAll(try detail(root, a, child, false, false));
         } else {
             const rows = try @import("acp_agent_activity.zig").list(a, root.io, dir);
-            for (rows) |row| try out.print("{s}  {s}  {s}\n", .{ row.id, try oneLine(a, row.status), try oneLine(a, row.label) });
+            const now = @import("util.zig").unixMs(root.io);
+            for (rows) |row| try out.print("{s}  {s}  {s}{s}\n", .{ row.id, try oneLine(a, row.status), try metrics(a, row, now), try oneLine(a, row.label) });
             if (rows.len == 0) try out.writeAll("No subagents yet.\n");
         }
     }

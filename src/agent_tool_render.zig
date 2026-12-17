@@ -1,28 +1,12 @@
-//! TuiSink's half of the tool-execution cluster (#422 slice 1c): the terminal
-//! rendering for the tool events engine_events.zig defines — the ⚙ call line,
-//! the compact ✓/✗/⊘ result line, the parallel-batch tallies, and the
-//! meta-tool notices. Frontend territory, like agent_stream_render.zig: this
-//! is the ONLY file in the tool cluster that reaches the terminal palette, and
-//! engine_sink.zig is its only caller.
-//!
-//! Every function here is the old inline agent_tools.zig code path, gate for
-//! gate and byte for byte, with two deliberate mechanical differences:
-//! - text is rendered whole and handed to agent_output.sayText, which is
-//!   say()'s runtime-string sibling (same routing, same worker-line framing);
-//! - write errors are swallowed rather than propagated, because a sink's emit
-//!   path returns void. A caller that used to abort its batch on a broken
-//!   stdout now continues into the next failing write instead.
-//!
-//! WHO may announce a moment stays engine policy: the `!self.sub` gates on the
-//! batch tallies and the meta notices remain at their emit sites, so nothing
-//! here back-reads Agent policy to decide whether to draw. The only Agent
-//! reads below are drawing handles — the writer and the allocator.
+//! TuiSink's terminal half of tool execution (#422 slice 1c). Only the root
+//! writer remembers announcements, groups results and draws tool notices.
+//! Engine policy and wire events stay at their respective boundaries.
 
 const std = @import("std");
 const Io = std.Io;
 
 const main_mod = @import("main.zig");
-const repl = @import("repl.zig"); // g_debug gate for the spill notice
+const repl = @import("repl.zig");
 const agent_mod = @import("agent.zig");
 const Agent = agent_mod.Agent;
 const agent_output = @import("agent_output.zig");
@@ -38,6 +22,8 @@ const ToolOutcome = engine_events.ToolOutcome;
 const BatchOutcome = engine_events.BatchOutcome;
 const label = @import("agent_tool_label.zig");
 const disclosure = @import("line_repl_disclosure.zig");
+const grouped = @import("tool_group_render.zig");
+var group: grouped.Group = .{};
 
 /// How many sibling tools are still outstanding in the current parallel batch.
 /// 0 = sequential (no tree). The layout, not a "↯ N in parallel" line, is
@@ -54,55 +40,14 @@ fn treePrefix() []const u8 {
 /// Remember the call so the ✓ line can say `test` / `edit` instead of `bash`.
 /// Default session is result-only — announce lines doubled the visual weight.
 pub fn toolUseLine(a: *Agent, t: ToolInvocation) void {
-    _ = a;
+    const w = a.out orelse return;
+    group.flush(w);
     if (t.arg_streamed and !t.ask_user) return;
     var vbuf: [16]u8 = undefined;
     var dbuf: [128]u8 = undefined;
     const v = label.verb(t.name, t.input, &vbuf);
     const d = label.detail(t, &dbuf);
-    const shown = if (d.len > label.detail_preview_bytes) d[0..label.detail_preview_bytes] else d;
-    label.remember(t.name, v, shown);
-}
-
-/// The #440 marker prefixes forResult tags oversized results with. Detected
-/// off the result text itself, so the badge needs no new field on the event
-/// vocabulary (and no SDK schema change).
-const handle_marker = "[tool result handle: ";
-const truncated_marker = "[tool result truncated to ";
-
-const HandleBadge = struct { bytes: usize, truncated: bool };
-
-/// Parse the spill size out of a #440 marker line, null for ordinary results.
-fn handleBadge(text: []const u8) ?HandleBadge {
-    if (std.mem.startsWith(u8, text, handle_marker)) {
-        const rest = text[handle_marker.len..];
-        const end = std.mem.indexOf(u8, rest, " bytes") orelse return null;
-        const n = std.fmt.parseInt(usize, rest[0..end], 10) catch return null;
-        return .{ .bytes = n, .truncated = false };
-    }
-    // "[tool result truncated to {shown} bytes: {total} bytes total, …"
-    if (std.mem.startsWith(u8, text, truncated_marker)) {
-        const rest = text[truncated_marker.len..];
-        const cut = std.mem.indexOf(u8, rest, " bytes: ") orelse return null;
-        const rest2 = rest[cut + " bytes: ".len ..];
-        const end = std.mem.indexOf(u8, rest2, " bytes total") orelse return null;
-        const n = std.fmt.parseInt(usize, rest2[0..end], 10) catch return null;
-        return .{ .bytes = n, .truncated = true };
-    }
-    return null;
-}
-
-const Preview = struct { text: []const u8, clipped: bool };
-
-/// First useful line — or a short summary. Handle markers stay off the line;
-/// the badge already said the result spilled.
-fn resultPreview(name: []const u8, all: []const u8, buf: []u8) Preview {
-    if (handleBadge(all) != null) return .{ .text = "", .clipped = false };
-    if (std.mem.startsWith(u8, all, handle_marker) or std.mem.startsWith(u8, all, truncated_marker))
-        return .{ .text = "", .clipped = false };
-    const raw = label.interpret(name, all, buf);
-    if (raw.len > label.result_preview_bytes) return .{ .text = raw[0..label.result_preview_bytes], .clipped = true };
-    return .{ .text = raw, .clipped = false };
+    label.remember(t, v, d);
 }
 
 /// Same family of transport death already named this turn. The transcript
@@ -111,6 +56,13 @@ var infra_fam: []const u8 = "";
 var infra_count: usize = 0;
 
 pub fn resetInfra() void {
+    label.resetPending();
+    batch_left = 0;
+    group = .{};
+    clearInfra();
+}
+
+fn clearInfra() void {
     infra_fam = "";
     infra_count = 0;
 }
@@ -119,24 +71,21 @@ pub fn resetInfra() void {
 pub fn liveOutput(a: *Agent, text: []const u8) void {
     if (!repl.g_debug) return;
     const w = a.out orelse return;
+    group.flush(w);
     w.writeAll(text) catch return;
     w.flush() catch return;
 }
 
-/// Compact result feedback for one finished tool call: a green ✓ / red ✗ /
-/// yellow ⊘ and a one-line preview of what it returned. A result that spilled
-/// to a #440 handle (or was truncated without one) also badges the spill size —
-/// the handle costs the model a follow-up read round-trip, and that cost
-/// should be visible to the human, not silent. Root only (subagents have no
-/// writer); meta tools render their own UX, so skip them. This one
-/// writes straight to the writer — it never ended a tick-gate row.
+/// Preserve the individual row for any exceptional outcome, including a
+/// spill (#440), and flush earlier siblings before notices or hidden rows.
 pub fn toolResultLine(a: *Agent, r: ToolOutcome) void {
     const w = a.out orelse return;
-    if (r.meta and !r.ask_user) return;
-    if (label.skipLineRepl(r.name)) return;
+    const call = label.take(r.id, r.name) orelse label.Remembered{ .verb = r.name, .detail = "", .group = null, .more = false };
+    if ((r.meta and !r.ask_user) or label.skipLineRepl(r.name)) return group.flush(w);
     const all = std.mem.trim(u8, r.text, " \t\r\n");
     if (r.is_error) {
         if (label.infraFamily(r.name, all)) |fam| {
+            group.flush(w);
             _ = treePrefix();
             infra_count += 1;
             if (infra_fam.len > 0 and std.mem.eql(u8, infra_fam, fam)) return;
@@ -147,38 +96,25 @@ pub fn toolResultLine(a: *Agent, r: ToolOutcome) void {
         }
     }
     var pbuf: [48]u8 = undefined;
-    const preview = resultPreview(r.name, all, &pbuf);
-    const shown = preview.text;
-    const truncated = preview.clipped;
-    const mark = if (r.cancelled) "⊘" else if (r.is_error) "✗" else "✓";
-    const mc = if (r.cancelled) style.yellow else if (r.is_error) style.red else style.green;
+    const preview = grouped.preview(r.name, all, &pbuf);
     var tbuf: [24]u8 = undefined;
     const timing = if (main_mod.show_timing and r.ms > 0)
         (std.fmt.bufPrint(&tbuf, " ({d}ms)", .{r.ms}) catch "")
     else
         "";
-    var bbuf: [48]u8 = undefined;
-    const badge = if (handleBadge(all)) |h| blk: {
-        const kib = @as(f64, @floatFromInt(h.bytes)) / 1024.0;
-        break :blk if (h.truncated)
-            std.fmt.bufPrint(&bbuf, "{s}⇠ {d:.1} KiB lost{s}", .{ style.yellow, kib, style.reset }) catch ""
-        else
-            std.fmt.bufPrint(&bbuf, "{s}⇢ {d:.1} KiB handle{s}", .{ style.accent, kib, style.reset }) catch "";
-    } else "";
-    const remembered = label.take(r.name);
-    const verb = if (remembered) |mem| mem.verb else r.name;
-    const detail = if (remembered) |mem| mem.detail else "";
-    const shown_final = label.usefulPreview(r.name, detail, shown);
-    const disclosed = disclosure.record(a.io, verb, detail, all, shown_final);
-    const prefix = treePrefix();
-    w.print("{s}{s}{s}{s} {s}", .{ prefix, mc, mark, style.reset, verb }) catch return;
-    if (detail.len > 0) w.print("  {s}", .{detail}) catch return;
-    w.print("{s}{s}{s}", .{ style.dim, timing, style.reset }) catch return;
-    if (badge.len > 0) w.print(" {s}", .{badge}) catch return;
-    if (shown_final.len > 0) w.print("  {s}{s}{s}{s}", .{ style.dim, shown_final, if (truncated) "…" else "", style.reset }) catch return;
-    if (disclosed) w.print("  {s}↵ raw{s}", .{ style.dim, style.reset }) catch return;
-    w.writeAll("\n") catch return;
-    w.flush() catch return;
+    const routine = call.group != null and !main_mod.unattended and !main_mod.json_mode and !repl.g_debug and !main_mod.show_timing and
+        !r.is_error and !r.cancelled and r.images.len == 0 and r.run_task == null and !preview.spilled and !label.failedEnvelope(all);
+    group.present(a.io, w, .{
+        .prefix = treePrefix(),
+        .mark = if (r.cancelled) "⊘" else if (r.is_error) "✗" else "✓",
+        .color = if (r.cancelled) style.yellow else if (r.is_error) style.red else style.green,
+        .verb = call.verb,
+        .detail = call.detail,
+        .shown = label.usefulPreview(r.name, call.detail, preview.text),
+        .clipped = preview.clipped,
+        .timing = timing,
+        .badge = preview.badge,
+    }, all, if (routine) call.group else null, call.more);
 }
 
 /// Turn-start note when effort routing (effort_route.zig) moved a
@@ -201,19 +137,16 @@ pub fn routedEffortLine(a: *Agent) void {
 const notice_buf_bytes: usize = 192;
 
 pub fn parallelBatchStarted(a: *Agent, count: usize) void {
-    _ = a;
+    group.flush(a.out orelse return);
     batch_left = if (count >= 2) count else 0;
 }
 
 pub fn parallelBatchFinished(a: *Agent, o: BatchOutcome) void {
+    group.flush(a.out orelse return);
     batch_left = 0;
     const infra_only = infra_count > 0 and o.failed == infra_count;
-    if (infra_only) {
-        resetInfra();
-        return;
-    }
-    resetInfra();
-    if (o.failed == 0 and o.cancelled == 0) return;
+    clearInfra();
+    if (infra_only or (o.failed == 0 and o.cancelled == 0)) return;
     var buf: [notice_buf_bytes]u8 = undefined;
     const line = if (o.cancelled == 0)
         std.fmt.bufPrint(&buf, "  {s}↯ {d} failed{s}\n", .{ style.dim, o.failed, style.reset })
@@ -242,8 +175,6 @@ pub fn toolTextLine(a: *Agent, text: []const u8) void {
 }
 
 fn testAgent(w: *Io.Writer) Agent {
-    batch_left = 0;
-    label.resetPending();
     resetInfra();
     disclosure.reset(std.testing.io);
     return .{
@@ -567,6 +498,81 @@ test "blank Enter reveals hidden tool results newest-first and terminal-safe" {
     aw.clearRetainingCapacity();
     try std.testing.expect(disclosure.handleInput(a.io, &aw.writer, ""));
     try std.testing.expectEqualStrings("", aw.writer.buffered());
+}
+
+test "terminal tool groups: reads compact after batch finish and stay individually disclosable" {
+    const saved = ansi.style;
+    ansi.style = .{};
+    defer ansi.style = saved;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    const w = &aw.writer;
+    var a = testAgent(w);
+    defer disclosure.reset(a.io);
+    inline for (.{ "one", "two", "bad" }) |path| {
+        const input = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"path\":\"src/" ++ path ++ "\"}", .{});
+        toolUseLine(&a, .{ .id = path, .name = "read_file", .input = input });
+    }
+    // runExternal has already joined and tallied when runTools presents results.
+    parallelBatchStarted(&a, 3);
+    parallelBatchFinished(&a, .{ .done = 2, .failed = 1, .cancelled = 0 });
+    aw.clearRetainingCapacity();
+    toolResultLine(&a, .{ .id = "one", .name = "read_file", .text = "alpha", .is_error = false });
+    toolResultLine(&a, .{ .id = "two", .name = "read_file", .text = "beta\ngamma", .is_error = false });
+    toolResultLine(&a, .{ .id = "bad", .name = "read_file", .text = "missing", .is_error = true });
+    try std.testing.expectEqualStrings("  ✓ 2 reads  one, two  ↵ raw\n  ✗ read  src/bad  missing\n", w.buffered());
+    aw.clearRetainingCapacity();
+    for (0..2) |_| try std.testing.expect(disclosure.handleInput(a.io, w, ""));
+    try std.testing.expectEqualStrings("  ┌ raw read · src/two\n  │ beta\n  │ gamma\n  └\n  ┌ raw read · src/one\n  │ alpha\n  └\n", w.buffered());
+}
+
+test "terminal tool groups: shell, edits and cancellation break runs in place" {
+    const saved = ansi.style;
+    ansi.style = .{};
+    defer ansi.style = saved;
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    var a = testAgent(&aw.writer);
+    defer disclosure.reset(a.io);
+    const names = [_][]const u8{ "read_file", "read_file", "bash", "read_file", "read_file", "edit_file", "read_file", "read_file" };
+    for (names) |name| toolUseLine(&a, .{ .name = name, .input = .null });
+    for (names, 0..) |name, i| {
+        toolResultLine(&a, .{ .name = name, .text = if (i == 4) "stop" else "ok", .is_error = false, .cancelled = i == 4 });
+    }
+    try std.testing.expectEqualStrings("  ✓ 2 reads  ↵ raw\n  ✓ run  ok\n  ✓ read  ok\n  ⊘ read  stop\n  ✓ edit  ok\n  ✓ 2 reads  ↵ raw\n", aw.writer.buffered());
+}
+
+test "terminal tool groups: debug keeps each preview and live shell output" {
+    const saved = ansi.style;
+    ansi.style = .{};
+    defer ansi.style = saved;
+    const debug = repl.g_debug;
+    repl.g_debug = true;
+    defer repl.g_debug = debug;
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    var a = testAgent(&aw.writer);
+    for (0..2) |_| toolUseLine(&a, .{ .name = "read_file", .input = .null });
+    toolResultLine(&a, .{ .name = "read_file", .text = "first", .is_error = false });
+    liveOutput(&a, "shell bytes\n");
+    toolResultLine(&a, .{ .name = "read_file", .text = "last", .is_error = false });
+    try std.testing.expectEqualStrings("  ✓ read  first\nshell bytes\n  ✓ read  last\n", aw.writer.buffered());
+}
+
+test "terminal tool groups: narrow summaries reserve disclosure before wide or unsafe samples" {
+    const saved = ansi.style;
+    ansi.style = .{};
+    defer ansi.style = saved;
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    const names = &.{ "src/界", "bad\x1b[2J" };
+    try grouped.summary(&aw.writer, 22, "  ", .reads, 2, names, true);
+    try grouped.summary(&aw.writer, 23, "  ", .reads, 2, names, true);
+    try grouped.summary(&aw.writer, 12, "  ", .reads, 2, names, true);
+    try grouped.summary(&aw.writer, 80, "  ", .reads, 2, names, true);
+    try std.testing.expectEqualStrings("  ✓ 2 reads  ↵ raw\n  ✓ 2 reads  界  ↵ raw\n2 reads ↵\n  ✓ 2 reads  界 +1  ↵ raw\n", aw.writer.buffered());
 }
 
 test "ask_user keeps a named row after streamed arguments" {

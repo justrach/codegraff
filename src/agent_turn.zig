@@ -136,6 +136,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
         // Cancellation can race a successful final frame; do not run its tools
         // or publish a report after the selected child has been stopped.
         if (@import("agent_interrupt.zig").foregroundInterrupted(self)) return error.Interrupted;
+        @import("turn_lifecycle.zig").response(self);
         // request() may compact history; capture this reply's actual boundary.
         // Keep reasoning available to recovery, then exclude non-replayable
         // empty length replies on every exit before another call or save.

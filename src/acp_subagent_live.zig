@@ -331,6 +331,7 @@ pub const ChildSink = struct {
 
     /// Publish identity before the first text/tool event (reasoning can take time).
     pub fn startProgress(self: *ChildSink) void {
+        if (self.progress) |*p| p.started_ms = util.unixMs(self.io);
         self.publishProgress("running", null);
     }
 
@@ -437,6 +438,10 @@ test "default progress mode streams the child's work onto the parent tool call" 
     try std.testing.expect(std.mem.indexOf(u8, wire, "\"sessionUpdate\":\"tool_call_update\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, wire, "\"toolCallId\":\"spawn-1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, wire, "read_file: src/main.zig") != null);
+    // Two running updates, one call (the failed result is not another
+    // call). No metrics on the identity or terminal frames.
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, wire, "\"toolCalls\":1"));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, wire, "\"elapsedMs\":"));
     try std.testing.expect(std.mem.indexOf(u8, wire, "bash failed") != null);
     try std.testing.expect(std.mem.indexOf(u8, wire, "finished") != null);
     try std.testing.expect(std.mem.indexOf(u8, wire, "\"sessionId\":\"parent\"") != null);

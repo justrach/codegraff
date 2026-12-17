@@ -197,50 +197,73 @@ pub fn verb(name: []const u8, input: std.json.Value, buf: []u8) []const u8 {
     return buf[0..n];
 }
 
+/// Only known, read-only operations can share a row. In particular a shell
+/// command's inferred verb (even `read` or `context`) is never sufficient.
+pub const Family = enum { reads, lookups };
+
+fn family(name: []const u8, v: []const u8) ?Family {
+    if (std.mem.eql(u8, name, "read_file") or std.mem.eql(u8, name, "mcp__codedbpro__read")) return .reads;
+    if (std.mem.eql(u8, name, "codedb")) {
+        for ([_][]const u8{ "context", "around", "callpath", "list_dir" }) |op| {
+            if (std.mem.eql(u8, v, op)) return .lookups;
+        }
+    }
+    return null;
+}
+
 const Pending = struct {
+    id: [128]u8 = undefined,
+    id_len: usize = 0,
     name: [64]u8 = undefined,
     name_len: usize = 0,
     verb: [16]u8 = undefined,
     verb_len: usize = 0,
-    detail: [96]u8 = undefined,
+    detail: [detail_preview_bytes]u8 = undefined,
     detail_len: usize = 0,
+    group: ?Family = null,
     used: bool = false,
 };
 
-fn emptyPending() [8]Pending {
-    var out: [8]Pending = undefined;
-    for (&out) |*p| p.* = .{};
-    return out;
-}
+// Bounded even on a very large fan-out. Fall back to the tool name rather
+// than overwriting an earlier sibling's label or matching a partial id.
+var pending: [64]Pending = @splat(.{});
 
-var pending: [8]Pending = emptyPending();
-
-pub fn remember(name: []const u8, v: []const u8, d: []const u8) void {
-    var slot: ?*Pending = null;
+pub fn remember(t: ToolInvocation, v: []const u8, d: []const u8) void {
     for (&pending) |*p| {
-        if (!p.used) {
-            slot = p;
-            break;
-        }
+        if (p.used) continue;
+        if (t.id.len > p.id.len or t.name.len > p.name.len) return;
+        p.used = true;
+        p.id_len = copy(&p.id, t.id);
+        p.name_len = copy(&p.name, t.name);
+        p.verb_len = copy(&p.verb, v);
+        p.detail_len = copy(&p.detail, @import("util.zig").utf8Prefix(d, @min(d.len, p.detail.len)));
+        p.group = family(t.name, v);
+        return;
     }
-    if (slot == null) slot = &pending[0];
-    const p = slot.?;
-    p.used = true;
-    p.name_len = copy(&p.name, name);
-    p.verb_len = copy(&p.verb, v);
-    p.detail_len = copy(&p.detail, d);
 }
 
-pub const Remembered = struct { verb: []const u8, detail: []const u8 };
+pub const Remembered = struct { verb: []const u8, detail: []const u8, group: ?Family, more: bool };
 
-pub fn take(name: []const u8) ?Remembered {
-    for (&pending) |*p| {
-        if (!p.used) continue;
+/// runTools announces first, then presents results in call order. Look ahead
+/// only to another announced sibling, never to a future model turn. A denial
+/// before announcement must not steal the next read's filename.
+pub fn take(id: []const u8, name: []const u8) ?Remembered {
+    for (&pending, 0..) |*p, i| {
+        if (!p.used or !std.mem.eql(u8, p.id[0..p.id_len], id)) continue;
         if (!std.mem.eql(u8, p.name[0..p.name_len], name)) continue;
         p.used = false;
-        return .{ .verb = p.verb[0..p.verb_len], .detail = p.detail[0..p.detail_len] };
+        return .{
+            .verb = p.verb[0..p.verb_len],
+            .detail = p.detail[0..p.detail_len],
+            .group = p.group,
+            .more = i + 1 < pending.len and pending[i + 1].used and pending[i + 1].group == p.group,
+        };
     }
     return null;
+}
+
+pub fn failedEnvelope(text: []const u8) bool {
+    return std.mem.startsWith(u8, text, "{") and std.mem.eql(u8, jsonQuoted(text, "ok") orelse "", "false");
 }
 
 pub fn resetPending() void {

@@ -85,11 +85,17 @@ In a parallel batch of foreground workers like this one, `Tests` can start as so
 
 Use 1–32 literal relative paths. Overlapping shared scopes serialize. A declared scope also excludes unscoped shared writers. Two unscoped workers can still exchange findings concurrently; the stale-write guard applies. Duplicate writable briefs with overlapping or both unspecified scopes are rejected. For separate calls, prerequisites must be earlier, unambiguous foreground siblings. Inside a `tasks` array, use descriptions of earlier tasks; the scheduler waits for successful completion, not just registration. A denied, failed, cancelled or pending prerequisite cannot satisfy the dependency. A completed worktree worker does not merge its branch for you. Prefer separate worktrees for broad changes, unrestricted shell work or tools that write outside their declared scope. Declarations are cooperative. The native guard checks per-worker observations under canonical path locks, not hard-link aliases, shell programs or other processes. External metadata drift detection is best effort. On `write conflict:`, read again and reconcile; `replace: true` cannot bypass a stale observation.
 
+## Reading a live turn
+
+The line terminal groups successful reads and code lookups. Press Enter at the `↵ raw` hint to inspect results. Writes, commands and errors stay separate. Use `/workers` for worker activity and `/compact-at` or `/usage` for estimated context. **Headroom** is how many tokens remain before automatic compaction; **Window left** is the distance to the full context limit. Process totals are separate from this estimate.
+
+After edits, the receipt shows observed work and the current verification state. `Unverified · … · no eval set` means there is no configured check, not that an edit failed. `Reply resumed` means a response arrived after a retry. If prompted to review effects, inspect `/checkpoint` and the actual changes before retrying.
+
 ## Live controls
 
 Line REPL: `/checkpoint on`, Ctrl-P to request/withdraw pause or resume, `/checkpoint` to inspect, Esc to cancel. ACP v1/v2 clients send `graff/pause`, `graff/resume` or `graff/checkpoint` with `{sessionId}`. Wait for `paused: true` before assuming the root is parked. Running tools, already admitted parallel work and independent children can continue. This is an in-memory gate, not a process freeze or restart mechanism.
 
-[`examples/acp-turn-panel.mjs`](../examples/acp-turn-panel.mjs) is a client adapter, not an installed desktop change. Pass `mountTurnPanel(host, {sessionId, request, notify})` an existing authenticated transport returning unwrapped RPC results. Call `refresh()` on live state changes and `showReport(report)` with the JSON handoff. Call `close()` before changing sessions. The example sends only explicit control actions and read-only status requests.
+[`examples/acp-turn-panel.mjs`](../examples/acp-turn-panel.mjs) is a client adapter, not an installed desktop change. Pass `mountTurnPanel(host, {sessionId, request, notify})` an existing authenticated transport returning unwrapped RPC results. Call `refresh()` on live state changes and `showReport(report)` with the JSON handoff. After reconnecting to the same session, call `reconnected(expectedTurnId)` with the tracked turn ID. It reads `graff/status` once, ignores stale replies and leaves control actions disabled until live inspection. It never replays the prompt. Call `close()` before changing sessions. The example sends only explicit control actions and read-only status requests.
 
 ## Offline checks
 

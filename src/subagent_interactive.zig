@@ -4,6 +4,7 @@
 const std = @import("std");
 const tools = @import("tools.zig");
 const subagent = @import("subagent.zig");
+const Line = @import("subagent_status.zig").Line;
 
 pub var enabled = std.atomic.Value(bool).init(false);
 var requested = std.atomic.Value(bool).init(false);
@@ -110,7 +111,23 @@ fn hasSteerableTerminal(ctx: tools.ToolCtx) bool {
 }
 
 pub fn noteFirstReadyWait(ctx: tools.ToolCtx) void {
-    if (hasSteerableTerminal(ctx)) @import("tool_pulse.zig").emitNotice(ctx.io, "Waiting for a worker report — send a follow-up to keep working.", .{});
+    if (!hasSteerableTerminal(ctx)) return;
+    var line = Line.init(@import("term.zig").termCols());
+    line.firstReady();
+    line.emit(ctx.io);
+}
+
+fn noteWait(ctx: tools.ToolCtx, id: u32) void {
+    var line = Line.init(@import("term.zig").termCols());
+    const registry = &subagent.g_agent_jobs;
+    {
+        registry.mutex.lockUncancelable(ctx.io);
+        defer registry.mutex.unlock(ctx.io);
+        const job = registry.find(id) orelse return;
+        if (job.done or !std.mem.eql(u8, job.owner orelse return, ctx.session_name)) return;
+        line.waiting(registry, job);
+    }
+    line.emit(ctx.io);
 }
 
 pub fn output(ctx: tools.ToolCtx, id: u32, wait_ms: u64) !tools.ToolOutput {
@@ -118,8 +135,7 @@ pub fn output(ctx: tools.ToolCtx, id: u32, wait_ms: u64) !tools.ToolOutput {
     // ACP/TUI roots. Only a zero-wait snapshot should park the interactive
     // parent and arrange a later wake; ignoring wait_ms spends model turns
     // polling a still-running child.
-    if (wait_ms > 0 and hasSteerableTerminal(ctx) and ownedRunning(ctx, id))
-        @import("tool_pulse.zig").emitNotice(ctx.io, "Waiting on agent {d} — send a follow-up to keep working.", .{id});
+    if (wait_ms > 0 and hasSteerableTerminal(ctx)) noteWait(ctx, id);
     if (!ctx.interactive_children or ctx.from_sub or wait_ms > 0) return subagent.agentOutput(ctx.gpa, ctx.io, id, wait_ms);
     const result = try subagent.agentOutput(ctx.gpa, ctx.io, id, 0);
     if (ownedRunning(ctx, id)) request(ctx);
@@ -163,6 +179,39 @@ pub fn outputMany(ctx: tools.ToolCtx, ids: []const std.json.Value, wait_ms: u64)
 
 fn invalidIds(gpa: std.mem.Allocator) !tools.ToolOutput {
     return .{ .text = try gpa.dupe(u8, "agent_output: ids must be a non-empty list of agent ids"), .is_error = true };
+}
+
+test "worker progress: wait distinguishes live prerequisites, ready queue and admitted work" {
+    const a = std.testing.allocator;
+    var jobs: subagent.AgentJobs = .{};
+    defer jobs.list.deinit(a);
+    var source: subagent.AgentJob = .{
+        .id = 1,
+        .label = @constCast("Plan"),
+        .prompt = @constCast(""),
+        .niche = @constCast(""),
+        .isolation = .shared_cwd,
+        .isolation_fallback = false,
+        .ctx = undefined,
+    };
+    var child = source;
+    child.id = 2;
+    child.label = @constCast("Implement");
+    child.prerequisites = &.{1};
+    try jobs.list.append(a, &source);
+    var line = Line.init(80);
+    line.waiting(&jobs, &child);
+    try std.testing.expect(std.mem.startsWith(u8, line.text(), "Agent 2 · queued · needs #1"));
+    try std.testing.expect(std.mem.indexOf(u8, line.text(), "/workers") != null);
+    source.done = true;
+    line = Line.init(20);
+    line.waiting(&jobs, &child);
+    try std.testing.expectEqualStrings("Agent 2 · queued", line.text());
+    child.admitted = true;
+    line = Line.init(100);
+    line.waiting(&jobs, &child);
+    try std.testing.expect(std.mem.startsWith(u8, line.text(), "Agent 2 · running · Implement · /workers"));
+    try std.testing.expect(std.mem.indexOf(u8, line.text(), "follow-up") != null);
 }
 
 test "beforeRequest yields so parked shell jobs free the prompt" {

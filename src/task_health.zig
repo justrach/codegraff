@@ -187,6 +187,13 @@ fn failureKey(domain: Domain, result: tools.ExecResult) u64 {
     return std.hash.Wyhash.hash(@backingInt(domain), prefix[0..n]);
 }
 
+/// Re-evaluate the completion gates without changing stored health or running a check.
+pub fn current(self: *const Agent) Summary {
+    var r = summary(self);
+    reconcile(self, &r);
+    return r;
+}
+
 fn reconcile(self: *const Agent, r: *Summary) void {
     r.open_items = std.math.cast(u32, goals.unresolvedCount(self)) orelse std.math.maxInt(u32);
     // taskVerified is deliberately vacuous for ordinary chat. It can veto a

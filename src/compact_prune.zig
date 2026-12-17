@@ -190,6 +190,7 @@ pub fn reduceRepeatedReads(agent: *Agent, used: u64) usize {
     }
     if (saved == 0) return 0;
     _ = account(agent, saved);
+    @import("context_savings.zig").notePrune(saved, .repeated_reads);
     @import("context_savings.zig").noteCompaction(used, agent.last_context_tokens);
     return saved;
 }
@@ -218,6 +219,7 @@ fn prunePlainHistory(agent: *Agent, keep_recent_messages: usize, min_inline_byte
     for (items[0..cutoff]) |*msg| {
         reclaimed += pruneMessage(agent.gpa, hist_alloc, msg, threshold);
     }
+    @import("context_savings.zig").notePrune(reclaimed, .other);
     return account(agent, reclaimed);
 }
 

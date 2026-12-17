@@ -52,7 +52,13 @@ pub fn spinnerStopSeq(steer_visible: bool) []const u8 {
         "\x1b[?7h\r\x1b[2K";
 }
 
+const display = @import("turn_display.zig");
+
 pub fn spinnerTask(io: Io) void {
+    spin(io, null);
+}
+
+fn spin(io: Io, sample: ?display.Live) void {
     // ADR 0388: frames go through the console under its terminal lock, the
     // same lock the steering echo lands under, and never under steerLock — a
     // frame stuck on a blocked terminal cannot stall the keystroke scanner.
@@ -71,6 +77,12 @@ pub fn spinnerTask(io: Io) void {
                 w.writeAll(@import("compact_status.zig").label) catch break :blk false;
             } else {
                 anim.anims[anim.g_anim_current].frame(&w, i) catch break :blk false;
+            }
+            if (sample) |live| {
+                // Reserve one column and the longest custom animation. The
+                // default circle and compaction label both fit in 12 cells.
+                const reserved: usize = if (anim.g_anim_current == 0) 13 else 34;
+                display.spinner(&w, live, Io.Timestamp.now(io, .awake).toMilliseconds(), termCols() -| reserved) catch break :blk false;
             }
             w.writeAll(spinnerFrameSuffix(steer)) catch break :blk false;
             break :blk g.frame(w.buffered());
@@ -95,7 +107,7 @@ pub fn spinnerStart(self: *Agent) void {
     if (Agent.g_spin_future != null) return;
     anim.selectSpinner(self.io);
     Agent.g_spin_stop.store(false, .release);
-    Agent.g_spin_future = self.io.concurrent(spinnerTask, .{self.io}) catch blk: {
+    Agent.g_spin_future = self.io.concurrent(spin, .{ self.io, display.active }) catch blk: {
         Agent.g_spin_stop.store(true, .release); // no spare concurrency: skip quietly
         break :blk null;
     };

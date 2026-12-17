@@ -78,7 +78,7 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
         try @import("orchestrator_mode.zig").rejectMixedBatch(self, calls, results))
     {
         for (results) |*result| result.not_started = true;
-        @import("turn_lifecycle.zig").results(self, results);
+        @import("turn_lifecycle.zig").results(self, calls, results);
         return results;
     }
     if (calls.len != 0) @import("turn_lifecycle.zig").phase(self, .tool);
@@ -216,7 +216,7 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
             }
         }
     }
-    @import("turn_lifecycle.zig").results(self, results);
+    @import("turn_lifecycle.zig").results(self, calls, results);
     @import("task_health.zig").observe(self, calls, results);
     @import("operation_journal.zig").batch(self, results);
     // Show a compact ✓/✗ + preview for each non-meta call (no-op for subs).

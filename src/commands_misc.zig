@@ -25,6 +25,7 @@ const presence = @import("presence.zig");
 const session_list = @import("session_list.zig");
 
 const ansi = @import("ansi.zig");
+const inspector = @import("context_inspector.zig");
 const style = &ansi.style;
 
 const goal_state = @import("goal_state.zig");
@@ -200,6 +201,7 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
     if (std.mem.eql(u8, line, "/cost") or std.mem.eql(u8, line, "/usage")) {
         const c = g_cost.snap(root.io);
         try renderSessionUsage(c, out);
+        try inspector.show(root, out);
         if (comptime bo.extras) @import("plan_usage.zig").appendTo(root.io, root.gpa, arena, root.home, keys, root.provider.id, out);
         try out.flush();
         return true;
@@ -518,7 +520,14 @@ pub fn handleRest(line: []const u8, out: *Io.Writer) !void {
 
 pub fn handleCommand(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, out: *Io.Writer) !void {
     if (try @import("commands_session.zig").tryHandle(root, keys, arena, line, out)) return;
-    if (try @import("commands_model.zig").tryHandle(root, keys, arena, line, out)) return;
+    if (try @import("commands_model.zig").tryHandle(root, keys, arena, line, out)) {
+        // Inspect the current boundary without adding noise to changes or errors.
+        if (std.mem.eql(u8, line, "/compact-at")) {
+            try inspector.show(root, out);
+            try out.flush();
+        }
+        return;
+    }
     if (try tryHandle(root, keys, arena, line, out)) return;
     try handleRest(line, out);
 }

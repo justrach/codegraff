@@ -1,8 +1,9 @@
-//! Build-time `graff changelog` (ADR 0364). Keep all release notes intact.
-/// Bump alongside the version each release.
+//! `graff changelog` (ADR 0364). Add each release without dropping older notes.
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.111
+    \\  • Inspect grouped reads, worker progress and context headroom. See the eval state after edits.
     \\0.302.74.110
     \\  • Keep distinct reads across worktrees. Inspect request settings offline with graff doctor --compat.
     \\  • Refuse malformed calls and carry failed checks across format changes.
@@ -15,7 +16,6 @@ pub const changelog_text =
     \\  • Tell a stalled turn from a quiet tool, a retry delay or an approval request.
     \\  • Keep recent corrections through compaction and save summaries even on immediate exit.
     \\  • Use /checkpoint on to track tool outcomes and /checkpoint to review interrupted work.
-    \\
     \\0.302.74.106
     \\  • Follow-ups during backoff now join the scheduled retry. Fast commands can finish after approval.
     \\  • ACP clients can opt into live turn progress, message IDs and durable delivery receipts.

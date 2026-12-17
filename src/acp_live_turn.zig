@@ -96,7 +96,7 @@ pub const LiveTurn = struct {
         if (self.lifecycle) |turn| turn.toolActivity(used);
         if (window == 0 or used == self.last_meter_used) return;
         self.last_meter_used = used;
-        meter.write(w, self.session_id, used, window, meter.knownCostUsd(self.root.io), @import("context_savings.zig").snap(self.root.io)) catch {};
+        meter.writeWithThreshold(w, self.session_id, used, window, meter.knownCostUsd(self.root.io), @import("context_savings.zig").snap(self.root.io), self.root.provider.compactAt()) catch {};
     }
 
     pub fn bindSession(ctx: *anyopaque, session_id: []const u8) void {

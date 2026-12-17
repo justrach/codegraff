@@ -7,7 +7,60 @@ const State = enum { active, awaiting_input, backoff, offline, quiet_tool, stall
 const interval_ms = 3000;
 const silence_ms = 30000;
 
+const health = @import("task_health.zig");
+const tools = @import("tools.zig");
+
+/// Counts observed outcomes, never command text, paths or tool output. A
+/// background launch is not proof of either completion or current liveness.
+pub const Work = struct {
+    reads: usize = 0,
+    edits: usize = 0,
+    commands: usize = 0,
+    failures: usize = 0,
+    background: usize = 0,
+    cancelled: usize = 0,
+    retries: usize = 0,
+    recovery: enum { none, retrying, offline, exhausted, resumed } = .none,
+
+    pub fn results(self: *Work, calls: []const tools.ToolCall, batch: []const tools.ExecResult) void {
+        for (calls, batch) |call, r| {
+            if (r.cancelled) {
+                self.cancelled += 1;
+            } else if (r.not_started or r.is_error) {
+                self.failures += 1;
+            } else if (r.pending) {
+                self.background += 1;
+            } else if (std.mem.eql(u8, call.name, "edit_file") or std.mem.eql(u8, call.name, "write_file")) {
+                self.edits += 1;
+            } else if (std.mem.eql(u8, call.name, "read_file") or std.mem.eql(u8, call.name, "read_tool_result")) {
+                self.reads += 1;
+            } else if (@import("shell_tool.zig").runsCommand(call.name) and !@import("shell_tool.zig").isJobControl(call)) {
+                self.commands += 1;
+            }
+        }
+    }
+
+    pub fn retry(self: *Work, detail: events.Retry, offline: bool) void {
+        if (detail.willRetry) self.retries += 1;
+        self.recovery = if (!detail.willRetry) .exhausted else if (offline) .offline else .retrying;
+    }
+
+    pub fn response(self: *Work) void {
+        if (self.recovery != .none) self.recovery = .resumed;
+    }
+};
+
+pub const Report = struct {
+    work: Work,
+    elapsedMs: u64,
+    verification: health.Verification,
+    eval: health.Verdict,
+    freshness: health.Freshness,
+    openItems: u32,
+};
+
 pub const Snapshot = struct {
+    work: Work,
     state: State,
     elapsedMs: u64,
     phaseMs: u64,
@@ -43,11 +96,23 @@ pub const Watch = struct {
     reclaimed: usize = 0,
     compacted: usize = 0,
     tool_tokens: usize = 0,
+    work: Work = .{},
     before_tool: ?usize = null,
     before_compact: ?usize = null,
 
     pub fn init(now: i64) Watch {
         return .{ .started = now, .changed = now, .last = now, .sent = now };
+    }
+
+    pub fn report(self: *const Watch, now: i64, evidence: health.Summary) Report {
+        return .{
+            .work = self.work,
+            .elapsedMs = elapsed(now, self.started),
+            .verification = evidence.verification,
+            .eval = evidence.verdict,
+            .freshness = evidence.freshness,
+            .openItems = evidence.open_items,
+        };
     }
 
     pub fn due(self: *Watch, now: i64) bool {
@@ -87,6 +152,7 @@ pub const Watch = struct {
         else if (phase == .offline) .offline else if (delay > age) .backoff else .active;
         return .{
             .state = state,
+            .work = self.work,
             .elapsedMs = elapsed(now, self.started),
             .phaseMs = age,
             .idleMs = idle,

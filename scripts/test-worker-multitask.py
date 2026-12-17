@@ -156,7 +156,8 @@ def repl(binary, work, home, port, model):
         assert not model.release.is_set(), 'follow-up did not finish while worker was held'
         cursor = len(session.raw)
         session.send_line(JOIN)
-        session.wait_for_literal(f'Waiting on agent {model.ident} — send a follow-up', start=cursor, timeout=TIMEOUT)
+        session.wait_for_literal(f'Agent {model.ident} · running · Background inspection · /workers · send a follow-up',
+                                 start=cursor, timeout=TIMEOUT)
         session.send_line(STEER)
         session.wait_for_literal(STEERED, start=cursor, timeout=TIMEOUT)
         session.wait_for_prompt(start=cursor, timeout=TIMEOUT)

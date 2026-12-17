@@ -65,6 +65,19 @@ events. Commands, room posts, side requests and attachments use ordinary ACP.
   `contextTokens`, `windowTokens` and `compactAt` are sampled on the turn thread.
   Terminal `graff/turn` also reports final context, `reclaimedBytes` from local
   pruning, `compactedTokens` and `toolTokens` (estimated changes, not billing).
+- Live tracked progress includes `work`: observed `reads`, `edits`, `commands`,
+  `failures`, `cancelled`, `background`, `retries` and `recovery`. Background
+  counts launches, not completions. `resumed` means a reply returned after a
+  retry, not that external work succeeded. The final `graff/turn` carries a
+  `report` with `work`, `elapsedMs`, `verification`, `eval`, `freshness` and
+  `openItems`. These counts are not a durable checkpoint. Running child updates
+  may include `elapsedMs` and `toolCalls` in `_meta["graff/subagent"]`.
+- Where a compaction threshold is known, `usage_update` adds
+  `_meta["codegraff/context"]`: `usedEstimated`, `remainingTokens`, `compactAt`,
+  `headroomTokens`, `savingsScope` (`connection`) and `compactedTokensEstimated`.
+  Headroom is the distance to compaction, not the whole unused window.
+  `repeatedReadBytes` is part of `reclaimedBytes` in `_meta["codegraff/savings"]`;
+  do not add the two or deduct either from the live token estimate.
 - After `session/load`, inspect `graff/status` before continuing. `checkpoint`
   includes `ageMs`, `resultsSaved`, `unconfirmed`, `possibleEffects` and up to
   64 `recent` records with `tool`, `readOnly`, and `state` (`unconfirmed`,

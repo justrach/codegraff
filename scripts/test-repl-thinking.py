@@ -19,8 +19,13 @@ def run(binary):
     deltas.extend({"reasoning_content": "."} for _ in range(120))
     deltas.append({"content": "THINKING_DEMO_COMPLETE"})
     requests_dir = tempfile.TemporaryDirectory(prefix="graff-thinking-requests-")
-    model = FrontendModel([{"stream_deltas": deltas, "finish": "stop"}],
-                          Path(requests_dir.name) / "requests.json")
+    paths = ('one', 'two', 'three')
+    model = FrontendModel([
+        {"stream_deltas": deltas, "finish": "stop"},
+        {"tools": [{"tool": "read_file", "arguments": {"path": p}} for p in paths]},
+        {"tool": "write_file", "arguments": {"path": "report.txt", "content": "updated\n"}},
+        {"text": "WORK_DEMO_COMPLETE"},
+    ], Path(requests_dir.name) / "requests.json")
     model.after_stream_delta = lambda _: time.sleep(0.04)
     port = model.start(0)
     try:
@@ -30,8 +35,10 @@ def run(binary):
             work = base / "workspace"
             (home / ".harness").mkdir(parents=True)
             work.mkdir()
+            for p in paths:
+                (work / p).write_text(p + "\n")
             (home / ".harness/settings.json").write_text(json.dumps({
-                "ai_title": False, "skills": {"codedbpro": False},
+                "ai_title": False, "session_recap": False, "skills": {"codedbpro": False},
             }))
             config = home / "empty-mcp.json"
             config.write_text('{"mcpServers":{}}')
@@ -80,11 +87,23 @@ def run(binary):
                 session.wait_for_literal("Ctrl+T collapse", start=cursor)
                 session.wait_for_literal("THINKING_DEMO_COMPLETE", start=cursor)
                 session.wait_for_prompt(start=cursor)
+                assert len(model.requests) == 1, "unexpected extra fixture requests"
+                cursor = len(session.raw)
+                session.send_line("Read the samples and update the report.")
+                for text in ("3 reads", "one, two, three", "WORK_DEMO_COMPLETE", "Unverified", "1 edit", "no eval set"):
+                    session.wait_for_literal(text, start=cursor)
+                session.wait_for_prompt(start=cursor)
+                assert (work / 'report.txt').read_text() == 'updated\n'
+                cursor = len(session.raw)
+                session.send_line("/compact-at")
+                for text in ("Context", "Window left", "Compact at", "Headroom"):
+                    session.wait_for_literal(text, start=cursor)
+                session.wait_for_prompt(start=cursor)
                 session.send_text("\x04")
                 result = session.read_until_exit(5)
                 assert not result.timed_out and result.exit_code == 0, result.text
-                assert len(model.requests) == 1, "unexpected extra fixture requests"
-                print("PASS: quiet startup; visible Ctrl+T collapse/expand; live replay; clean exit")
+                assert len(model.requests) == 4, "unexpected extra fixture requests"
+                print("PASS: quiet startup; Ctrl+T fold/replay; grouped reads; edit receipt; context; clean exit")
     finally:
         model.stop()
         requests_dir.cleanup()

@@ -410,6 +410,21 @@ def exercise(binary, stage, action):
         client.finish()
         provider.release.set()
         final = check_wire(client, tid, phase, ids)
+        report = client.notifications('graff/turn')[-1]['report']
+        assert report['elapsedMs'] >= 0 and report['verification'] != 'verified'
+        work = report['work']
+        if stage == 'retrying':
+            assert work['retries'] >= 1
+            assert (work['recovery'] == 'resumed') == (phase == 'completed'), work
+        if stage == 'tool' and phase == 'completed':
+            assert work['commands'] == 1 and work['edits'] == 0, work
+        updates = [replay.update(e) for e in client.events if replay.update(e).get('sessionUpdate') == 'usage_update']
+        if phase == 'completed':
+            assert updates, 'no usage meter'
+            meter = updates[-1]
+            context = meter['_meta']['codegraff/context']
+            assert context['remainingTokens'] == max(0, meter['size'] - meter['used'])
+            assert context['headroomTokens'] == max(0, context['compactAt'] - meter['used'])
         if status is not None:
             assert snapshot(status, tid, ids, phase) == final, 'terminal status disagrees with notifications'
         check_effects(provider, cwd, sid, action, phase)

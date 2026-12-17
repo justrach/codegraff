@@ -24,9 +24,12 @@ def seed(home, pid):
         ("sample-tests", "Check narrow terminals", "completed"),
         ("sample-error", "Inspect error handling", "failed"),
     )
+    now = int(time.time() * 1000)
     for index, (ident, label, status) in enumerate(samples):
         meta = {"id": ident, "label": label, "task": "Inspect the **terminal** boundary.",
-                "model": "sample-model", "status": status, "updatedAt": 30 - index}
+                "model": "sample-model", "status": status, "updatedAt": now - index}
+        if index != 2:  # keep a legacy row without progress
+            meta["progress"] = {"startedAt": now - index - 74000, "toolCalls": 3 + index}
         data = {"agent": meta, "events": [
             {"type": "tool_call", "id": "read-1", "name": "read_file", "text": "example.zig"},
             {"type": "tool_result", "id": "read-1", "name": "read_file", "text": "Expanded tool sample"},
@@ -88,7 +91,7 @@ def exercise(binary, cols, captures):
             listing = capture_frame(session, cursor, list_path)
             if b"\x1b[?1000h" not in session.raw[cursor:]:
                 raise AssertionError("Mouse reporting was not enabled")
-            for label in ("Review terminal", "Check narrow", "Inspect error"):
+            for label in ("Review terminal", "Check narrow", "Inspect error", "1m14s · 4 calls"):
                 if label not in terminal_text(listing):
                     raise AssertionError("Missing sample card: " + label)
 
@@ -100,6 +103,8 @@ def exercise(binary, cols, captures):
             detail_path = captures / ("workers-detail-%d" % cols) if captures else None
             details = capture_frame(session, cursor, detail_path)
             visible = terminal_text(details)
+            if "3 calls" not in visible:
+                raise AssertionError("Worker detail omitted the observed tool count")
             if "Emphasis renders without markers." not in visible:
                 raise AssertionError("Markdown report did not render")
             if "Expanded tool sample" in visible or "Emitted thought sample" in visible:

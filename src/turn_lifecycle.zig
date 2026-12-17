@@ -31,7 +31,8 @@ pub const Event = union(enum) {
     phase: Phase,
     applied: []const u8,
     activity,
-    results: []const @import("tools.zig").ExecResult,
+    response,
+    results: struct { calls: []const @import("tools.zig").ToolCall, batch: []const @import("tools.zig").ExecResult },
     reclaimed: usize,
     retry: struct { detail: Retry, offline: bool },
 };
@@ -71,8 +72,14 @@ pub fn beforeTools(agent: *const Agent, names: []const []const u8) !void {
     if (observed(agent)) try current.?.checkpoint.?(current.?.ctx, names);
 }
 
-pub fn results(agent: *const Agent, batch: []const @import("tools.zig").ExecResult) void {
-    if (observed(agent)) emit(agent, .{ .results = batch });
+/// A completed root request, not a heartbeat or a partial stream.
+pub fn response(agent: *const Agent) void {
+    emit(agent, .response);
+}
+
+/// Synchronous observation does not opt a terminal into durable checkpoints.
+pub fn results(agent: *const Agent, calls: []const @import("tools.zig").ToolCall, batch: []const @import("tools.zig").ExecResult) void {
+    emit(agent, .{ .results = .{ .calls = calls, .batch = batch } });
 }
 
 pub fn afterTools(agent: *const Agent) !void {

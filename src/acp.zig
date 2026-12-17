@@ -96,6 +96,7 @@ fn liveMeter(ctx: *anyopaque) engine.Meter {
     return .{
         .used = root.effectiveContextTokens(),
         .window = root.provider.context,
+        .compact_at = root.provider.compactAt(),
         .cost_usd = @import("acp_context_meter.zig").knownCostUsd(root.io),
         .savings = @import("context_savings.zig").snap(root.io),
     };

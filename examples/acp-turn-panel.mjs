@@ -25,11 +25,13 @@ export function mountTurnPanel(host, {sessionId, request, notify}) {
   }
   const toggle = button('Pause', () => refresh(state.pauseRequested ? 'resume' : 'pause'));
   const cancel = button('Cancel turn', async () => {
-    cancel.disabled = true;
+    const ticket = ++revision;
+    clearTimeout(timer);
+    toggle.disabled = cancel.disabled = true;
     try {
       await notify('session/cancel', {sessionId});
-      await refresh();
-    } catch { if (!closed) status.textContent = 'Cancellation not confirmed. Inspect the live state.'; }
+      if (ticket === revision) await refresh();
+    } catch { if (!closed && ticket === revision) status.textContent = 'Cancellation not confirmed. Inspect the live state.'; }
   });
   button('Inspect', () => refresh());
   toggle.disabled = cancel.disabled = true;
@@ -52,6 +54,44 @@ export function mountTurnPanel(host, {sessionId, request, notify}) {
     }
   }
 
+  // Called by the host after reconnecting to the same session. Reconcile the
+  // tracked ID once, without assuming the last live control is still valid.
+  async function reconnected(expectedTurnId) {
+    if (closed) return;
+    const ticket = ++revision;
+    clearTimeout(timer);
+    toggle.disabled = cancel.disabled = true;
+    details.replaceChildren();
+    if (typeof expectedTurnId !== 'string' || !expectedTurnId) {
+      status.textContent = 'No tracked turn. Inspect the live state.';
+      return;
+    }
+    status.textContent = 'Checking saved turn…';
+    try {
+      const current = await request('graff/status', {sessionId});
+      if (closed || ticket !== revision) return;
+      if (current.turnId !== expectedTurnId) {
+        status.textContent = 'Previous turn not confirmed. Inspect the live state.';
+        return;
+      }
+      const {phase, progress, checkpoint} = current;
+      const parts = [current.liveControl?.paused ? 'Paused' : phase];
+      if (progress) {
+        if (progress.retryRemainingMs > 0) parts.push(`retry in ${Math.ceil(progress.retryRemainingMs / 1000)}s`);
+        if (progress.work?.edits) parts.push(`edits: ${progress.work.edits}`);
+        if (Number.isFinite(progress.elapsedMs)) parts.push(`${Math.floor(progress.elapsedMs / 1000)}s elapsed`);
+        parts.push('Inspect for controls');
+      } else {
+        if (checkpoint) parts.push(`saved results: ${checkpoint.resultsSaved}`);
+        if (current.reviewRequired || checkpoint?.possibleEffects > 0) parts.push('Review effects before continuing');
+        else if (current.canResume) parts.push('Ready for explicit continuation');
+      }
+      status.textContent = parts.join(' · ');
+    } catch {
+      if (!closed && ticket === revision) status.textContent = 'Turn status unavailable. No work replayed.';
+    }
+  }
+
   function showReport(report) {
     if (closed || report.v !== 1 || !Array.isArray(report.operations)) return;
     details.replaceChildren();
@@ -62,7 +102,7 @@ export function mountTurnPanel(host, {sessionId, request, notify}) {
       details.append(li);
     }
   }
-  return {refresh: () => refresh(), showReport, close() {
+  return {refresh: () => refresh(), reconnected, showReport, close() {
     closed = true;
     clearTimeout(timer);
     view.remove();

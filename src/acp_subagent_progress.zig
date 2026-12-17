@@ -32,6 +32,8 @@ pub const Progress = struct {
     tail: [tail_max]u8 = undefined,
     tail_len: usize = 0,
     last_ms: i64 = 0,
+    started_ms: ?i64 = null,
+    tool_calls: usize = 0,
 
     pub fn addLine(p: *Progress, text: []const u8) void {
         const slot = p.count % max_lines;
@@ -68,12 +70,13 @@ pub const Progress = struct {
     }
 
     pub fn toolLine(p: *Progress, name: []const u8, input: Value) void {
+        p.tool_calls += 1;
         var buf: [line_max]u8 = undefined;
         const title = stream.titleFor(name, input);
         const line = if (std.mem.eql(u8, title, name))
             std.fmt.bufPrint(&buf, "▸ {s}", .{name}) catch name
         else
-            std.fmt.bufPrint(&buf, "▸ {s}: {s}", .{ name, util.utf8Prefix(title, line_max - name.len - 8) }) catch name;
+            std.fmt.bufPrint(&buf, "▸ {s}: {s}", .{ name, util.utf8Prefix(title, (line_max - 8) -| name.len) }) catch name;
         p.addLine(line);
     }
 
@@ -126,6 +129,16 @@ const SubagentMeta = struct {
         try jw.write(self.p.provider);
         try jw.objectField("model");
         try jw.write(self.p.model);
+        // Only live activity rows grow. Keep the initial identity and
+        // terminal frames byte-compatible (ADR 0358), including failures.
+        if (self.p.started_ms) |start| {
+            if (self.p.last_ms != 0 and std.mem.eql(u8, self.state, "running")) {
+                try jw.objectField("elapsedMs");
+                try jw.write(@max(0, self.p.last_ms -| start));
+                try jw.objectField("toolCalls");
+                try jw.write(self.p.tool_calls);
+            }
+        }
         if (self.why) |why| try why.writeFields(jw);
         try jw.endObject();
     }

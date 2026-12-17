@@ -7,6 +7,7 @@ const events = @import("turn_lifecycle.zig");
 const receipts = @import("acp_receipts.zig");
 const session = @import("session.zig");
 const Watch = @import("turn_progress.zig").Watch;
+const display = @import("turn_display.zig");
 const pulse = @import("tool_pulse.zig");
 const eql = std.mem.eql;
 
@@ -93,7 +94,9 @@ pub const Control = struct {
     pub fn runTurn(self: *Control, ctx: *Ctx, text: []const u8) anyerror![]const u8 {
         const run = @import("providers.zig").runTurnWithFallback;
         if (!ctx.interactive or @import("main.zig").json_mode) return run(ctx.root, ctx.keys, ctx.arena, ctx.out);
-        var monitor: Monitor = .{ .io = ctx.io, .watch = .init(now(ctx.io)), .journal = if (self.journal) |*j| j else null };
+        var monitor: Monitor = .{ .io = ctx.io, .root = ctx.root, .watch = .init(now(ctx.io)), .journal = if (self.journal) |*j| j else null };
+        const previous = display.active;
+        defer display.active = previous;
         if (monitor.journal) |j| {
             var random: [16]u8 = undefined;
             ctx.io.random(&random);
@@ -105,8 +108,8 @@ pub const Control = struct {
         const old = events.install(.{ .owner = ctx.root, .ctx = &monitor, .notify = Monitor.observe, .checkpoint = if (monitor.journal != null) Monitor.checkpoint else null });
         defer _ = events.install(old);
         var timer = ctx.io.concurrent(Monitor.run, .{&monitor}) catch null;
-        defer if (timer) |*future| future.cancel(ctx.io);
         const result = run(ctx.root, ctx.keys, ctx.arena, ctx.out);
+        if (timer) |*future| future.cancel(ctx.io);
         if (monitor.journal) |j| {
             const outcome: receipts.Outcome = if (result) |_| if (j.ledger.?.pending == 0) .completed else .recoverable else |err| switch (err) {
                 error.Canceled, error.Interrupted => .cancelled,
@@ -115,6 +118,11 @@ pub const Control = struct {
             try session.saveSession(ctx.root, ctx.arena, ctx.root.session_name);
             try j.settle(monitor.first, outcome, 1);
         }
+        const review = if (monitor.journal) |j| j.interrupted() and j.reviewRequired() else false;
+        const settled = if (result) |_| monitor.phase == .settling else |_| false;
+        const report = monitor.watch.report(now(ctx.io), @import("task_health.zig").current(ctx.root));
+        display.receipt(ctx.out, report, @import("term.zig").termCols(), settled, review) catch {};
+        ctx.out.flush() catch {};
         return result;
     }
 };
@@ -125,6 +133,7 @@ fn now(io: Io) i64 {
 
 const Monitor = struct {
     io: Io,
+    root: *const @import("agent.zig").Agent,
     mutex: Io.Mutex = .init,
     watch: Watch,
     phase: events.Phase = .preparing,
@@ -145,6 +154,7 @@ const Monitor = struct {
         self.watch.last = at;
         switch (event) {
             .retry => |r| {
+                self.watch.work.retry(r.detail, r.offline);
                 self.retry = r.detail;
                 self.phase = if (r.offline) .offline else .retrying;
             },
@@ -156,13 +166,24 @@ const Monitor = struct {
                 self.watch.reclaimed +|= bytes;
                 return;
             },
-            .results => |batch| {
-                self.journal.?.staged.stage(batch);
+            .results => |data| {
+                if (self.journal) |j| j.staged.stage(data.batch);
+                self.watch.work.results(data.calls, data.batch);
+                return;
+            },
+            .response => {
+                self.watch.work.response();
                 return;
             },
             .activity, .applied => return,
         }
         self.watch.transition(at, self.phase);
+        display.active = .{
+            .started = self.watch.started,
+            .work = self.watch.work,
+            .used = self.root.presend_context_tokens,
+            .window = self.root.provider.context,
+        };
     }
 
     fn run(self: *Monitor) void {
