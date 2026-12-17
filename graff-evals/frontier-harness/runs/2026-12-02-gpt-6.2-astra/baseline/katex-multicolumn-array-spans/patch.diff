@@ -1,0 +1,751 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 00000000..0967ef42
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/docs/support_table.md b/docs/support_table.md
+index 8a8a8fea..5fa594f8 100644
+--- a/docs/support_table.md
++++ b/docs/support_table.md
+@@ -708,7 +708,7 @@ use `\ce` instead|
+ |\mspace|<span style="color:firebrick;">Not supported</span>||
+ |\Mu|$\Mu$||
+ |\mu|$\mu$||
+-|\multicolumn|<span style="color:firebrick;">Not supported</span>|[Issue #269](https://github.com/KaTeX/KaTeX/issues/269)|
++|\multicolumn|$\begin{array}{cc}\multicolumn{2}{c}{x}\\a&b\end{array}$|`\begin{array}{cc}\multicolumn{2}{c}{x}\\a&b\end{array}`|
+ |{multiline}|<span style="color:firebrick;">Not supported</span>||
+ |\multimap|$\multimap$||
+ 
+diff --git a/docs/supported.md b/docs/supported.md
+index 1a487746..c7c9578c 100644
+--- a/docs/supported.md
++++ b/docs/supported.md
+@@ -117,7 +117,13 @@ Acceptable line separators include: `\\`, `\cr`, `\\[distance]`, and `\cr[dista
+ 
+ The `{array}` environment supports `|` and `:` vertical separators.
+ 
+-The `{array}` environment does not yet support `\cline` or `\multicolumn`.
++Use `\multicolumn{n}{alignment}{content}` as an entire cell to span `n`
++columns. The alignment overrides the declared column alignment: use one of
++`l`, `c`, or `r`, optionally with `|` rules on either side (for example, `|c|`).
++This works in `array`, `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`,
++`Vmatrix`, `cases`, `rcases`, `aligned`, and `smallmatrix`.
++
++The `{array}` environment does not yet support `\cline`.
+ 
+ `\tag` can be applied to individual rows of top-level environments
+ (`align`, `align*`, `alignat`, `alignat*`, `gather`, `gather*`).
+diff --git a/src/domTree.ts b/src/domTree.ts
+index 8d60b661..8d602560 100644
+--- a/src/domTree.ts
++++ b/src/domTree.ts
+@@ -161,6 +161,8 @@ export type CssStyle = Partial<{
+     borderWidth: string;
+     bottom: string;
+     color: string;
++    gridColumn: string;
++    gridTemplateColumns: string;
+     height: string;
+     left: string;
+     margin: string;
+@@ -169,6 +171,7 @@ export type CssStyle = Partial<{
+     marginTop: string;
+     minWidth: string;
+     paddingLeft: string;
++    paddingRight: string;
+     position: string;
+     textShadow: string;
+     top: string;
+diff --git a/src/environments/array.ts b/src/environments/array.ts
+index 66231cf3..60cc15b9 100644
+--- a/src/environments/array.ts
++++ b/src/environments/array.ts
+@@ -14,6 +14,7 @@ import {calculateSize, makeEm} from "../units";
+ import * as html from "../buildHTML";
+ import * as mml from "../buildMathML";
+ 
++import type Options from "../Options";
+ import type Parser from "../Parser";
+ import type {ParseNode, AnyParseNode} from "../parseNode";
+ import type {StyleStr, Mode} from "../types";
+@@ -34,6 +35,32 @@ export type AlignSpec = {type: "separator", separator: string} | {
+     postgap?: number;
+ };
+ 
++export type ColumnSpan = {
++    count: number;
++    align: string;
++    left: string;
++    right: string;
++};
++
++const multicolumnEnvironments = new Set([
++    "array", "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix",
++    "cases", "rcases", "aligned", "smallmatrix",
++]);
++
++function rowWidth(row: AnyParseNode[], spans?: (ColumnSpan | undefined)[]): number {
++    return row.reduce((width, _, i) => width + (spans?.[i]?.count ?? 1), 0);
++}
++
++defineFunction({
++    type: "array",
++    names: ["\\multicolumn"],
++    props: {numArgs: 0, allowedInText: true},
++    handler(context) {
++        throw new ParseError("\\multicolumn must start a cell in a supported array environment",
++            context.token);
++    },
++});
++
+ // Type to indicate column separation in MathML
+ export type ColSeparationType = "align" | "alignat" | "gather" | "small" | "CD";
+ 
+@@ -99,6 +126,7 @@ function parseArray(
+         emptySingleRow,
+         maxNumCols,
+         leqno,
++        multicolumnEnv,
+     }: {
+         hskipBeforeAndAfter?: boolean;
+         addJot?: boolean;
+@@ -110,6 +138,7 @@ function parseArray(
+         emptySingleRow?: boolean;
+         maxNumCols?: number;
+         leqno?: boolean;
++        multicolumnEnv?: string;
+     },
+     style: StyleStr,
+ ): ParseNode<"array"> {
+@@ -139,6 +168,11 @@ function parseArray(
+ 
+     let row: AnyParseNode[] = [];
+     const body: AnyParseNode[][] = [row];
++    const columnSpans: (ColumnSpan | undefined)[][] = [];
++    const spanLimit = multicolumnEnv === "array"
++        ? cols?.filter(col => col.type === "align").length
++        : multicolumnEnv === "cases" || multicolumnEnv === "rcases" ? 2 : undefined;
++    let column = 0;
+     const rowGaps = [];
+     const hLinesBeforeRow = [];
+     const tags: Array<AnyParseNode[] | boolean> | undefined =
+@@ -170,7 +204,36 @@ function parseArray(
+ 
+     while (true) {  // eslint-disable-line no-constant-condition
+         // Parse each cell in its own group (namespace)
+-        const cellBody = parser.parseExpression(false, singleRow ? "\\end" : "\\\\");
++        parser.consumeSpaces();
++        let cellBody;
++        const token = parser.fetch();
++        if (token.text === "\\multicolumn" && multicolumnEnv &&
++            multicolumnEnvironments.has(multicolumnEnv)) {
++            parser.consume();
++            const countText = parser.parseStringGroup("raw", false)!.text.trim();
++            const count = Number(countText);
++            if (!/^\d+$/.test(countText) || !Number.isSafeInteger(count) || count < 1 ||
++                !Number.isSafeInteger(column + count) ||
++                (spanLimit != null && column + count > spanLimit)) {
++                throw new ParseError("Invalid \\multicolumn column count", token);
++            }
++            const alignment = parser.parseStringGroup("raw", false)!.text.trim();
++            const match = /^([|]*)([lcr])([|]*)$/.exec(alignment);
++            if (!match) {
++                throw new ParseError("Invalid \\multicolumn alignment", token);
++            }
++            const spans = columnSpans[body.length - 1] ??= [];
++            spans[row.length] = {count, left: match[1], align: match[2], right: match[3]};
++            column += count;
++            cellBody = parser.parseArgumentGroup(false)!.body;
++            parser.consumeSpaces();
++        } else {
++            column++;
++            cellBody = parser.parseExpression(false, singleRow ? "\\end" : "\\\\");
++        }
++        if (columnSpans[body.length - 1] && spanLimit != null && column > spanLimit) {
++            throw new ParseError("Too many columns in \\multicolumn row", token);
++        }
+         parser.gullet.endGroup();
+         parser.gullet.beginGroup();
+         let cell: AnyParseNode = {
+@@ -207,7 +270,7 @@ function parseArray(
+             // the last line is empty.  However, AMS environments keep the
+             // empty row if it's the only one.
+             // NOTE: Currently, `cell` is the last item added into `row`.
+-            if (row.length === 1 && cell.type === "styling" &&
++            if (!columnSpans[body.length - 1] && row.length === 1 && cell.type === "styling" &&
+                 cell.body.length === 1 && cell.body[0].type === "ordgroup" &&
+                 cell.body[0].body.length === 0 &&
+                 (body.length > 1 || !emptySingleRow)) {
+@@ -235,6 +298,7 @@ function parseArray(
+             hLinesBeforeRow.push(getHLines(parser));
+ 
+             row = [];
++            column = 0;
+             body.push(row);
+             beginRow();
+         } else {
+@@ -248,7 +312,7 @@ function parseArray(
+     // End array group defining \cr
+     parser.gullet.endGroup();
+ 
+-    return {
++    const result: ParseNode<"array"> = {
+         type: "array",
+         mode: parser.mode,
+         addJot,
+@@ -262,6 +326,10 @@ function parseArray(
+         tags,
+         leqno,
+     };
++    if (columnSpans.length) {
++        result.columnSpans = columnSpans;
++    }
++    return result;
+ }
+ 
+ // Decides on a style for cells in an array according to whether the given
+@@ -281,6 +349,113 @@ type Outrow = {
+     pos: number;
+ };
+ 
++// Keep the usual column vlists for unspanned arrays. Spanned arrays share
++// grid tracks across rows, but their cells and rule segments have independent
++// vertical offsets so row gaps (including negative ones) work as before.
++function buildSpannedTable(
++    group: ParseNode<"array">,
++    options: Options,
++    body: Outrow[],
++    nc: number,
++    arraycolsep: number,
++    ruleThickness: number,
++    totalHeight: number,
++    offset: number,
++): HtmlDomNode {
++    const alignments: (AlignSpec & {type: "align"})[] = [];
++    const rules: string[] = [];
++    for (const spec of group.cols || []) {
++        if (spec.type === "align") {
++            alignments.push(spec);
++        } else {
++            const boundary = alignments.length;
++            rules[boundary] = (rules[boundary] || "") + spec.separator;
++        }
++    }
++    // Boundary tracks alternate with content tracks. A span includes all
++    // intermediate tracks but never its two edge tracks.
++    const width = Math.max(nc, rules.length - 1);
++    const children: HtmlDomNode[] = [];
++    const grid = makeSpan(["mtable-spanned"], children);
++    grid.style.gridTemplateColumns = `repeat(${width}, auto max-content) auto`;
++    grid.style.height = makeEm(totalHeight);
++    for (let r = 0; r < body.length; r++) {
++        const row = body[r];
++        const top = row.pos - row.height;
++        const nextRow = body[r + 1];
++        const ruleTop = r === 0 ? 0 : top;
++        const ruleBottom = nextRow ? nextRow.pos - nextRow.height : totalHeight;
++        const rowRules = rules.slice();
++        const overrides = new Map<number, string>();
++        const setEdge = (boundary: number, rule: string) => {
++            // Adjacent spans share an edge; use the larger explicit rule.
++            const previous = overrides.get(boundary);
++            if (previous == null || rule.length > previous.length) {
++                overrides.set(boundary, rule);
++            }
++        };
++        let c = 0;
++        for (let j = 0; j < group.body[r].length; j++) {
++            const span = group.columnSpans?.[r]?.[j];
++            const end = c + (span?.count ?? 1);
++            const align = span?.align ?? alignments[c]?.align ?? "c";
++            const elem: HtmlDomNode = row[j];
++            // Reserve the row's full ascent and descent around this cell.
++            elem.height = row.height;
++            elem.depth = row.depth;
++            const vlist = makeVList({positionType: "individualShift", children: [
++                {type: "elem", elem, shift: -row.depth},
++            ]}, options);
++            const cell = makeSpan(["array-grid-cell", "array-grid-" + align], [vlist]);
++            cell.style.gridColumn = `${2 * c + 2} / ${2 * end + 1}`;
++            cell.style.top = makeEm(top);
++            if (c > 0 || group.hskipBeforeAndAfter) {
++                cell.style.paddingLeft = makeEm(alignments[c]?.pregap ?? arraycolsep);
++            }
++            if (end < nc || group.hskipBeforeAndAfter) {
++                cell.style.paddingRight = makeEm(alignments[end - 1]?.postgap ?? arraycolsep);
++            }
++            children.push(cell);
++            if (span) {
++                setEdge(c, span.left);
++                setEdge(end, span.right);
++                for (let b = c + 1; b < end && b < rowRules.length; b++) {
++                    delete rowRules[b];
++                }
++            }
++            c = end;
++        }
++        for (const [boundary, rule] of overrides) {
++            rowRules[boundary] = rule;
++        }
++        rowRules.forEach((rule, boundary) => {
++            if (!rule) {
++                return;
++            }
++            const segments = Array.from(rule, (kind, i) => {
++                const segment = makeSpan(["vertical-separator"], [], options);
++                segment.style.height = makeEm(Math.max(0, ruleBottom - ruleTop));
++                segment.style.borderRightWidth = makeEm(ruleThickness);
++                segment.style.borderRightStyle = kind === "|" ? "solid" : "dashed";
++                if (i > 0) {
++                    segment.style.marginLeft = makeEm(options.fontMetrics().doubleRuleSep);
++                }
++                return segment;
++            });
++            const edge = makeSpan(["array-grid-rule"], segments);
++            edge.style.gridColumn = String(2 * boundary + 1);
++            edge.style.top = makeEm(ruleTop);
++            children.push(edge);
++        });
++    }
++    // Use the bottom edge of the inline-block, not a grid item's baseline.
++    const table = makeSpan(["mtable", "mtable-grid-wrapper"], [grid]);
++    table.style.verticalAlign = makeEm(offset - totalHeight);
++    table.height = offset;
++    table.depth = totalHeight - offset;
++    return table;
++}
++
+ const htmlBuilder: HtmlBuilder<"array"> = function(group, options) {
+     let r;
+     let c;
+@@ -337,9 +512,7 @@ const htmlBuilder: HtmlBuilder<"array"> = function(group, options) {
+         let height = arstrutHeight; // \@array adds an \@arstrut
+         let depth = arstrutDepth;   // to each tow (via the template)
+ 
+-        if (nc < inrow.length) {
+-            nc = inrow.length;
+-        }
++        nc = Math.max(nc, rowWidth(inrow, group.columnSpans?.[r]));
+ 
+         const outrow: Outrow = (new Array(inrow.length) as any);
+         for (c = 0; c < inrow.length; ++c) {
+@@ -417,100 +590,105 @@ const htmlBuilder: HtmlBuilder<"array"> = function(group, options) {
+         }
+     }
+ 
+-    for (c = 0, colDescrNum = 0;
+-         // Continue while either there are more columns or more column
+-         // descriptions, so trailing separators don't get lost.
+-         c < nc || colDescrNum < colDescriptions.length;
+-         ++c, ++colDescrNum) {
+-        let colDescr: AlignSpec | undefined = colDescriptions[colDescrNum];
+-
+-        let firstSeparator = true;
+-        while (colDescr?.type === "separator") {
+-            // If there is more than one separator in a row, add a space
+-            // between them.
+-            if (!firstSeparator) {
+-                colSep = makeSpan(["arraycolsep"], []);
+-                colSep.style.width =
+-                    makeEm(options.fontMetrics().doubleRuleSep);
+-                cols.push(colSep);
+-            }
++    let tableBody: HtmlDomNode;
++    if (group.columnSpans) {
++        tableBody = buildSpannedTable(group, options, body, nc, arraycolsep,
++            ruleThickness, totalHeight, offset);
++    } else {
++        for (c = 0, colDescrNum = 0;
++             // Continue while either there are more columns or more column
++             // descriptions, so trailing separators don't get lost.
++             c < nc || colDescrNum < colDescriptions.length;
++             ++c, ++colDescrNum) {
++            let colDescr: AlignSpec | undefined = colDescriptions[colDescrNum];
++
++            let firstSeparator = true;
++            while (colDescr?.type === "separator") {
++                // If there is more than one separator in a row, add a space
++                // between them.
++                if (!firstSeparator) {
++                    colSep = makeSpan(["arraycolsep"], []);
++                    colSep.style.width =
++                        makeEm(options.fontMetrics().doubleRuleSep);
++                    cols.push(colSep);
++                }
+ 
+-            if (colDescr.separator === "|" || colDescr.separator === ":") {
+-                const lineType = colDescr.separator === "|" ? "solid" : "dashed";
+-                const separator = makeSpan(["vertical-separator"], [], options);
+-                separator.style.height = makeEm(totalHeight);
+-                separator.style.borderRightWidth = makeEm(ruleThickness);
+-                separator.style.borderRightStyle = lineType;
+-                separator.style.margin = `0 ${makeEm(-ruleThickness / 2)}`;
+-                const shift = totalHeight - offset;
+-                if (shift) {
+-                    separator.style.verticalAlign = makeEm(-shift);
++                if (colDescr.separator === "|" || colDescr.separator === ":") {
++                    const lineType = colDescr.separator === "|" ? "solid" : "dashed";
++                    const separator = makeSpan(["vertical-separator"], [], options);
++                    separator.style.height = makeEm(totalHeight);
++                    separator.style.borderRightWidth = makeEm(ruleThickness);
++                    separator.style.borderRightStyle = lineType;
++                    separator.style.margin = `0 ${makeEm(-ruleThickness / 2)}`;
++                    const shift = totalHeight - offset;
++                    if (shift) {
++                        separator.style.verticalAlign = makeEm(-shift);
++                    }
++
++                    cols.push(separator);
++                } else {
++                    throw new ParseError(
++                        "Invalid separator type: " + colDescr.separator);
+                 }
+ 
+-                cols.push(separator);
+-            } else {
+-                throw new ParseError(
+-                    "Invalid separator type: " + colDescr.separator);
++                colDescrNum++;
++                colDescr = colDescriptions[colDescrNum];
++                firstSeparator = false;
+             }
+ 
+-            colDescrNum++;
+-            colDescr = colDescriptions[colDescrNum];
+-            firstSeparator = false;
+-        }
+-
+-        if (c >= nc) {
+-            continue;
+-        }
++            if (c >= nc) {
++                continue;
++            }
+ 
+-        let sepwidth;
+-        if (c > 0 || group.hskipBeforeAndAfter) {
+-            sepwidth = colDescr?.pregap ?? arraycolsep;
+-            if (sepwidth !== 0) {
+-                colSep = makeSpan(["arraycolsep"], []);
+-                colSep.style.width = makeEm(sepwidth);
+-                cols.push(colSep);
++            let sepwidth;
++            if (c > 0 || group.hskipBeforeAndAfter) {
++                sepwidth = colDescr?.pregap ?? arraycolsep;
++                if (sepwidth !== 0) {
++                    colSep = makeSpan(["arraycolsep"], []);
++                    colSep.style.width = makeEm(sepwidth);
++                    cols.push(colSep);
++                }
+             }
+-        }
+ 
+-        const colElems: Array<{
+-            type: "elem";
+-            elem: HtmlDomNode;
+-            shift: number;
+-        }> = [];
+-        for (r = 0; r < nr; ++r) {
+-            const row = body[r];
+-            const elem = row[c];
+-            if (!elem) {
+-                continue;
++            const colElems: Array<{
++                type: "elem";
++                elem: HtmlDomNode;
++                shift: number;
++            }> = [];
++            for (r = 0; r < nr; ++r) {
++                const row = body[r];
++                const elem = row[c];
++                if (!elem) {
++                    continue;
++                }
++                const shift = row.pos - offset;
++                elem.depth = row.depth;
++                elem.height = row.height;
++                colElems.push({type: "elem", elem: elem, shift: shift});
+             }
+-            const shift = row.pos - offset;
+-            elem.depth = row.depth;
+-            elem.height = row.height;
+-            colElems.push({type: "elem", elem: elem, shift: shift});
+-        }
+ 
+-        const colVList = makeVList({
+-            positionType: "individualShift",
+-            children: colElems,
+-        }, options);
+-        const colSpan = makeSpan(
+-            ["col-align-" + (colDescr?.align || "c")],
+-            [colVList],
+-        );
+-        cols.push(colSpan);
+-
+-        if (c < nc - 1 || group.hskipBeforeAndAfter) {
+-            sepwidth = colDescr?.postgap ?? arraycolsep;
+-            if (sepwidth !== 0) {
+-                colSep = makeSpan(["arraycolsep"], []);
+-                colSep.style.width = makeEm(sepwidth);
+-                cols.push(colSep);
++            const colVList = makeVList({
++                positionType: "individualShift",
++                children: colElems,
++            }, options);
++            const colSpan = makeSpan(
++                ["col-align-" + (colDescr?.align || "c")],
++                [colVList],
++            );
++            cols.push(colSpan);
++
++            if (c < nc - 1 || group.hskipBeforeAndAfter) {
++                sepwidth = colDescr?.postgap ?? arraycolsep;
++                if (sepwidth !== 0) {
++                    colSep = makeSpan(["arraycolsep"], []);
++                    colSep.style.width = makeEm(sepwidth);
++                    cols.push(colSep);
++                }
+             }
+         }
++        tableBody = makeSpan(["mtable"], cols);
+     }
+ 
+-    let tableBody: HtmlDomNode = makeSpan(["mtable"], cols);
+-
+     // Add \hline(s), if any.
+     if (hlines.length > 0) {
+         const line = makeLineSpan("hline", options, ruleThickness);
+@@ -558,8 +736,13 @@ const mathmlBuilder: MathMLBuilder<"array"> = function(group, options) {
+         const rw = group.body[i];
+         const row = [];
+         for (let j = 0; j < rw.length; j++) {
+-            row.push(new MathNode("mtd",
+-                [mml.buildGroup(rw[j], options)]));
++            const cell = new MathNode("mtd", [mml.buildGroup(rw[j], options)]);
++            const span = group.columnSpans?.[i]?.[j];
++            if (span) {
++                cell.setAttribute("columnspan", String(span.count));
++                cell.setAttribute("columnalign", alignMap[span.align].trim());
++            }
++            row.push(cell);
+         }
+         if (group.tags && group.tags[i]) {
+             row.unshift(glue);
+@@ -705,6 +888,7 @@ const alignedHandler = function(context: EnvContextLike, args: AnyParseNode[]) {
+             autoTag: isSplit ? undefined : getAutoTag(context.envName),
+             emptySingleRow: true,
+             colSeparationType: separationType,
++            multicolumnEnv: context.envName,
+             maxNumCols: isSplit ? 2 : undefined,
+             leqno: context.parser.settings.leqno,
+         },
+@@ -737,23 +921,30 @@ const alignedHandler = function(context: EnvContextLike, args: AnyParseNode[]) {
+         numCols = numMaths * 2;
+     }
+     const isAligned = !numCols;
+-    res.body.forEach(function(row) {
+-        for (let i = 1; i < row.length; i += 2) {
++    res.body.forEach(function(row, r) {
++        let column = 0;
++        for (let i = 0; i < row.length; i++) {
++            const span = res.columnSpans?.[r]?.[i];
++            const addEmptyGroup = !span && column % 2 === 1;
++            column += span?.count ?? 1;
++            if (!addEmptyGroup) {
++                continue;
++            }
+             // Modify ordgroup node within styling node
+             const styling = assertNodeType(row[i], "styling");
+             const ordgroup = assertNodeType(styling.body[0], "ordgroup");
+             ordgroup.body.unshift(emptyGroup);
+         }
+         if (!isAligned) { // Case 1
+-            const curMaths = row.length / 2;
++            const curMaths = column / 2;
+             if (numMaths < curMaths) {
+                 throw new ParseError(
+                     "Too many math in a row: " +
+                     `expected ${numMaths}, but got ${curMaths}`,
+                     row[0]);
+             }
+-        } else if (numCols < row.length) { // Case 2
+-            numCols = row.length;
++        } else if (numCols < column) { // Case 2
++            numCols = column;
+         }
+     });
+ 
+@@ -822,6 +1013,7 @@ defineEnvironment({
+             cols,
+             hskipBeforeAndAfter: true, // \@preamble in lttab.dtx
+             maxNumCols: cols.length,
++            multicolumnEnv: context.envName,
+         };
+         return parseArray(context.parser, res, dCellStyle(context.envName));
+     },
+@@ -866,6 +1058,7 @@ defineEnvironment({
+         const payload: Parameters<typeof parseArray>[1] = {
+             hskipBeforeAndAfter: false,
+             cols: [{type: "align", align: colAlign}],
++            multicolumnEnv: context.envName,
+         };
+         if (context.envName.charAt(context.envName.length - 1) === "*") {
+             // It's one of the mathtools starred functions.
+@@ -889,7 +1082,7 @@ defineEnvironment({
+         const res: ParseNode<"array"> =
+             parseArray(context.parser, payload, dCellStyle(context.envName));
+         // Populate cols with the correct number of column alignment specs.
+-        const numCols = Math.max(0, ...res.body.map(row => row.length));
++        const numCols = Math.max(0, ...res.body.map((row, r) => rowWidth(row, res.columnSpans?.[r])));
+         res.cols = new Array(numCols).fill(
+             {type: "align", align: colAlign}
+         );
+@@ -913,7 +1106,10 @@ defineEnvironment({
+         numArgs: 0,
+     },
+     handler(context) {
+-        const payload: Parameters<typeof parseArray>[1] = {arraystretch: 0.5};
++        const payload: Parameters<typeof parseArray>[1] = {
++            arraystretch: 0.5,
++            multicolumnEnv: context.envName,
++        };
+         const res = parseArray(context.parser, payload, "script");
+         res.colSeparationType = "small";
+         return res;
+@@ -983,6 +1179,7 @@ defineEnvironment({
+     handler(context) {
+         const payload: Parameters<typeof parseArray>[1] = {
+             arraystretch: 1.2,
++            multicolumnEnv: context.envName,
+             cols: [{
+                 type: "align",
+                 align: "l",
+diff --git a/src/parseNode.ts b/src/parseNode.ts
+index b334b32c..0ab4249d 100644
+--- a/src/parseNode.ts
++++ b/src/parseNode.ts
+@@ -1,6 +1,6 @@
+ import {NON_ATOMS} from "./symbols";
+ import type SourceLocation from "./SourceLocation";
+-import type {AlignSpec, ColSeparationType} from "./environments/array";
++import type {AlignSpec, ColumnSpan, ColSeparationType} from "./environments/array";
+ import type {Atom} from "./symbols";
+ import type {Mode, StyleStr} from "./types";
+ import type {Token} from "./Token";
+@@ -33,6 +33,7 @@ type ParseNodeTypes = {
+         hskipBeforeAndAfter?: boolean;
+         addJot?: boolean;
+         cols?: AlignSpec[];
++        columnSpans?: (ColumnSpan | undefined)[][];
+         arraystretch: number;
+         body: AnyParseNode[][];
+         // List of rows in the (2D) array.
+diff --git a/src/styles/katex.scss b/src/styles/katex.scss
+index cfe74778..c50c309f 100644
+--- a/src/styles/katex.scss
++++ b/src/styles/katex.scss
+@@ -455,6 +455,32 @@ $display-margin: 1em 0 !default;
+         }
+     }
+ 
++    .mtable-grid-wrapper {
++        display: inline-block;
++    }
++
++    .mtable-spanned {
++        display: grid;
++        grid-template-rows: minmax(0, 1fr);
++        align-items: start;
++
++        > .array-grid-cell,
++        > .array-grid-rule {
++            grid-row: 1;
++            position: relative;
++        }
++
++        > .array-grid-rule {
++            justify-self: center;
++            line-height: 0;
++            white-space: nowrap;
++        }
++
++        .array-grid-l { text-align: left; }
++        .array-grid-c { text-align: center; }
++        .array-grid-r { text-align: right; }
++    }
++
+     .svg-align {
+         text-align: left;
+     }
+diff --git a/test/katex-spec.ts b/test/katex-spec.ts
+index f4443e8b..03fbbbaa 100644
+--- a/test/katex-spec.ts
++++ b/test/katex-spec.ts
+@@ -41,6 +41,48 @@ describe("A parser", function() {
+     });
+ });
+ 
++describe("Multicolumn cells", () => {
++    const render = (tex: string) => katexOrig.renderToString(tex, {output: "html"});
++
++    it.each(["array", "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix",
++        "Vmatrix", "cases", "rcases", "aligned", "smallmatrix"])(
++        "supports spans in %s", (env: string) => {
++            const spec = env === "array" ? "{ll}" : "";
++            const markup = render(`\\begin{${env}}${spec}\\multicolumn{2}{r}{x}\\\\a&b\\end{${env}}`);
++            expect(markup).toContain('array-grid-cell array-grid-r');
++        });
++
++    it.each(["0", "-1", "1.5", "1e2", "3", ""])("rejects count %s", (count: string) => {
++        expect(() => render(`\\begin{array}{|c|c|}\\multicolumn{${count}}{c}{x}\\end{array}`)).toThrow(ParseError);
++    });
++
++    it.each(["", "|", "lc", "c:c", "x"])("rejects alignment %s", (align: string) => {
++        expect(() => render(`\\begin{matrix}\\multicolumn{1}{${align}}{x}\\end{matrix}`)).toThrow(ParseError);
++    });
++
++    it.each([
++        String.raw`\multicolumn{1}{c}{x}`,
++        String.raw`\begin{matrix*}\multicolumn{1}{c}{x}\end{matrix*}`,
++        String.raw`\begin{matrix}x+\multicolumn{1}{c}{x}\end{matrix}`,
++        String.raw`\begin{array}{|c|c|}x&\multicolumn{2}{c}{y}\end{array}`,
++        String.raw`\begin{cases}x&\multicolumn{2}{c}{y}\end{cases}`,
++    ])("rejects invalid placement: %s", (tex: string) => {
++        expect(() => render(tex)).toThrow(ParseError);
++    });
++
++    it("supports nested arrays and adjacent spans without doubling their shared rule", () => {
++        const markup = render(String.raw`\begin{array}{cc}\multicolumn{1}{r|}{\begin{matrix}\multicolumn{2}{c}{x}\end{matrix}}&\multicolumn{1}{|l}{y}\end{array}`);
++        expect(markup.match(/mtable-spanned/g)).toHaveLength(2);
++        expect(markup.match(/vertical-separator/g)).toHaveLength(1);
++    });
++
++    it("suppresses internal rules on the spanned row only", () => {
++        const markup = render(String.raw`\begin{array}{|l|l|}\multicolumn{2}{|c|}{x}\\a&b\end{array}`);
++        expect(markup.match(/vertical-separator/g)).toHaveLength(5);
++        expect(markup.match(/array-grid-rule" style="grid-column:3;/g)).toHaveLength(1);
++    });
++});
++
+ describe("An ord parser", function() {
+     const expression = "1234|/@.\"`abcdefgzABCDEFGZ";
+ 
+diff --git a/test/mathml-spec.ts b/test/mathml-spec.ts
+index e3799ddf..f5ae4dae 100644
+--- a/test/mathml-spec.ts
++++ b/test/mathml-spec.ts
+@@ -29,6 +29,12 @@ const getMathML = function(expr: any, settings: any = new Settings()) {
+ };
+ 
+ describe("A MathML builder", function() {
++    it("sets cell-local alignment and emits no placeholder for a spanned column", () => {
++        const markup = getMathML(String.raw`\begin{array}{lll}\multicolumn{2}{r}{x}&\multicolumn{1}{c}{y}\\a&b&c\end{array}`);
++        expect(markup).toContain('<mtd columnspan="2" columnalign="right">');
++        expect(markup).toContain('<mtd columnspan="1" columnalign="center">');
++        expect(markup.match(/<mtd\b/g)).toHaveLength(5);
++    });
+     it('should generate the right types of nodes', () => {
+         expect(getMathML("\\sin{x}+1\\;\\text{a}")).toMatchSnapshot();
+     });

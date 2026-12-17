@@ -1,0 +1,26 @@
+{
+  "task": "arktype-json-schema-refs-dependencies",
+  "model": "branch-solo",
+  "label": "branch-solo",
+  "patch_bytes": 42728,
+  "patch_sha256": "98023d9e1bdd5dd5cc7219295bcbee66eaaf86078021f16a8c063f8fdd2aa66b",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh771gpr8crkjsnt9pj81bafgs8229em-v1.1",
+  "prepare_tail": "es touched by test.patch\n[verifier] Applying test.patch\n[verifier] base mocha rc=0\n[verifier] new mocha rc=2\n[verifier] ===== FAILURES (2) =====\n[verifier] \u2717 [f2p] dependent $ref: deep recursive $defs + nested property assertions\n[verifier] \u2717 [f2p] dependent $ref: supports recursive $defs references",
+  "verify_rc": 0,
+  "verify_tail": "ows')\n[verifier] \u2717 [f2p] dependent $ref: supports recursive $defs references\n    TypeError Cannot read properties of undefined (reading 'allows')\nP2P 1679/1679 pass 0 fail; F2P 23/25 pass 2 fail; PARTIAL 0.9988262910798122; BINARY 0\n[verifier] reward.json={\"reward\": 0, \"f2p_total\": 25, \"f2p_passed\": 23, \"p2p_total\": 1679, \"p2p_passed\": 1679, \"f2p\": 0.92, \"p2p\": 1.0, \"partial\": 0.9988262910798122}\n",
+  "reward": {
+    "reward": 0,
+    "f2p_total": 25,
+    "f2p_passed": 23,
+    "p2p_total": 1679,
+    "p2p_passed": 1679,
+    "f2p": 0.92,
+    "p2p": 1.0,
+    "partial": 0.9988262910798122
+  },
+  "pass_": false,
+  "f2p": 0.92,
+  "p2p": 1.0,
+  "partial": 0.9988262910798122,
+  "apply_failed": false
+}

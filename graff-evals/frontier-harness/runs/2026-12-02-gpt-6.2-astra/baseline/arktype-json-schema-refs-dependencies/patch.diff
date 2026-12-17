@@ -1,0 +1,1105 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 00000000..0967ef42
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/ark/json-schema/__tests__/conditional.test.ts b/ark/json-schema/__tests__/conditional.test.ts
+new file mode 100644
+index 00000000..a7297ee0
+--- /dev/null
++++ b/ark/json-schema/__tests__/conditional.test.ts
+@@ -0,0 +1,99 @@
++import { attest, contextualize } from "@ark/attest"
++import { jsonSchemaToType } from "@ark/json-schema"
++
++contextualize(() => {
++	it("combines legacy and modern dependencies on own-key presence", () => {
++		const validator = jsonSchemaToType({
++			dependencies: { a: ["b"], legacy: { required: ["c"] } },
++			dependentRequired: { b: ["c"] },
++			dependentSchemas: { c: { $ref: "#/$defs/Check" } },
++			$defs: { Check: { required: ["d"] } }
++		})
++		attest(validator.allows({})).equals(true)
++		attest(validator.allows(Object.create({ a: true }))).equals(true)
++		attest(validator.allows({ a: false })).equals(false)
++		attest(validator.allows({ a: false, b: 0 })).equals(false)
++		attest(validator.allows({ legacy: null })).equals(false)
++		attest(validator.allows({ c: null })).equals(false)
++		attest(validator.allows({ a: false, b: 0, c: null, d: false })).equals(true)
++	})
++
++	it("selects branches silently, with references and nested scalar conditions", () => {
++		const validator = jsonSchemaToType({
++			if: { $ref: "#/$defs/Text" },
++			then: { $ref: "#/$defs/TextBranch" },
++			else: { $ref: "#/$defs/Number" },
++			$defs: {
++				Text: { type: "string" },
++				TextBranch: { if: { const: "bad" }, then: false, else: true },
++				Number: { type: "number" }
++			}
++		})
++		attest(validator.allows("good")).equals(true)
++		attest(validator.allows("bad")).equals(false)
++		attest(validator(1)).equals(1)
++		attest(validator.allows(null)).equals(false)
++	})
++
++	it("chains conditions alongside object constraints", () => {
++		const validator = jsonSchemaToType({
++			type: "object",
++			properties: { kind: { type: "number" } },
++			allOf: [
++				{ if: { required: ["kind"] }, then: { required: ["detail"] } },
++				{
++					if: false,
++					then: false,
++					else: { properties: { detail: { type: "string" } } }
++				}
++			]
++		})
++		attest(validator.allows({})).equals(true)
++		attest(validator.allows({ kind: 0, detail: "yes" })).equals(true)
++		attest(validator.allows({ kind: 0 })).equals(false)
++		attest(validator.allows({ kind: 0, detail: null })).equals(false)
++		attest(validator.allows({ kind: "bad", detail: "yes" })).equals(false)
++		attest(jsonSchemaToType({ if: true, then: false }).allows(0)).equals(false)
++		attest(jsonSchemaToType({ if: false }).allows(0)).equals(true)
++		attest(jsonSchemaToType({ then: false, else: false }).allows(0)).equals(
++			true
++		)
++	})
++
++	it("resolves recursive anyOf branches through local definitions", () => {
++		const validator = jsonSchemaToType({
++			$ref: "#/$defs/List",
++			$defs: {
++				List: { anyOf: [{ type: "null" }, { $ref: "#/$defs/Link" }] },
++				Link: {
++					properties: { next: { $ref: "#/$defs/List" } },
++					required: ["next"]
++				}
++			}
++		})
++		attest(validator.allows({ next: { next: null } })).equals(true)
++		attest(validator.allows({ next: { next: 1 } })).equals(false)
++		attest(validator.allows({ next: {} })).equals(false)
++	})
++
++	it("reports unsupported and unresolved references exactly", () => {
++		attest(() => jsonSchemaToType({ $ref: "#/$defs/A/nested" })).throws(
++			"Only local $ref values of the form #/$defs/<name> are supported"
++		)
++		attest(() => jsonSchemaToType({ $ref: "#/$defs/NonExistentDef" })).throws(
++			'Unable to resolve $ref "#/$defs/NonExistentDef" from root $defs'
++		)
++	})
++
++	it("compares enum objects and arrays structurally", () => {
++		const validator = jsonSchemaToType({
++			enum: [{ a: [1, 2], b: null }, ["x"], false]
++		})
++		attest(validator.allows({ b: null, a: [1, 2] })).equals(true)
++		attest(validator.allows({ b: null, a: [2, 1] })).equals(false)
++		attest(validator.allows({ b: null, a: [1, 2], c: 0 })).equals(false)
++		attest(validator.allows(["x"])).equals(true)
++		attest(validator.allows({ 0: "x" })).equals(false)
++		attest(validator.allows(false)).equals(true)
++	})
++})
+diff --git a/ark/json-schema/array.ts b/ark/json-schema/array.ts
+index 4455638b..29e1754d 100644
+--- a/ark/json-schema/array.ts
++++ b/ark/json-schema/array.ts
+@@ -6,12 +6,12 @@ import {
+ 	type Traversal
+ } from "@ark/schema"
+ import { printable, throwParseError } from "@ark/util"
+-import { type, type JsonSchema, type Out, type Type } from "arktype"
++import { type, type JsonSchema, type Type } from "arktype"
+ import {
+ 	writeJsonSchemaArrayAdditionalItemsAndItemsAndPrefixItemsMessage,
+ 	writeJsonSchemaArrayNonArrayItemsAndAdditionalItemsMessage
+ } from "./errors.ts"
+-import { jsonSchemaToType } from "./json.ts"
++import type { ParseJsonSchema } from "./json.ts"
+ import { JsonSchemaScope } from "./scope.ts"
+ 
+ const deepNormalize = (data: unknown): unknown =>
+@@ -62,77 +62,79 @@ const arrayContainsItemMatchingSchema = (schema: Type) => {
+ 	return jsonSchemaArrayContainsValidator
+ }
+ 
+-export const parseArrayJsonSchema: Type<
+-	(In: JsonSchema.Array) => Out<Type<unknown[], {}>>,
+-	any
+-> = JsonSchemaScope.ArraySchema.pipe(jsonSchema => {
+-	const arktypeArraySchema: Intersection.Schema<Array<unknown>> = {
+-		proto: "Array"
+-	}
+-
+-	let itemsIsPrefixItems = false
+-	if ("prefixItems" in jsonSchema) {
+-		if ("items" in jsonSchema) {
+-			if ("additionalItems" in jsonSchema) {
+-				throwParseError(
+-					writeJsonSchemaArrayAdditionalItemsAndItemsAndPrefixItemsMessage()
+-				)
+-			} else jsonSchema.additionalItems = jsonSchema.items
++export const parseArrayJsonSchema = (
++	schema: JsonSchema.Array,
++	parse: ParseJsonSchema
++): Type =>
++	JsonSchemaScope.ArraySchema.pipe(input => {
++		const jsonSchema = { ...input }
++		const arktypeArraySchema: Intersection.Schema<Array<unknown>> = {
++			proto: "Array"
+ 		}
+-		jsonSchema.items = jsonSchema.prefixItems
+-		itemsIsPrefixItems = true
+-	}
+ 
+-	if ("items" in jsonSchema) {
+-		if (Array.isArray(jsonSchema.items)) {
+-			arktypeArraySchema.sequence = {
+-				prefix: jsonSchema.items.map(item => jsonSchemaToType(item).internal)
++		let itemsIsPrefixItems = false
++		if ("prefixItems" in jsonSchema) {
++			if ("items" in jsonSchema) {
++				if ("additionalItems" in jsonSchema) {
++					throwParseError(
++						writeJsonSchemaArrayAdditionalItemsAndItemsAndPrefixItemsMessage()
++					)
++				} else jsonSchema.additionalItems = jsonSchema.items
+ 			}
++			jsonSchema.items = jsonSchema.prefixItems
++			itemsIsPrefixItems = true
++		}
+ 
+-			if ("additionalItems" in jsonSchema) {
+-				if (jsonSchema.additionalItems !== false) {
++		if ("items" in jsonSchema) {
++			if (Array.isArray(jsonSchema.items)) {
++				arktypeArraySchema.sequence = {
++					prefix: jsonSchema.items.map(item => parse(item).internal)
++				}
++
++				if ("additionalItems" in jsonSchema) {
++					if (jsonSchema.additionalItems !== false) {
++						arktypeArraySchema.sequence = {
++							...arktypeArraySchema.sequence,
++							variadic: parse(jsonSchema.additionalItems).internal
++						}
++					}
++				} else if (itemsIsPrefixItems) {
+ 					arktypeArraySchema.sequence = {
+ 						...arktypeArraySchema.sequence,
+-						variadic: jsonSchemaToType(jsonSchema.additionalItems).internal
++						variadic: type.unknown.internal
+ 					}
+ 				}
+-			} else if (itemsIsPrefixItems) {
++			} else {
++				if ("additionalItems" in jsonSchema) {
++					throwParseError(
++						writeJsonSchemaArrayNonArrayItemsAndAdditionalItemsMessage()
++					)
++				}
+ 				arktypeArraySchema.sequence = {
+-					...arktypeArraySchema.sequence,
+-					variadic: type.unknown.internal
++					variadic: parse(jsonSchema.items).internal
+ 				}
+ 			}
+-		} else {
+-			if ("additionalItems" in jsonSchema) {
+-				throwParseError(
+-					writeJsonSchemaArrayNonArrayItemsAndAdditionalItemsMessage()
+-				)
+-			}
++		} else if ("additionalItems" in jsonSchema) {
+ 			arktypeArraySchema.sequence = {
+-				variadic: jsonSchemaToType(jsonSchema.items).internal
++				variadic: parse(jsonSchema.additionalItems).internal
+ 			}
+ 		}
+-	} else if ("additionalItems" in jsonSchema) {
+-		arktypeArraySchema.sequence = {
+-			variadic: jsonSchemaToType(jsonSchema.additionalItems).internal
+-		}
+-	}
+ 
+-	if ("maxItems" in jsonSchema)
+-		arktypeArraySchema.maxLength = jsonSchema.maxItems
+-	if ("minItems" in jsonSchema)
+-		arktypeArraySchema.minLength = jsonSchema.minItems
++		if ("maxItems" in jsonSchema)
++			arktypeArraySchema.maxLength = jsonSchema.maxItems
++		if ("minItems" in jsonSchema)
++			arktypeArraySchema.minLength = jsonSchema.minItems
+ 
+-	const predicates: Predicate.Schema[] = []
+-	if ("uniqueItems" in jsonSchema && jsonSchema.uniqueItems === true)
+-		predicates.push(jsonSchemaArrayUniqueItemsValidator)
++		const predicates: Predicate.Schema[] = []
++		if ("uniqueItems" in jsonSchema && jsonSchema.uniqueItems === true)
++			predicates.push(jsonSchemaArrayUniqueItemsValidator)
+ 
+-	if ("contains" in jsonSchema) {
+-		const parsedContainsJsonSchema = jsonSchemaToType(jsonSchema.contains)
+-		predicates.push(arrayContainsItemMatchingSchema(parsedContainsJsonSchema))
+-	}
++		if ("contains" in jsonSchema) {
++			const parsedContainsJsonSchema = parse(jsonSchema.contains)
++			predicates.push(arrayContainsItemMatchingSchema(parsedContainsJsonSchema))
++		}
+ 
+-	if (predicates.length > 0) arktypeArraySchema.predicate = predicates
++		if (predicates.length > 0) arktypeArraySchema.predicate = predicates
+ 
+-	return rootSchema(arktypeArraySchema) as never
+-})
++		return rootSchema(arktypeArraySchema) as never
++	}).assert(schema)
+diff --git a/ark/json-schema/common.ts b/ark/json-schema/common.ts
+index 9f791550..1580ea76 100644
+--- a/ark/json-schema/common.ts
++++ b/ark/json-schema/common.ts
+@@ -2,6 +2,33 @@ import { throwParseError } from "@ark/util"
+ import { type JsonSchema, type Type, type } from "arktype"
+ import { writeJsonSchemaCommonConstAndEnumMessage } from "./errors.ts"
+ 
++const jsonEquals = (left: unknown, right: unknown): boolean => {
++	if (left === right) return true
++	if (
++		left === null ||
++		right === null ||
++		typeof left !== "object" ||
++		typeof right !== "object"
++	)
++		return false
++	if (Array.isArray(left))
++		return (
++			Array.isArray(right) &&
++			left.length === right.length &&
++			left.every((value, i) => jsonEquals(value, right[i]))
++		)
++	if (Array.isArray(right)) return false
++	const entries = Object.entries(left)
++	return (
++		entries.length === Object.keys(right).length &&
++		entries.every(
++			([key, value]) =>
++				Object.prototype.hasOwnProperty.call(right, key) &&
++				jsonEquals(value, right[key as keyof typeof right])
++		)
++	)
++}
++
+ export const parseCommonJsonSchema = (
+ 	jsonSchema: JsonSchema
+ ): Type | undefined => {
+@@ -12,5 +39,12 @@ export const parseCommonJsonSchema = (
+ 		return type.unit(jsonSchema.const)
+ 	}
+ 
+-	if ("enum" in jsonSchema) return type.enumerated(jsonSchema.enum)
++	if ("enum" in jsonSchema) {
++		const values = jsonSchema.enum
++		return values.some(value => value !== null && typeof value === "object") ?
++				type.unknown.narrow(data =>
++					values.some(value => jsonEquals(value, data))
++				)
++			:	type.enumerated(values)
++	}
+ }
+diff --git a/ark/json-schema/composition.ts b/ark/json-schema/composition.ts
+index 7eddb25c..d420f4e3 100644
+--- a/ark/json-schema/composition.ts
++++ b/ark/json-schema/composition.ts
+@@ -1,22 +1,29 @@
+ import type { Traversal } from "@ark/schema"
+ import { printable } from "@ark/util"
+ import { type, type JsonSchema, type Type } from "arktype"
+-import { jsonSchemaToType } from "./json.ts"
++import type { ParseJsonSchema } from "./json.ts"
+ 
+-const parseAllOfJsonSchema = (jsonSchemas: readonly JsonSchema[]): Type =>
++const parseAllOfJsonSchema = (
++	jsonSchemas: readonly JsonSchema.Branch[],
++	parse: ParseJsonSchema
++): Type =>
+ 	jsonSchemas
+-		.map(jsonSchema => jsonSchemaToType(jsonSchema))
+-		.reduce((acc, validator) => acc.and(validator))
++		.map(jsonSchema => parse(jsonSchema))
++		.reduce((acc, validator) => acc.and(validator), type.unknown as Type)
+ 
+ export const parseAnyOfJsonSchema = (
+-	jsonSchemas: readonly JsonSchema[]
++	jsonSchemas: readonly JsonSchema.Branch[],
++	parse: ParseJsonSchema
+ ): Type =>
+ 	jsonSchemas
+-		.map(jsonSchema => jsonSchemaToType(jsonSchema))
+-		.reduce((acc, validator) => acc.or(validator))
++		.map(jsonSchema => parse(jsonSchema))
++		.reduce((acc, validator) => acc.or(validator), type.never as Type)
+ 
+-const parseNotJsonSchema = (jsonSchema: JsonSchema): Type => {
+-	const inner = jsonSchemaToType(jsonSchema)
++const parseNotJsonSchema = (
++	jsonSchema: JsonSchema.Branch,
++	parse: ParseJsonSchema
++): Type => {
++	const inner = parse(jsonSchema)
+ 
+ 	const jsonSchemaNotValidator = (data: unknown, ctx: Traversal) =>
+ 		inner.allows(data) ?
+@@ -28,10 +35,11 @@ const parseNotJsonSchema = (jsonSchema: JsonSchema): Type => {
+ 	return type.unknown.narrow(jsonSchemaNotValidator)
+ }
+ 
+-const parseOneOfJsonSchema = (jsonSchemas: readonly JsonSchema[]): Type => {
+-	const oneOfValidators = jsonSchemas.map(nestedSchema =>
+-		jsonSchemaToType(nestedSchema)
+-	)
++const parseOneOfJsonSchema = (
++	jsonSchemas: readonly JsonSchema.Branch[],
++	parse: ParseJsonSchema
++): Type => {
++	const oneOfValidators = jsonSchemas.map(nestedSchema => parse(nestedSchema))
+ 	const oneOfValidatorsDescriptions = oneOfValidators.map(
+ 		validator => `○ ${validator.description}`
+ 	)
+@@ -56,10 +64,38 @@ const parseOneOfJsonSchema = (jsonSchemas: readonly JsonSchema[]): Type => {
+ }
+ 
+ export const parseCompositionJsonSchema = (
+-	jsonSchema: JsonSchema
+-): Type | undefined => {
+-	if ("allOf" in jsonSchema) return parseAllOfJsonSchema(jsonSchema.allOf)
+-	if ("anyOf" in jsonSchema) return parseAnyOfJsonSchema(jsonSchema.anyOf)
+-	if ("not" in jsonSchema) return parseNotJsonSchema(jsonSchema.not)
+-	if ("oneOf" in jsonSchema) return parseOneOfJsonSchema(jsonSchema.oneOf)
++	jsonSchema: JsonSchema,
++	parse: ParseJsonSchema
++): Type[] => {
++	const validators: Type[] = []
++	if ("allOf" in jsonSchema)
++		validators.push(parseAllOfJsonSchema(jsonSchema.allOf, parse))
++	if ("anyOf" in jsonSchema)
++		validators.push(parseAnyOfJsonSchema(jsonSchema.anyOf, parse))
++	if ("not" in jsonSchema)
++		validators.push(parseNotJsonSchema(jsonSchema.not, parse))
++	if ("oneOf" in jsonSchema)
++		validators.push(parseOneOfJsonSchema(jsonSchema.oneOf, parse))
++
++	if (
++		jsonSchema.if !== undefined &&
++		(jsonSchema.then !== undefined || jsonSchema.else !== undefined)
++	) {
++		const condition = parse(jsonSchema.if)
++		const then =
++			jsonSchema.then === undefined ? undefined : parse(jsonSchema.then)
++		const otherwise =
++			jsonSchema.else === undefined ? undefined : parse(jsonSchema.else)
++		validators.push(
++			type.unknown.narrow((data, ctx) => {
++				const branch = condition.allows(data) ? then : otherwise
++				return (
++					branch === undefined ||
++					branch.allows(data) ||
++					ctx.reject({ expected: branch.description })
++				)
++			})
++		)
++	}
++	return validators
+ }
+diff --git a/ark/json-schema/json.ts b/ark/json-schema/json.ts
+index 87764c7f..9fa2fbd8 100644
+--- a/ark/json-schema/json.ts
++++ b/ark/json-schema/json.ts
+@@ -1,6 +1,6 @@
+ import { describeBranches, type JsonSchemaOrBoolean } from "@ark/schema"
+-import { printable, throwParseError } from "@ark/util"
+-import { type, type JsonSchema } from "arktype"
++import { isArray, printable, throwParseError } from "@ark/util"
++import { type, type JsonSchema, type Type } from "arktype"
+ import { parseArrayJsonSchema } from "./array.ts"
+ import { parseCommonJsonSchema } from "./common.ts"
+ import {
+@@ -13,82 +13,145 @@ import {
+ } from "./errors.ts"
+ import { parseNumberJsonSchema } from "./number.ts"
+ import { parseObjectJsonSchema } from "./object.ts"
+-import { JsonSchemaScope } from "./scope.ts"
+ import { parseStringJsonSchema } from "./string.ts"
+ 
+-const jsonSchemaTypeMatcher = type.match
+-	.in<Extract<JsonSchema, { type?: unknown }>>()
+-	.at("type")
+-	.match({
+-		"unknown[]": jsonSchema =>
+-			parseCompositionJsonSchema({
+-				anyOf: jsonSchema.type.map(t => ({ type: t as never }))
+-			}),
+-		"'array'": jsonSchema => parseArrayJsonSchema.assert(jsonSchema),
+-		"'boolean'|'null'": jsonSchema => type(jsonSchema.type),
+-		"'integer'|'number'": jsonSchema =>
+-			parseNumberJsonSchema.assert(jsonSchema),
+-		"'object'": jsonSchema => parseObjectJsonSchema.assert(jsonSchema),
+-		"'string'": jsonSchema => parseStringJsonSchema.assert(jsonSchema),
+-		default: () => undefined
+-	})
++export type ParseJsonSchema = (schema: JsonSchemaOrBoolean) => Type
+ 
+-export const innerParseJsonSchema = JsonSchemaScope.Schema.pipe(
+-	(jsonSchema: JsonSchemaOrBoolean): type.Any => {
+-		if (typeof jsonSchema === "boolean")
+-			// no runtime value ever passes validation for JSON schema of 'false'
+-			return jsonSchema ? JsonSchemaScope.Json : type.never
++const objectKeywords = [
++	"properties",
++	"required",
++	"patternProperties",
++	"additionalProperties",
++	"maxProperties",
++	"minProperties",
++	"propertyNames",
++	"dependencies",
++	"dependentRequired",
++	"dependentSchemas"
++] as const
+ 
+-		if (Array.isArray(jsonSchema)) return parseAnyOfJsonSchema(jsonSchema)
+-
+-		const constAndOrEnumValidator = parseCommonJsonSchema(
+-			jsonSchema as JsonSchema
+-		)
+-		const compositionValidator = parseCompositionJsonSchema(
+-			jsonSchema as JsonSchema
+-		)
++const parseTypedSchema = (schema: JsonSchema, parse: ParseJsonSchema): Type => {
++	const name = "type" in schema ? schema.type : undefined
++	switch (name) {
++		case "array":
++			return parseArrayJsonSchema(schema as JsonSchema.Array, parse)
++		case "object":
++			return parseObjectJsonSchema(schema as JsonSchema.Object, parse)
++		case "integer":
++		case "number":
++			return parseNumberJsonSchema.assert(schema as JsonSchema.Numeric)
++		case "string":
++			return parseStringJsonSchema.assert(schema as JsonSchema.String)
++		case "boolean":
++		case "null":
++			return type(name)
++		default:
++			if (Array.isArray(name))
++				return parseAnyOfJsonSchema(
++					name.map(t => ({ type: t })),
++					parse
++				)
++			return throwParseError(
++				writeJsonSchemaUnsupportedTypeMessage(printable(name))
++			)
++	}
++}
+ 
+-		const preTypeValidator =
+-			constAndOrEnumValidator ?
+-				compositionValidator ? compositionValidator.and(constAndOrEnumValidator)
+-				:	constAndOrEnumValidator
+-			:	compositionValidator
++export const jsonSchemaToType = (
++	jsonSchema: JsonSchemaOrBoolean
++): type<unknown> => {
++	const defs =
++		typeof jsonSchema === "object" && "$defs" in jsonSchema ?
++			jsonSchema.$defs
++		:	undefined
++	const resolved = new Map<string, Type>()
++	const pending = new Map<string, { deferred?: Type }>()
+ 
+-		if ("type" in jsonSchema) {
+-			const typeValidator = jsonSchemaTypeMatcher(jsonSchema as never) as
+-				| type.Any
+-				| undefined
++	const resolve = (ref: string): Type => {
++		const match = typeof ref === "string" && /^#\/\$defs\/([^/#]+)$/.exec(ref)
++		if (!match || /~(?![01])/.test(match[1]))
++			return throwParseError(
++				"Only local $ref values of the form #/$defs/<name> are supported"
++			)
++		const name = match[1].replace(/~1/g, "/").replace(/~0/g, "~")
++		if (!defs || !Object.prototype.hasOwnProperty.call(defs, name))
++			return throwParseError(
++				`Unable to resolve $ref ${JSON.stringify(ref)} from root $defs`
++			)
+ 
+-			if (typeValidator === undefined) {
+-				throwParseError(
+-					writeJsonSchemaUnsupportedTypeMessage(printable(jsonSchema.type))
+-				)
++		const existing = resolved.get(name)
++		if (existing) return existing
++		const active = pending.get(name)
++		if (active) {
++			// A predicate is opaque to composition. Only a genuine back-edge needs
++			// one; all other references reuse the fully compiled target.
++			if (!active.deferred) {
++				const checking = new Set<unknown>()
++				active.deferred = type.unknown.narrow(data => {
++					if (checking.has(data)) return false
++					checking.add(data)
++					try {
++						return resolved.get(name)!.allows(data)
++					} finally {
++						checking.delete(data)
++					}
++				})
+ 			}
+-
+-			if (preTypeValidator === undefined) return typeValidator
+-			return typeValidator.and(preTypeValidator)
++			return active.deferred
+ 		}
+-		if (preTypeValidator === undefined) {
+-			const atLeastOneOf = [
+-				"'type'",
+-				"'enum'",
+-				"'const'",
+-				"'allOf'",
+-				"'anyOf'",
+-				"'oneOf'",
+-				"'not'"
+-			]
+-			throwParseError(
+-				writeJsonSchemaInsufficientKeysMessage(
+-					describeBranches(atLeastOneOf, { finalDelimiter: " and " }),
+-					printable(jsonSchema)
+-				)
++		pending.set(name, {})
++		const target = parse(defs[name])
++		resolved.set(name, target)
++		pending.delete(name)
++		return target
++	}
++
++	const parse: ParseJsonSchema = schema => {
++		if (typeof schema === "boolean") return schema ? type.unknown : type.never
++		if (isArray(schema)) return parseAnyOfJsonSchema(schema, parse)
++
++		const validators = parseCompositionJsonSchema(schema, parse)
++		const common = parseCommonJsonSchema(schema)
++		if (common) validators.push(common)
++		if ("$ref" in schema) validators.push(resolve(schema.$ref))
++
++		if ("type" in schema) validators.unshift(parseTypedSchema(schema, parse))
++		else if (objectKeywords.some(key => key in schema)) {
++			const object = schema as JsonSchema.ObjectKeywords
++			const properties = { ...object.properties }
++			for (const key of object.required ?? []) {
++				if (!Object.prototype.hasOwnProperty.call(properties, key))
++					Object.defineProperty(properties, key, {
++						value: true,
++						enumerable: true
++					})
++			}
++			validators.unshift(
++				parseObjectJsonSchema({ ...object, type: "object", properties }, parse)
+ 			)
+ 		}
+-		return preTypeValidator
++
++		if (validators.length)
++			return validators.reduce((acc, validator) => acc.and(validator))
++		if ("if" in schema || "then" in schema || "else" in schema)
++			return type.unknown
++
++		const atLeastOneOf = [
++			"'type'",
++			"'enum'",
++			"'const'",
++			"'allOf'",
++			"'anyOf'",
++			"'oneOf'",
++			"'not'"
++		]
++		return throwParseError(
++			writeJsonSchemaInsufficientKeysMessage(
++				describeBranches(atLeastOneOf, { finalDelimiter: " and " }),
++				printable(schema)
++			)
++		)
+ 	}
+-)
+ 
+-export const jsonSchemaToType = (
+-	jsonSchema: JsonSchemaOrBoolean
+-): type<unknown> => innerParseJsonSchema.assert(jsonSchema) as never
++	return parse(jsonSchema)
++}
+diff --git a/ark/json-schema/object.ts b/ark/json-schema/object.ts
+index 5250943d..aa2b6dd8 100644
+--- a/ark/json-schema/object.ts
++++ b/ark/json-schema/object.ts
+@@ -8,13 +8,13 @@ import {
+ 	type Traversal
+ } from "@ark/schema"
+ import { printable, throwParseError } from "@ark/util"
+-import { type, type JsonSchema, type Out, type Type } from "arktype"
++import { type, type JsonSchema, type Type } from "arktype"
+ 
+ import {
+ 	writeJsonSchemaObjectNonConformingKeyAndPropertyNamesMessage,
+ 	writeJsonSchemaObjectNonConformingPatternAndPropertyNamesMessage
+ } from "./errors.ts"
+-import { jsonSchemaToType } from "./json.ts"
++import type { ParseJsonSchema } from "./json.ts"
+ import { JsonSchemaScope } from "./scope.ts"
+ 
+ const parseMinMaxProperties = (
+@@ -66,11 +66,14 @@ const parseMinMaxProperties = (
+ 	return predicates
+ }
+ 
+-const parsePatternProperties = (jsonSchema: JsonSchema.Object) => {
++const parsePatternProperties = (
++	jsonSchema: JsonSchema.Object,
++	parse: ParseJsonSchema
++) => {
+ 	if (!("patternProperties" in jsonSchema)) return
+ 
+ 	const patternProperties = Object.entries(jsonSchema.patternProperties).map(
+-		([key, value]) => [new RegExp(key), jsonSchemaToType(value)] as const
++		([key, value]) => [new RegExp(key), parse(value)] as const
+ 	)
+ 
+ 	// NB: We don't validate compatibility of schemas for overlapping patternProperties
+@@ -84,22 +87,27 @@ const parsePatternProperties = (jsonSchema: JsonSchema.Object) => {
+ 	return indexSchemas
+ }
+ 
+-const parsePropertyNames = (jsonSchema: JsonSchema.Object) => {
++const parsePropertyNames = (
++	jsonSchema: JsonSchema.Object,
++	parse: ParseJsonSchema
++) => {
+ 	if (!("propertyNames" in jsonSchema)) return
+-	const propertyNamesValidator = jsonSchemaToType(jsonSchema.propertyNames)
++	const propertyNamesValidator = parse(jsonSchema.propertyNames)
+ 	return propertyNamesValidator.internal
+ }
+ 
+ const parseRequiredAndOptionalKeys = (
+ 	jsonSchema: JsonSchema.Object,
+-	ctx: Traversal
++	ctx: Traversal,
++	parse: ParseJsonSchema
+ ) => {
+ 	const optionalKeys: string[] = []
+ 	const requiredKeys: string[] = []
+ 	if ("properties" in jsonSchema) {
+ 		if ("required" in jsonSchema) {
+ 			for (const key of jsonSchema.required) {
+-				if (key in jsonSchema.properties) requiredKeys.push(key)
++				if (Object.prototype.hasOwnProperty.call(jsonSchema.properties, key))
++					requiredKeys.push(key)
+ 				else {
+ 					ctx.reject({
+ 						path: ["required"],
+@@ -108,7 +116,7 @@ const parseRequiredAndOptionalKeys = (
+ 					})
+ 				}
+ 			}
+-			for (const key in jsonSchema.properties)
++			for (const key of Object.keys(jsonSchema.properties))
+ 				if (!jsonSchema.required.includes(key)) optionalKeys.push(key)
+ 		} else {
+ 			// If 'required' is not present, all keys are optional
+@@ -125,16 +133,19 @@ const parseRequiredAndOptionalKeys = (
+ 	return {
+ 		optionalKeys: optionalKeys.map(key => ({
+ 			key,
+-			value: jsonSchemaToType(jsonSchema.properties![key]).internal
++			value: parse(jsonSchema.properties![key]).internal
+ 		})),
+ 		requiredKeys: requiredKeys.map(key => ({
+ 			key,
+-			value: jsonSchemaToType(jsonSchema.properties![key]).internal
++			value: parse(jsonSchema.properties![key]).internal
+ 		}))
+ 	}
+ }
+ 
+-const parseAdditionalProperties = (jsonSchema: JsonSchema.Object) => {
++const parseAdditionalProperties = (
++	jsonSchema: JsonSchema.Object,
++	parse: ParseJsonSchema
++) => {
+ 	if (!("additionalProperties" in jsonSchema)) return
+ 
+ 	const properties =
+@@ -156,6 +167,7 @@ const parseAdditionalProperties = (jsonSchema: JsonSchema.Object) => {
+ 			)
+ 	)
+ 
++	const additionalPropertyValidator = parse(additionalPropertiesSchema)
+ 	const jsonSchemaObjectAdditionalPropertiesValidator = (
+ 		data: object,
+ 		ctx: Traversal
+@@ -165,10 +177,6 @@ const parseAdditionalProperties = (jsonSchema: JsonSchema.Object) => {
+ 				// not an additional property, so don't validate here
+ 				continue
+ 
+-			const additionalPropertyValidator = jsonSchemaToType(
+-				additionalPropertiesSchema
+-			)
+-
+ 			const value = data[key as keyof typeof data]
+ 			if (!additionalPropertyValidator.allows(value)) {
+ 				ctx.reject({
+@@ -183,92 +191,149 @@ const parseAdditionalProperties = (jsonSchema: JsonSchema.Object) => {
+ 	return jsonSchemaObjectAdditionalPropertiesValidator
+ }
+ 
+-export const parseObjectJsonSchema: Type<
+-	(In: JsonSchema.Object) => Out<Type<object, any>>,
+-	any
+-> = JsonSchemaScope.ObjectSchema.pipe((jsonSchema, ctx): Type<object> => {
+-	const arktypeObjectSchema: Intersection.Schema<object> = {
+-		domain: "object"
++const parseDependencies = (
++	jsonSchema: JsonSchema.Object,
++	parse: ParseJsonSchema
++): Predicate.Schema[] => {
++	const predicates: Predicate.Schema[] = []
++	const requireKeys = (trigger: string, keys: readonly string[]) => {
++		predicates.push((data: object, ctx: Traversal) => {
++			if (!Object.prototype.hasOwnProperty.call(data, trigger)) return true
++			for (const key of keys) {
++				if (!Object.prototype.hasOwnProperty.call(data, key))
++					ctx.reject({
++						path: [...ctx.path, key],
++						expected: `present when ${JSON.stringify(trigger)} is present`,
++						actual: "missing"
++					})
++			}
++			return !ctx.hasError()
++		})
+ 	}
++	const requireSchema = (trigger: string, schema: JsonSchema.Branch) => {
++		const validator = parse(schema)
++		predicates.push(
++			(data: object, ctx: Traversal) =>
++				!Object.prototype.hasOwnProperty.call(data, trigger) ||
++				validator.allows(data) ||
++				ctx.reject({
++					expected: `${validator.description} when ${JSON.stringify(trigger)} is present`
++				})
++		)
++	}
++	for (const [trigger, dependency] of Object.entries(
++		jsonSchema.dependencies ?? {}
++	)) {
++		if (typeof dependency === "boolean" || !Array.isArray(dependency))
++			requireSchema(trigger, dependency as JsonSchema.Branch)
++		else requireKeys(trigger, dependency)
++	}
++	for (const [trigger, keys] of Object.entries(
++		jsonSchema.dependentRequired ?? {}
++	))
++		requireKeys(trigger, keys)
++	for (const [trigger, schema] of Object.entries(
++		jsonSchema.dependentSchemas ?? {}
++	))
++		requireSchema(trigger, schema)
++	return predicates
++}
+ 
+-	const { requiredKeys, optionalKeys } = parseRequiredAndOptionalKeys(
+-		jsonSchema,
+-		ctx
+-	)
+-	const patternPropertiesIndexes: Index.Schema[] =
+-		parsePatternProperties(jsonSchema) ?? []
+-
+-	const parsedPropertyNamesSchema = parsePropertyNames(jsonSchema)
+-	if (parsedPropertyNamesSchema === undefined) {
+-		arktypeObjectSchema.required = requiredKeys
+-		arktypeObjectSchema.optional = optionalKeys
+-		arktypeObjectSchema.index = patternPropertiesIndexes
+-	} else {
+-		const propertyNamesIndex = {
+-			signature: parsedPropertyNamesSchema,
+-			value: type.unknown.internal
++export const parseObjectJsonSchema = (
++	schema: JsonSchema.Object,
++	parse: ParseJsonSchema
++): Type =>
++	JsonSchemaScope.ObjectSchema.pipe((jsonSchema, ctx): Type<object> => {
++		const arktypeObjectSchema: Intersection.Schema<object> = {
++			domain: "object"
+ 		}
+ 
+-		// Ensure all 'patternProperties' adhere to the 'propertyNames' schema
+-		const propertyNamesNode = node("index", propertyNamesIndex)
+-		for (const patternPropertyIndex of patternPropertiesIndexes) {
+-			const patternPropertyNode = node("index", patternPropertyIndex)
++		const { requiredKeys, optionalKeys } = parseRequiredAndOptionalKeys(
++			jsonSchema,
++			ctx,
++			parse
++		)
++		const patternPropertiesIndexes: Index.Schema[] =
++			parsePatternProperties(jsonSchema, parse) ?? []
+ 
+-			if (!patternPropertyNode.signature.extends(propertyNamesNode.signature)) {
+-				throwParseError(
+-					writeJsonSchemaObjectNonConformingPatternAndPropertyNamesMessage(
+-						patternPropertyNode.signature.expression,
+-						parsedPropertyNamesSchema.expression
++		const parsedPropertyNamesSchema = parsePropertyNames(jsonSchema, parse)
++		if (parsedPropertyNamesSchema === undefined) {
++			arktypeObjectSchema.required = requiredKeys
++			arktypeObjectSchema.optional = optionalKeys
++			arktypeObjectSchema.index = patternPropertiesIndexes
++		} else {
++			const propertyNamesIndex = {
++				signature: parsedPropertyNamesSchema,
++				value: type.unknown.internal
++			}
++
++			// Ensure all 'patternProperties' adhere to the 'propertyNames' schema
++			const propertyNamesNode = node("index", propertyNamesIndex)
++			for (const patternPropertyIndex of patternPropertiesIndexes) {
++				const patternPropertyNode = node("index", patternPropertyIndex)
++
++				if (
++					!patternPropertyNode.signature.extends(propertyNamesNode.signature)
++				) {
++					throwParseError(
++						writeJsonSchemaObjectNonConformingPatternAndPropertyNamesMessage(
++							patternPropertyNode.signature.expression,
++							parsedPropertyNamesSchema.expression
++						)
+ 					)
+-				)
++				}
+ 			}
+-		}
+ 
+-		// Ensure all required keys adhere to the 'propertyNames' schema
+-		for (const requiredKey of requiredKeys) {
+-			if (!parsedPropertyNamesSchema.allows(requiredKey.key)) {
+-				throwParseError(
+-					writeJsonSchemaObjectNonConformingKeyAndPropertyNamesMessage(
+-						requiredKey.key,
+-						parsedPropertyNamesSchema.expression
++			// Ensure all required keys adhere to the 'propertyNames' schema
++			for (const requiredKey of requiredKeys) {
++				if (!parsedPropertyNamesSchema.allows(requiredKey.key)) {
++					throwParseError(
++						writeJsonSchemaObjectNonConformingKeyAndPropertyNamesMessage(
++							requiredKey.key,
++							parsedPropertyNamesSchema.expression
++						)
+ 					)
+-				)
++				}
+ 			}
+-		}
+-		arktypeObjectSchema.required = requiredKeys
++			arktypeObjectSchema.required = requiredKeys
+ 
+-		// Update the value of optional keys that doen't adhere to the 'propertyNames' to be 'never'
+-		arktypeObjectSchema.optional = optionalKeys.map(optionalKey =>
+-			parsedPropertyNamesSchema.allows(optionalKey.key) ? optionalKey : (
+-				{ ...optionalKey, value: type.never.internal }
++			// Update the value of optional keys that doen't adhere to the 'propertyNames' to be 'never'
++			arktypeObjectSchema.optional = optionalKeys.map(optionalKey =>
++				parsedPropertyNamesSchema.allows(optionalKey.key) ? optionalKey : (
++					{ ...optionalKey, value: type.never.internal }
++				)
+ 			)
+-		)
+ 
+-		// Set the 'propertyNames' constraints
+-		arktypeObjectSchema.index = [
+-			...patternPropertiesIndexes,
+-			{
+-				signature: parsedPropertyNamesSchema,
+-				value: type.unknown.internal
+-			}
+-		]
+-		arktypeObjectSchema.undeclared = "reject"
+-	}
++			// Set the 'propertyNames' constraints
++			arktypeObjectSchema.index = [
++				...patternPropertiesIndexes,
++				{
++					signature: parsedPropertyNamesSchema,
++					value: type.unknown.internal
++				}
++			]
++			arktypeObjectSchema.undeclared = "reject"
++		}
+ 
+-	const potentialPredicates: (Predicate.Schema | undefined)[] =
+-		parseMinMaxProperties(jsonSchema, ctx)
++		const potentialPredicates: (Predicate.Schema | undefined)[] = [
++			...parseMinMaxProperties(jsonSchema, ctx),
++			...parseDependencies(jsonSchema, parse)
++		]
+ 
+-	const additionalProperties = parseAdditionalProperties(jsonSchema)
+-	if (typeof additionalProperties === "boolean") {
+-		arktypeObjectSchema.undeclared ??=
+-			additionalProperties ? "ignore" : "reject"
+-	} else potentialPredicates.push(additionalProperties)
++		const additionalProperties = parseAdditionalProperties(jsonSchema, parse)
++		if (typeof additionalProperties === "boolean") {
++			arktypeObjectSchema.undeclared ??=
++				additionalProperties ? "ignore" : "reject"
++		} else potentialPredicates.push(additionalProperties)
+ 
+-	const predicates = potentialPredicates.filter(
+-		potentialPredicate => potentialPredicate !== undefined
+-	)
++		const predicates = potentialPredicates.filter(
++			potentialPredicate => potentialPredicate !== undefined
++		)
+ 
+-	const typeWithoutPredicates = rootSchema(arktypeObjectSchema)
+-	if (predicates.length === 0) return typeWithoutPredicates as never
+-	return rootSchema({ ...arktypeObjectSchema, predicate: predicates }) as never
+-})
++		const typeWithoutPredicates = rootSchema(arktypeObjectSchema)
++		if (predicates.length === 0) return typeWithoutPredicates as never
++		return rootSchema({
++			...arktypeObjectSchema,
++			predicate: predicates
++		}) as never
++	}).assert(schema)
+diff --git a/ark/json-schema/scope.ts b/ark/json-schema/scope.ts
+index 3ab699c0..b5c177e8 100644
+--- a/ark/json-schema/scope.ts
++++ b/ark/json-schema/scope.ts
+@@ -60,7 +60,7 @@ const $: JsonSchemaScope = scope({
+ 	Json: "unknown",
+ 	"#BaseSchema":
+ 		// NB: `true` means "accept an valid JSON"; `false` means "reject everything".
+-		"boolean|TypeWithNoKeywords|TypeWithKeywords|AnyKeywords|CompositionKeywords",
++		"boolean|TypeWithNoKeywords|TypeWithKeywords|AnyKeywords|CompositionKeywords|ObjectKeywords",
+ 	Schema: "BaseSchema|BaseSchema[]",
+ 	ArraySchema: {
+ 		"additionalItems?": "Schema",
+@@ -85,18 +85,19 @@ const $: JsonSchemaScope = scope({
+ 		"multipleOf?": "number",
+ 		type: "'number'|'integer'"
+ 	},
+-	ObjectSchema: {
++	ObjectKeywords: {
+ 		"additionalProperties?": "Schema",
+ 		"maxProperties?": "number.integer>=0",
+ 		"minProperties?": "number.integer>=0",
+ 		"patternProperties?": { "[string]": "Schema" },
+-		// NB: Technically 'properties' is required when 'required' is present,
+-		// which is reflected at runtime but it's not worth the performance cost to validate this statically.
+ 		"properties?": { "[string]": "Schema" },
+ 		"propertyNames?": "Schema",
+ 		"required?": "string[]",
+-		type: "'object'"
++		"dependencies?": { "[string]": "string[]|Schema" },
++		"dependentRequired?": { "[string]": "string[]" },
++		"dependentSchemas?": { "[string]": "Schema" }
+ 	},
++	ObjectSchema: ["ObjectKeywords", "&", { type: "'object'" }],
+ 	StringSchema: {
+ 		"maxLength?": "number.integer>=0",
+ 		"minLength?": "number.integer>=0",
+diff --git a/ark/schema/shared/jsonSchema.ts b/ark/schema/shared/jsonSchema.ts
+index d17ed7b7..9fa13cd9 100644
+--- a/ark/schema/shared/jsonSchema.ts
++++ b/ark/schema/shared/jsonSchema.ts
+@@ -26,7 +26,10 @@ export declare namespace JsonSchema {
+ 	 **/
+ 	export interface Meta<t = unknown> extends UniversalMeta<t> {
+ 		$schema?: string
+-		$defs?: Record<string, JsonSchema>
++		$defs?: Record<string, Branch>
++		if?: Branch
++		then?: Branch
++		else?: Branch
+ 	}
+ 
+ 	export type Format = autocomplete<
+@@ -63,6 +66,7 @@ export declare namespace JsonSchema {
+ 		| String
+ 		| Numeric
+ 		| Object
++		| ObjectKeywords
+ 		| Array
+ 		| Ref
+ 
+@@ -75,7 +79,7 @@ export declare namespace JsonSchema {
+ 	// the only key.
+ 	export interface Ref extends Meta {
+ 		$ref: RefString
+-		type?: never
++		type?: listable<TypeName>
+ 	}
+ 
+ 	export interface Constrainable extends Meta {
+@@ -83,19 +87,19 @@ export declare namespace JsonSchema {
+ 	}
+ 
+ 	export interface Intersection extends Meta {
+-		allOf: readonly JsonSchema[]
++		allOf: readonly Branch[]
+ 	}
+ 
+ 	export interface Not extends Meta {
+-		not: JsonSchema
++		not: Branch
+ 	}
+ 
+ 	export interface OneOf extends Meta {
+-		oneOf: readonly JsonSchema[]
++		oneOf: readonly Branch[]
+ 	}
+ 
+ 	export interface Union extends Meta {
+-		anyOf: readonly JsonSchema[]
++		anyOf: readonly Branch[]
+ 	}
+ 
+ 	export interface Const extends Meta {
+@@ -128,11 +132,18 @@ export declare namespace JsonSchema {
+ 
+ 	// NB: Technically 'properties' is required when 'required' is present,
+ 	// which is reflected at runtime but it's not worth the performance cost to validate this statically.
+-	export interface Object extends Meta<JsonObject> {
++	export interface Object extends ObjectKeywords {
+ 		type: "object"
+-		properties?: Record<string, JsonSchema>
++	}
++
++	export interface ObjectKeywords extends Meta<JsonObject> {
++		type?: "object"
++		properties?: Record<string, Branch>
+ 		required?: string[]
+-		patternProperties?: Record<string, JsonSchema>
++		dependencies?: Record<string, readonly string[] | Branch>
++		dependentRequired?: Record<string, readonly string[]>
++		dependentSchemas?: Record<string, Branch>
++		patternProperties?: Record<string, Branch>
+ 		additionalProperties?: JsonSchemaOrBoolean
+ 		maxProperties?: number
+ 		minProperties?: number

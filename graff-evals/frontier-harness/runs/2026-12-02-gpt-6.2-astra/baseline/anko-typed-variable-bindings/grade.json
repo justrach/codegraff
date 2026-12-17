@@ -1,0 +1,26 @@
+{
+  "task": "anko-typed-variable-bindings",
+  "model": "baseline",
+  "label": "baseline",
+  "patch_bytes": 100669,
+  "patch_sha256": "05bec05099e928f8fe24903e124db7c8a950317c418558769b2b47c940b495eb",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh79betfed7ets4an20cr4j57182y9wt-v1.1",
+  "prepare_tail": "ub.com/mattn/anko/vm.TestTypedBindingsAdditionalRepresentativeFlows\n[verifier] \u2717 [f2p] github.com/mattn/anko/vm.TestTypedBindingsDeclarations\n[verifier] \u2717 [f2p] github.com/mattn/anko/vm.TestTypedBindingsErrorReturnValue\n[verifier] \u2717 [f2p] github.com/mattn/anko/vm.TestTypedBindingsScopeAndControlFlow",
+  "verify_rc": 0,
+  "verify_tail": "\t\t}\n            \t\t\n        main_test.go:217: received type: string - expected: <nil>\n    --- FAIL: TestTypedBindingsScopeAndControlFlow (0.04s)\nP2P 94/94 pass 0 fail; F2P 5/9 pass 4 fail; PARTIAL 0.9611650485436893; BINARY 0\n[verifier] reward.json={\"reward\": 0, \"f2p_total\": 9, \"f2p_passed\": 5, \"p2p_total\": 94, \"p2p_passed\": 94, \"f2p\": 0.5555555555555556, \"p2p\": 1.0, \"partial\": 0.9611650485436893}\n",
+  "reward": {
+    "reward": 0,
+    "f2p_total": 9,
+    "f2p_passed": 5,
+    "p2p_total": 94,
+    "p2p_passed": 94,
+    "f2p": 0.5555555555555556,
+    "p2p": 1.0,
+    "partial": 0.9611650485436893
+  },
+  "pass_": false,
+  "f2p": 0.5555555555555556,
+  "p2p": 1.0,
+  "partial": 0.9611650485436893,
+  "apply_failed": false
+}

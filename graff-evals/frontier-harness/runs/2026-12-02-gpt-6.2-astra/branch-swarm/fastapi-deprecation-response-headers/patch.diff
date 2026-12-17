@@ -1,0 +1,1214 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 00000000..0967ef42
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/fastapi/applications.py b/fastapi/applications.py
+index e7e816c2..1e98cba7 100644
+--- a/fastapi/applications.py
++++ b/fastapi/applications.py
+@@ -1,4 +1,5 @@
+ from collections.abc import Awaitable, Callable, Coroutine, Sequence
++from datetime import datetime
+ from enum import Enum
+ from typing import (
+     Annotated,
+@@ -739,6 +740,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         include_in_schema: Annotated[
+             bool,
+             Doc(
+@@ -994,6 +1010,9 @@ class FastAPI(Starlette):
+             dependencies=dependencies,
+             callbacks=callbacks,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             include_in_schema=include_in_schema,
+             responses=responses,
+             generate_unique_id_function=generate_unique_id_function,
+@@ -1173,6 +1192,9 @@ class FastAPI(Starlette):
+         response_description: str = "Successful Response",
+         responses: dict[int | str, dict[str, Any]] | None = None,
+         deprecated: bool | None = None,
++        sunset: datetime | None = None,
++        deprecation_date: datetime | None = None,
++        successor_url: str | None = None,
+         methods: list[str] | None = None,
+         operation_id: str | None = None,
+         response_model_include: IncEx | None = None,
+@@ -1201,6 +1223,9 @@ class FastAPI(Starlette):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             methods=methods,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+@@ -1229,6 +1254,9 @@ class FastAPI(Starlette):
+         response_description: str = "Successful Response",
+         responses: dict[int | str, dict[str, Any]] | None = None,
+         deprecated: bool | None = None,
++        sunset: datetime | None = None,
++        deprecation_date: datetime | None = None,
++        successor_url: str | None = None,
+         methods: list[str] | None = None,
+         operation_id: str | None = None,
+         response_model_include: IncEx | None = None,
+@@ -1258,6 +1286,9 @@ class FastAPI(Starlette):
+                 response_description=response_description,
+                 responses=responses,
+                 deprecated=deprecated,
++                sunset=sunset,
++                deprecation_date=deprecation_date,
++                successor_url=successor_url,
+                 methods=methods,
+                 operation_id=operation_id,
+                 response_model_include=response_model_include,
+@@ -1444,6 +1475,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         include_in_schema: Annotated[
+             bool,
+             Doc(
+@@ -1555,6 +1601,9 @@ class FastAPI(Starlette):
+             dependencies=dependencies,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             include_in_schema=include_in_schema,
+             default_response_class=default_response_class,
+             callbacks=callbacks,
+@@ -1707,6 +1756,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -1919,6 +1983,9 @@ class FastAPI(Starlette):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+             response_model_exclude=response_model_exclude,
+@@ -2080,6 +2147,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -2297,6 +2379,9 @@ class FastAPI(Starlette):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+             response_model_exclude=response_model_exclude,
+@@ -2458,6 +2543,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -2675,6 +2775,9 @@ class FastAPI(Starlette):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+             response_model_exclude=response_model_exclude,
+@@ -2836,6 +2939,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -3048,6 +3166,9 @@ class FastAPI(Starlette):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+             response_model_exclude=response_model_exclude,
+@@ -3209,6 +3330,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -3421,6 +3557,9 @@ class FastAPI(Starlette):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+             response_model_exclude=response_model_exclude,
+@@ -3582,6 +3721,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -3794,6 +3948,9 @@ class FastAPI(Starlette):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+             response_model_exclude=response_model_exclude,
+@@ -3955,6 +4112,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -4172,6 +4344,9 @@ class FastAPI(Starlette):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+             response_model_exclude=response_model_exclude,
+@@ -4333,6 +4508,21 @@ class FastAPI(Starlette):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc("The planned retirement date, advertised in the `Sunset` response header."),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc("The date advertised in the `Deprecation` response header."),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "A relative or absolute URL advertised as a successor version "
++                "in the `Link` response header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -4545,6 +4735,9 @@ class FastAPI(Starlette):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+             response_model_exclude=response_model_exclude,
+diff --git a/fastapi/middleware/deprecation.py b/fastapi/middleware/deprecation.py
+new file mode 100644
+index 00000000..f189a3da
+--- /dev/null
++++ b/fastapi/middleware/deprecation.py
+@@ -0,0 +1,39 @@
++from starlette.types import ASGIApp, Receive, Scope, Send
++
++
++class DeprecationTrackingMiddleware:
++    """Count requests to deprecated routes or routes with a sunset date by path."""
++
++    def __init__(self, app: ASGIApp) -> None:
++        self.app = app
++        self._stats: dict[str, dict[str, int]] = {}
++
++    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
++        if scope["type"] != "http":
++            await self.app(scope, receive, send)
++            return
++
++        path = scope["path"]
++        try:
++            await self.app(scope, receive, send)
++        finally:
++            # Routing populates the scope after this middleware is entered.
++            route = scope.get("route")
++            deprecated = bool(getattr(route, "deprecated", False)) or (
++                getattr(route, "deprecation_date", None) is not None
++            )
++            sunset = getattr(route, "sunset", None) is not None
++            if deprecated or sunset:
++                stats = self._stats.setdefault(
++                    path, {"deprecated_hits": 0, "sunset_hits": 0}
++                )
++                stats["deprecated_hits"] += int(deprecated)
++                stats["sunset_hits"] += int(sunset)
++
++    def get_stats(self) -> dict[str, dict[str, int]]:
++        """Return a snapshot that can be modified without affecting the counters."""
++        return {path: counts.copy() for path, counts in self._stats.items()}
++
++    def reset_stats(self) -> None:
++        """Clear all collected counters."""
++        self._stats.clear()
+diff --git a/fastapi/openapi/utils.py b/fastapi/openapi/utils.py
+index 82844255..ff0d8298 100644
+--- a/fastapi/openapi/utils.py
++++ b/fastapi/openapi/utils.py
+@@ -257,6 +257,12 @@ def get_openapi_operation_metadata(
+     operation["operationId"] = operation_id
+     if route.deprecated:
+         operation["deprecated"] = route.deprecated
++    if route.sunset is not None:
++        operation["x-sunset"] = route.sunset.isoformat()
++    if route.deprecation_date is not None:
++        operation["x-deprecation-date"] = route.deprecation_date.isoformat()
++    if route.successor_url is not None:
++        operation["x-successor-url"] = route.successor_url
+     return operation
+ 
+ 
+diff --git a/fastapi/routing.py b/fastapi/routing.py
+index e2c83aa7..0a269295 100644
+--- a/fastapi/routing.py
++++ b/fastapi/routing.py
+@@ -21,6 +21,9 @@ from contextlib import (
+     AsyncExitStack,
+     asynccontextmanager,
+ )
++from dataclasses import dataclass
++from datetime import datetime, timezone
++from email.utils import format_datetime
+ from enum import Enum, IntEnum
+ from typing import (
+     Annotated,
+@@ -85,7 +88,7 @@ from starlette.routing import (
+     get_name,
+ )
+ from starlette.routing import Mount as Mount  # noqa
+-from starlette.types import AppType, ASGIApp, Lifespan, Receive, Scope, Send
++from starlette.types import AppType, ASGIApp, Lifespan, Message, Receive, Scope, Send
+ from starlette.websockets import WebSocket
+ from typing_extensions import deprecated
+ 
+@@ -804,6 +807,78 @@ class APIWebSocketRoute(routing.WebSocketRoute):
+         return match, child_scope
+ 
+ 
++@dataclass(frozen=True)
++class _DeprecationConfig:
++    deprecated: bool | None
++    sunset: datetime | None
++    deprecation_date: datetime | None
++    successor_url: str | None
++
++    def with_fallback(self, fallback: "_DeprecationConfig") -> "_DeprecationConfig":
++        return _DeprecationConfig(
++            self.deprecated if self.deprecated is not None else fallback.deprecated,
++            self.sunset if self.sunset is not None else fallback.sunset,
++            (
++                self.deprecation_date
++                if self.deprecation_date is not None
++                else fallback.deprecation_date
++            ),
++            (
++                self.successor_url
++                if self.successor_url is not None
++                else fallback.successor_url
++            ),
++        )
++
++
++def _format_http_date(value: datetime) -> bytes:
++    if value.utcoffset() is None:
++        value = value.replace(tzinfo=timezone.utc)
++    return format_datetime(value.astimezone(timezone.utc), usegmt=True).encode("ascii")
++
++
++def _add_deprecation_headers(app: ASGIApp, config: _DeprecationConfig) -> ASGIApp:
++    headers = []
++    if config.deprecation_date is not None:
++        headers.append((b"deprecation", _format_http_date(config.deprecation_date)))
++    elif config.deprecated:
++        headers.append((b"deprecation", b"true"))
++    if config.sunset is not None:
++        headers.append((b"sunset", _format_http_date(config.sunset)))
++    successor_link = (
++        f'<{config.successor_url}>; rel="successor-version"'.encode("latin-1")
++        if config.successor_url is not None
++        else None
++    )
++    if not headers and successor_link is None:
++        return app
++
++    async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
++        async def send_with_deprecation(message: Message) -> None:
++            if message["type"] == "http.response.start":
++                raw_headers = list(message.get("headers", []))
++                existing = {key.lower() for key, _ in raw_headers}
++                raw_headers.extend(
++                    (key, value) for key, value in headers if key not in existing
++                )
++                if successor_link is not None:
++                    # Append to the last Link field to preserve list ordering if
++                    # the response uses multiple field lines.
++                    for index in range(len(raw_headers) - 1, -1, -1):
++                        key, value = raw_headers[index]
++                        if key.lower() == b"link":
++                            raw_headers[index] = (key, value + b", " + successor_link)
++                            break
++                    else:
++                        raw_headers.append((b"link", successor_link))
++                message = {**message, "headers": raw_headers}
++            await send(message)
++
++        await app(scope, receive, send_with_deprecation)
++
++    return wrapped
++
++
+ class APIRoute(routing.Route):
+     def __init__(
+         self,
+@@ -819,6 +894,9 @@ class APIRoute(routing.Route):
+         response_description: str = "Successful Response",
+         responses: dict[int | str, dict[str, Any]] | None = None,
+         deprecated: bool | None = None,
++        sunset: datetime | None = None,
++        deprecation_date: datetime | None = None,
++        successor_url: str | None = None,
+         name: str | None = None,
+         methods: set[str] | list[str] | None = None,
+         operation_id: str | None = None,
+@@ -865,6 +943,9 @@ class APIRoute(routing.Route):
+         self.summary = summary
+         self.response_description = response_description
+         self.deprecated = deprecated
++        self.sunset = sunset
++        self.deprecation_date = deprecation_date
++        self.successor_url = successor_url
+         self.operation_id = operation_id
+         self.response_model_include = response_model_include
+         self.response_model_exclude = response_model_exclude
+@@ -969,7 +1050,13 @@ class APIRoute(routing.Route):
+         self.is_json_stream = is_generator and isinstance(
+             response_class, DefaultPlaceholder
+         )
+-        self.app = request_response(self.get_route_handler())
++        self._local_deprecation = _DeprecationConfig(
++            deprecated, sunset, deprecation_date, successor_url
++        )
++        # Wrap the entire route app, including responses from exception handlers.
++        self.app = _add_deprecation_headers(
++            request_response(self.get_route_handler()), self._local_deprecation
++        )
+ 
+     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+         return get_request_handler(
+@@ -1210,6 +1297,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         include_in_schema: Annotated[
+             bool,
+             Doc(
+@@ -1301,6 +1406,9 @@ class APIRouter(routing.Router):
+         self.tags: list[str | Enum] = tags or []
+         self.dependencies = list(dependencies or [])
+         self.deprecated = deprecated
++        self.sunset = sunset
++        self.deprecation_date = deprecation_date
++        self.successor_url = successor_url
+         self.include_in_schema = include_in_schema
+         self.responses = responses or {}
+         self.callbacks = callbacks or []
+@@ -1343,6 +1451,9 @@ class APIRouter(routing.Router):
+         response_description: str = "Successful Response",
+         responses: dict[int | str, dict[str, Any]] | None = None,
+         deprecated: bool | None = None,
++        sunset: datetime | None = None,
++        deprecation_date: datetime | None = None,
++        successor_url: str | None = None,
+         methods: set[str] | list[str] | None = None,
+         operation_id: str | None = None,
+         response_model_include: IncEx | None = None,
+@@ -1379,6 +1490,14 @@ class APIRouter(routing.Router):
+         current_generate_unique_id = get_value_or_default(
+             generate_unique_id_function, self.generate_unique_id_function
+         )
++        local_deprecation = _DeprecationConfig(
++            deprecated, sunset, deprecation_date, successor_url
++        )
++        effective_deprecation = local_deprecation.with_fallback(
++            _DeprecationConfig(
++                self.deprecated, self.sunset, self.deprecation_date, self.successor_url
++            )
++        )
+         route = route_class(
+             self.prefix + path,
+             endpoint=endpoint,
+@@ -1390,7 +1509,10 @@ class APIRouter(routing.Router):
+             description=description,
+             response_description=response_description,
+             responses=combined_responses,
+-            deprecated=deprecated or self.deprecated,
++            deprecated=effective_deprecation.deprecated,
++            sunset=effective_deprecation.sunset,
++            deprecation_date=effective_deprecation.deprecation_date,
++            successor_url=effective_deprecation.successor_url,
+             methods=methods,
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+@@ -1410,6 +1532,9 @@ class APIRouter(routing.Router):
+                 strict_content_type, self.strict_content_type
+             ),
+         )
++        # Do not make this router's defaults look like route-level settings
++        # when the route is copied by include_router().
++        route._local_deprecation = local_deprecation
+         self.routes.append(route)
+ 
+     def api_route(
+@@ -1425,6 +1550,9 @@ class APIRouter(routing.Router):
+         response_description: str = "Successful Response",
+         responses: dict[int | str, dict[str, Any]] | None = None,
+         deprecated: bool | None = None,
++        sunset: datetime | None = None,
++        deprecation_date: datetime | None = None,
++        successor_url: str | None = None,
+         methods: list[str] | None = None,
+         operation_id: str | None = None,
+         response_model_include: IncEx | None = None,
+@@ -1455,6 +1583,9 @@ class APIRouter(routing.Router):
+                 response_description=response_description,
+                 responses=responses,
+                 deprecated=deprecated,
++                sunset=sunset,
++                deprecation_date=deprecation_date,
++                successor_url=successor_url,
+                 methods=methods,
+                 operation_id=operation_id,
+                 response_model_include=response_model_include,
+@@ -1656,6 +1787,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         include_in_schema: Annotated[
+             bool,
+             Doc(
+@@ -1725,6 +1874,16 @@ class APIRouter(routing.Router):
+                     )
+         if responses is None:
+             responses = {}
++        included_deprecation = _DeprecationConfig(
++            deprecated, sunset, deprecation_date, successor_url
++        ).with_fallback(
++            _DeprecationConfig(
++                router.deprecated,
++                router.sunset,
++                router.deprecation_date,
++                router.successor_url,
++            )
++        )
+         for route in router.routes:
+             if isinstance(route, APIRoute):
+                 combined_responses = {**responses, **route.responses}
+@@ -1755,6 +1914,9 @@ class APIRouter(routing.Router):
+                     generate_unique_id_function,
+                     self.generate_unique_id_function,
+                 )
++                local_deprecation = route._local_deprecation.with_fallback(
++                    included_deprecation
++                )
+                 self.add_api_route(
+                     prefix + route.path,
+                     route.endpoint,
+@@ -1766,7 +1928,10 @@ class APIRouter(routing.Router):
+                     description=route.description,
+                     response_description=route.response_description,
+                     responses=combined_responses,
+-                    deprecated=route.deprecated or deprecated or self.deprecated,
++                    deprecated=local_deprecation.deprecated,
++                    sunset=local_deprecation.sunset,
++                    deprecation_date=local_deprecation.deprecation_date,
++                    successor_url=local_deprecation.successor_url,
+                     methods=route.methods,
+                     operation_id=route.operation_id,
+                     response_model_include=route.response_model_include,
+@@ -1970,6 +2135,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -2185,6 +2368,9 @@ class APIRouter(routing.Router):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             methods=["GET"],
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+@@ -2347,6 +2533,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -2567,6 +2771,9 @@ class APIRouter(routing.Router):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             methods=["PUT"],
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+@@ -2729,6 +2936,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -2949,6 +3174,9 @@ class APIRouter(routing.Router):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             methods=["POST"],
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+@@ -3111,6 +3339,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -3326,6 +3572,9 @@ class APIRouter(routing.Router):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             methods=["DELETE"],
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+@@ -3488,6 +3737,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -3703,6 +3970,9 @@ class APIRouter(routing.Router):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             methods=["OPTIONS"],
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+@@ -3865,6 +4135,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -4085,6 +4373,9 @@ class APIRouter(routing.Router):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             methods=["HEAD"],
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+@@ -4247,6 +4538,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -4467,6 +4776,9 @@ class APIRouter(routing.Router):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             methods=["PATCH"],
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+@@ -4629,6 +4941,24 @@ class APIRouter(routing.Router):
+                 """
+             ),
+         ] = None,
++        sunset: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is expected to become unavailable. Adds a Sunset header."
++            ),
++        ] = None,
++        deprecation_date: Annotated[
++            datetime | None,
++            Doc(
++                "When the operation is deprecated. Overrides the boolean Deprecation header."
++            ),
++        ] = None,
++        successor_url: Annotated[
++            str | None,
++            Doc(
++                "Relative or absolute URL of the successor operation. Adds a Link header."
++            ),
++        ] = None,
+         operation_id: Annotated[
+             str | None,
+             Doc(
+@@ -4849,6 +5179,9 @@ class APIRouter(routing.Router):
+             response_description=response_description,
+             responses=responses,
+             deprecated=deprecated,
++            sunset=sunset,
++            deprecation_date=deprecation_date,
++            successor_url=successor_url,
+             methods=["TRACE"],
+             operation_id=operation_id,
+             response_model_include=response_model_include,
+diff --git a/tests/test_deprecation_signals.py b/tests/test_deprecation_signals.py
+new file mode 100644
+index 00000000..188da7b0
+--- /dev/null
++++ b/tests/test_deprecation_signals.py
+@@ -0,0 +1,186 @@
++from datetime import datetime, timedelta, timezone
++
++import pytest
++from fastapi import APIRouter, FastAPI, Response, WebSocket
++from fastapi.middleware.deprecation import DeprecationTrackingMiddleware
++from fastapi.testclient import TestClient
++
++DEPRECATION_DATE = datetime(2030, 1, 1, 9, tzinfo=timezone(timedelta(hours=2)))
++SUNSET = datetime(2030, 1, 2, 12, tzinfo=timezone.utc)
++DEPRECATION_HEADER = "Tue, 01 Jan 2030 07:00:00 GMT"
++SUNSET_HEADER = "Wed, 02 Jan 2030 12:00:00 GMT"
++
++
++def test_deprecated_and_date_based_signals():
++    app = FastAPI()
++
++    @app.get("/old", deprecated=True)
++    def old():
++        return {"old": True}
++
++    @app.post(
++        "/dated",
++        deprecated=True,
++        deprecation_date=DEPRECATION_DATE,
++        sunset=SUNSET,
++        successor_url="https://example.com/new",
++    )
++    def dated():
++        return {"old": True}
++
++    client = TestClient(app)
++    old_headers = client.get("/old").headers
++    assert old_headers["deprecation"] == "true"
++    assert "sunset" not in old_headers
++    assert "link" not in old_headers
++
++    dated_headers = client.post("/dated").headers
++    assert dated_headers["deprecation"] == DEPRECATION_HEADER
++    assert dated_headers["sunset"] == SUNSET_HEADER
++    assert dated_headers["link"] == '<https://example.com/new>; rel="successor-version"'
++
++    paths = app.openapi()["paths"]
++    assert paths["/old"]["get"]["deprecated"] is True
++    for extension in ("x-sunset", "x-deprecation-date", "x-successor-url"):
++        assert extension not in paths["/old"]["get"]
++    assert paths["/dated"]["post"]["deprecated"] is True
++    assert paths["/dated"]["post"]["x-sunset"] == SUNSET.isoformat()
++    assert paths["/dated"]["post"]["x-deprecation-date"] == DEPRECATION_DATE.isoformat()
++    assert paths["/dated"]["post"]["x-successor-url"] == "https://example.com/new"
++
++
++def test_deprecation_defaults_use_nearest_configuration_per_field():
++    app = FastAPI(deprecated=True, sunset=SUNSET, successor_url="/app-new")
++    outer = APIRouter(deprecated=True, successor_url="/outer-new")
++    inner = APIRouter(
++        deprecated=True, deprecation_date=DEPRECATION_DATE, successor_url="/inner-new"
++    )
++    leaf = APIRouter(deprecated=False, successor_url="/leaf-new")
++
++    def endpoint():
++        return {"ok": True}
++
++    app.add_api_route("/app", endpoint)
++    outer.add_api_route("/outer", endpoint)
++    inner.add_api_route("/inner", endpoint)
++    inner.add_api_route(
++        "/explicit", endpoint, deprecated=False, successor_url="/own-new"
++    )
++    leaf.add_api_route("/leaf", endpoint)
++    inner.include_router(leaf, successor_url="/leaf-include-new")
++    outer.include_router(inner, deprecated=False)
++    app.include_router(outer, successor_url="/outer-include-new")
++
++    client = TestClient(app)
++    paths = app.openapi()["paths"]
++    for path, deprecated, deprecation_header, successor in (
++        ("/app", True, "true", "/app-new"),
++        ("/outer", True, "true", "/outer-include-new"),
++        ("/inner", False, DEPRECATION_HEADER, "/inner-new"),
++        ("/explicit", False, DEPRECATION_HEADER, "/own-new"),
++        ("/leaf", False, DEPRECATION_HEADER, "/leaf-include-new"),
++    ):
++        response = client.get(path)
++        assert response.status_code == 200
++        assert response.headers["deprecation"] == deprecation_header
++        assert response.headers["sunset"] == SUNSET_HEADER
++        assert response.headers["link"] == f'<{successor}>; rel="successor-version"'
++        operation = paths[path]["get"]
++        assert operation.get("deprecated", False) is deprecated
++        assert operation["x-sunset"] == SUNSET.isoformat()
++        assert operation["x-successor-url"] == successor
++
++
++def test_explicit_false_overrides_router_include_and_application_defaults():
++    app = FastAPI(deprecated=True)
++    router = APIRouter(deprecated=True)
++
++    @router.get("/current", deprecated=False)
++    def current():
++        return {"ok": True}
++
++    app.include_router(router, deprecated=True)
++    assert "deprecation" not in TestClient(app).get("/current").headers
++    assert not app.openapi()["paths"]["/current"]["get"].get("deprecated", False)
++
++
++@pytest.mark.parametrize("return_response", [False, True])
++def test_existing_deprecation_headers_are_preserved_and_link_is_merged(
++    return_response: bool,
++):
++    app = FastAPI()
++
++    @app.get("/old", deprecated=True, sunset=SUNSET, successor_url="/new")
++    def old(response: Response):
++        if return_response:
++            response = Response("old")
++        response.headers["dEpReCaTiOn"] = "custom"
++        response.headers["sUnSeT"] = "Thu, 03 Jan 2030 12:00:00 GMT"
++        response.headers["lInK"] = '</help>; rel="help"'
++        if return_response:
++            return response
++        return {"old": True}
++
++    headers = TestClient(app).get("/old").headers
++    assert headers.get_list("deprecation") == ["custom"]
++    assert headers.get_list("sunset") == ["Thu, 03 Jan 2030 12:00:00 GMT"]
++    assert headers["link"] == '</help>; rel="help", </new>; rel="successor-version"'
++
++
++def test_tracking_counts_route_configuration_and_skips_non_http():
++    app = FastAPI()
++
++    @app.get("/old", deprecated=True, deprecation_date=DEPRECATION_DATE, sunset=SUNSET)
++    def old():
++        return {"ok": True}
++
++    @app.get("/dated", deprecation_date=DEPRECATION_DATE)
++    def dated():
++        return {"ok": True}
++
++    @app.get("/closing", sunset=SUNSET)
++    def closing():
++        return {"ok": True}
++
++    @app.get("/current")
++    def current(response: Response):
++        response.headers["Deprecation"] = "true"
++        return {"ok": True}
++
++    @app.websocket("/old")
++    async def websocket_endpoint(websocket: WebSocket):
++        await websocket.accept()
++        await websocket.send_text("ok")
++
++    tracking = DeprecationTrackingMiddleware(app)
++    expected = {
++        "/old": {"deprecated_hits": 2, "sunset_hits": 2},
++        "/dated": {"deprecated_hits": 1, "sunset_hits": 0},
++        "/closing": {"deprecated_hits": 0, "sunset_hits": 1},
++    }
++    with TestClient(tracking) as client:
++        for path in ("/old", "/old", "/current"):
++            assert client.get(path).status_code == 200
++        dated_response = client.get("/dated")
++        assert dated_response.status_code == 200
++        assert dated_response.headers["deprecation"] == DEPRECATION_HEADER
++        closing_response = client.get("/closing")
++        assert closing_response.status_code == 200
++        assert closing_response.headers["sunset"] == SUNSET_HEADER
++        assert "deprecation" not in closing_response.headers
++        assert client.get("/missing").status_code == 404
++        with client.websocket_connect("/old") as websocket:
++            assert websocket.receive_text() == "ok"
++        assert tracking.get_stats() == expected
++
++        snapshot = tracking.get_stats()
++        snapshot["/old"]["deprecated_hits"] = 100
++        del snapshot["/dated"]
++        assert tracking.get_stats() == expected
++
++        tracking.reset_stats()
++        assert tracking.get_stats() == {}
++        assert client.get("/old").status_code == 200
++        assert tracking.get_stats() == {
++            "/old": {"deprecated_hits": 1, "sunset_hits": 1}
++        }

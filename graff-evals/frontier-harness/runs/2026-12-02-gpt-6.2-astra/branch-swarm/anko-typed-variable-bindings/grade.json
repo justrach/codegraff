@@ -1,0 +1,26 @@
+{
+  "task": "anko-typed-variable-bindings",
+  "model": "branch-swarm",
+  "label": "branch-swarm",
+  "patch_bytes": 110890,
+  "patch_sha256": "1550cdb731495e46c7d7c2579b0d0884ba61e08edaa3294bf91a4338df1f20a6",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh79betfed7ets4an20cr4j57182y9wt-v1.1",
+  "prepare_tail": "ifier] \u2717 [f2p] github.com/mattn/anko/vm.TestTypedBindingsErrorContracts\n[verifier] \u2717 [f2p] github.com/mattn/anko/vm.TestTypedBindingsErrorReturnValue\n[verifier] \u2717 [f2p] github.com/mattn/anko/vm.TestTypedBindingsNilRules\n[verifier] \u2717 [f2p] github.com/mattn/anko/vm.TestTypedBindingsScopeAndControlFlow",
+  "verify_rc": 0,
+  "verify_tail": "github.com/mattn/anko/vm.TestTypedBindingsScopeAndControlFlow\n    missing from report (test did not run or produced no result \u2014 see raw output)\nP2P 94/94 pass 0 fail; F2P 1/9 pass 8 fail; PARTIAL 0.9223300970873787; BINARY 0\n[verifier] reward.json={\"reward\": 0, \"f2p_total\": 9, \"f2p_passed\": 1, \"p2p_total\": 94, \"p2p_passed\": 94, \"f2p\": 0.1111111111111111, \"p2p\": 1.0, \"partial\": 0.9223300970873787}\n",
+  "reward": {
+    "reward": 0,
+    "f2p_total": 9,
+    "f2p_passed": 1,
+    "p2p_total": 94,
+    "p2p_passed": 94,
+    "f2p": 0.1111111111111111,
+    "p2p": 1.0,
+    "partial": 0.9223300970873787
+  },
+  "pass_": false,
+  "f2p": 0.1111111111111111,
+  "p2p": 1.0,
+  "partial": 0.9223300970873787,
+  "apply_failed": false
+}

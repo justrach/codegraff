@@ -1,0 +1,1007 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 0000000..0967ef4
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/ast/node.go b/ast/node.go
+index fbb9ae8..2c64f1a 100644
+--- a/ast/node.go
++++ b/ast/node.go
+@@ -249,3 +249,14 @@ type PairNode struct {
+ 	Key   Node // Key of the pair.
+ 	Value Node // Value of the pair.
+ }
++
++// TryNode represents a protected expression and its recovery clauses.
++type TryNode struct {
++	base
++	Body, Handler, Finally Node
++	Binding, Filter        string
++	HasFilter, Block       bool
++}
++
++// RetryNode restarts the try associated with its enclosing catch.
++type RetryNode struct{ base }
+diff --git a/ast/print.go b/ast/print.go
+index 1c19744..d75c47f 100644
+--- a/ast/print.go
++++ b/ast/print.go
+@@ -265,3 +265,23 @@ func (n *PairNode) String() string {
+ 	}
+ 	return fmt.Sprintf("(%s): %s", n.Key.String(), n.Value.String())
+ }
++
++func (n *TryNode) String() string {
++	if !n.Block {
++		return fmt.Sprintf("try(%s, %s)", n.Body, n.Handler)
++	}
++	s := fmt.Sprintf("try { %s } catch", n.Body)
++	if n.Binding != "" {
++		s += " " + n.Binding
++	}
++	if n.HasFilter {
++		s += " is " + (&StringNode{Value: n.Filter}).String()
++	}
++	s += fmt.Sprintf(" { %s }", n.Handler)
++	if n.Finally != nil {
++		s += fmt.Sprintf(" finally { %s }", n.Finally)
++	}
++	return s
++}
++
++func (n *RetryNode) String() string { return "retry" }
+diff --git a/ast/visitor.go b/ast/visitor.go
+index ef23758..b00cc30 100644
+--- a/ast/visitor.go
++++ b/ast/visitor.go
+@@ -6,11 +6,26 @@ type Visitor interface {
+ 	Visit(node *Node)
+ }
+ 
++// DescentVisitor can keep a subtree opaque to a particular traversal.
++type DescentVisitor interface {
++	Visitor
++	Descend(Node) bool
++}
++
+ func Walk(node *Node, v Visitor) {
+ 	if *node == nil {
+ 		return
+ 	}
++	if d, ok := v.(DescentVisitor); ok && !d.Descend(*node) {
++		v.Visit(node)
++		return
++	}
+ 	switch n := (*node).(type) {
++	case *TryNode:
++		Walk(&n.Body, v)
++		Walk(&n.Handler, v)
++		Walk(&n.Finally, v)
++	case *RetryNode:
+ 	case *NilNode:
+ 	case *IdentifierNode:
+ 	case *IntegerNode:
+diff --git a/builtin/builtin.go b/builtin/builtin.go
+index 87e7361..2d0d612 100644
+--- a/builtin/builtin.go
++++ b/builtin/builtin.go
+@@ -11,6 +11,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/expr-lang/expr/internal/deref"
++	"github.com/expr-lang/expr/internal/errhandling"
+ 	"github.com/expr-lang/expr/vm/runtime"
+ )
+ 
+@@ -32,7 +33,15 @@ func init() {
+ 	}
+ }
+ 
++func keepValue(int, reflect.Type) bool { return false }
++
+ var Builtins = []*Function{
++	{Name: "throw", Deref: keepValue, Types: types(new(func(any) any)), Func: func(args ...any) (any, error) {
++		return nil, errhandling.New("custom", String(args[0]).(string))
++	}},
++	{Name: "errtype", Deref: keepValue, Types: types(new(func(any) string)), Func: func(args ...any) (any, error) {
++		return errhandling.Type(args[0]), nil
++	}},
+ 	{
+ 		Name:      "all",
+ 		Predicate: true,
+diff --git a/builtin/lib.go b/builtin/lib.go
+index 61748da..b8f50d0 100644
+--- a/builtin/lib.go
++++ b/builtin/lib.go
+@@ -2,6 +2,7 @@ package builtin
+ 
+ import (
+ 	"fmt"
++	"github.com/expr-lang/expr/internal/errhandling"
+ 	"math"
+ 	"reflect"
+ 	"strconv"
+@@ -180,7 +181,7 @@ func Int(x any) any {
+ 	case string:
+ 		i, err := strconv.Atoi(x)
+ 		if err != nil {
+-			panic(fmt.Sprintf("invalid operation: int(%s)", x))
++			panic(errhandling.New("conversion", fmt.Sprintf("invalid operation: int(%s)", x)))
+ 		}
+ 		return i
+ 	default:
+@@ -188,7 +189,7 @@ func Int(x any) any {
+ 		if val.CanConvert(integerType) {
+ 			return val.Convert(integerType).Interface()
+ 		}
+-		panic(fmt.Sprintf("invalid operation: int(%T)", x))
++		panic(errhandling.New("conversion", fmt.Sprintf("invalid operation: int(%T)", x)))
+ 	}
+ }
+ 
+@@ -221,11 +222,11 @@ func Float(x any) any {
+ 	case string:
+ 		f, err := strconv.ParseFloat(x, 64)
+ 		if err != nil {
+-			panic(fmt.Sprintf("invalid operation: float(%s)", x))
++			panic(errhandling.New("conversion", fmt.Sprintf("invalid operation: float(%s)", x)))
+ 		}
+ 		return f
+ 	default:
+-		panic(fmt.Sprintf("invalid operation: float(%T)", x))
++		panic(errhandling.New("conversion", fmt.Sprintf("invalid operation: float(%T)", x)))
+ 	}
+ }
+ 
+diff --git a/checker/checker.go b/checker/checker.go
+index 3620f20..4b486fd 100644
+--- a/checker/checker.go
++++ b/checker/checker.go
+@@ -217,6 +217,10 @@ func (v *Checker) visit(node ast.Node) Nature {
+ 		nt = v.predicateNode(n)
+ 	case *ast.PointerNode:
+ 		nt = v.pointerNode(n)
++	case *ast.TryNode:
++		nt = v.tryNode(n)
++	case *ast.RetryNode:
++		nt = Nature{}
+ 	case *ast.VariableDeclaratorNode:
+ 		nt = v.variableDeclaratorNode(n)
+ 	case *ast.SequenceNode:
+@@ -1247,6 +1251,24 @@ func (v *Checker) pointerNode(node *ast.PointerNode) Nature {
+ 	return v.error(node, "unknown pointer #%v", node.Name)
+ }
+ 
++func (v *Checker) tryNode(node *ast.TryNode) Nature {
++	body := v.visit(node.Body)
++	if node.Binding != "" {
++		v.varScopes = append(v.varScopes, varScope{node.Binding, v.config.NtCache.FromType(reflect.TypeOf((*error)(nil)).Elem())})
++	}
++	handler := v.visit(node.Handler)
++	if node.Binding != "" {
++		v.varScopes = v.varScopes[:len(v.varScopes)-1]
++	}
++	if node.Finally != nil {
++		v.visit(node.Finally)
++	}
++	if body.AssignableTo(handler) && handler.AssignableTo(body) && !body.IsArray() {
++		return body
++	}
++	return Nature{}
++}
++
+ func (v *Checker) variableDeclaratorNode(node *ast.VariableDeclaratorNode) Nature {
+ 	if _, ok := v.config.Env.Get(&v.config.NtCache, node.Name); ok {
+ 		return v.error(node, "cannot redeclare %v", node.Name)
+diff --git a/compiler/compiler.go b/compiler/compiler.go
+index f66cf9e..9ed2626 100644
+--- a/compiler/compiler.go
++++ b/compiler/compiler.go
+@@ -88,6 +88,7 @@ type compiler struct {
+ 	bytecode       []Opcode
+ 	variables      int
+ 	scopes         []scope
++	catches        []int
+ 	constants      []any
+ 	constantsIndex map[any]int
+ 	functions      []Function
+@@ -276,6 +277,14 @@ func (c *compiler) compile(node ast.Node) {
+ 		c.PredicateNode(n)
+ 	case *ast.PointerNode:
+ 		c.PointerNode(n)
++	case *ast.TryNode:
++		c.tryNode(n)
++	case *ast.RetryNode:
++		target := -1
++		if len(c.catches) != 0 {
++			target = c.catches[len(c.catches)-1]
++		}
++		c.emit(OpRetry, target)
+ 	case *ast.VariableDeclaratorNode:
+ 		c.VariableDeclaratorNode(n)
+ 	case *ast.SequenceNode:
+@@ -1238,6 +1247,37 @@ func (c *compiler) PointerNode(node *ast.PointerNode) {
+ 	}
+ }
+ 
++func (c *compiler) tryNode(node *ast.TryNode) {
++	region := &TryRegion{Binding: -1, Finally: -1, Filter: node.Filter, HasFilter: node.HasFilter}
++	target := c.addConstant(region)
++	c.emit(OpTry, target)
++	region.Body = len(c.bytecode)
++	c.compile(node.Body)
++	c.emit(OpTryResult)
++	region.Handler = len(c.bytecode)
++	if node.Binding != "" {
++		region.Binding = c.addVariable(node.Binding)
++		c.beginScope(node.Binding, region.Binding)
++	}
++	if node.Block {
++		c.catches = append(c.catches, target)
++	}
++	c.compile(node.Handler)
++	if node.Block {
++		c.catches = c.catches[:len(c.catches)-1]
++	}
++	if node.Binding != "" {
++		c.endScope()
++	}
++	c.emit(OpTryResult)
++	if node.Finally != nil {
++		region.Finally = len(c.bytecode)
++		c.compile(node.Finally)
++		c.emit(OpFinallyEnd)
++	}
++	region.End = len(c.bytecode)
++}
++
+ func (c *compiler) VariableDeclaratorNode(node *ast.VariableDeclaratorNode) {
+ 	c.compile(node.Value)
+ 	index := c.addVariable(node.Name)
+diff --git a/docs/functions.md b/docs/functions.md
+index 0e2783e..587c403 100644
+--- a/docs/functions.md
++++ b/docs/functions.md
+@@ -87,3 +87,14 @@ toInt := expr.Function(
+     // highlight-end
+ )
+ ```
++
++## Error handling
++
++- `try(expression, fallback)` returns the expression's result or evaluates the
++  fallback on a runtime error. See the language definition for the block form.
++- `throw(value)` raises a custom error whose message is the string conversion of
++  `value`.
++- `errtype(err)` returns `"index"` for bounds errors, `"conversion"` for failed
++  conversions, `"type"` for type mismatches or assertions, `"nil"` for nil
++  references, `"retry"` for retry exhaustion, `"none"` for a nil input, and
++  `"custom"` otherwise (including errors raised with `throw`).
+diff --git a/docs/language-definition.md b/docs/language-definition.md
+index 69efbdf..88ec2b8 100644
+--- a/docs/language-definition.md
++++ b/docs/language-definition.md
+@@ -1064,3 +1064,25 @@ Returns the values resulting from the unsigned Right Shift operation.
+ ```expr
+ bitushr(-0b101, 2) == 4611686018427387902
+ ```
++
++## Runtime error handling
++
++`try(expression, fallback)` evaluates `fallback` only if `expression` raises a
++runtime error. It takes exactly two arguments.
++
++Use the block form to bind the error, filter on its message, or run cleanup:
++
++```expr
++try { load() } catch err is "temporary" { retry } finally { cleanup() }
++```
++
++The catch binding is optional and is visible only in the catch body. The `is`
++clause requires a binding and a string literal. It matches a case-sensitive
++substring of the error message. Nonmatching errors propagate. The value of the
++successful try body or catch body is the value of the expression.
++
++An optional `finally` runs when leaving the try/catch, even if an error is
++propagating. Its result is discarded; an error raised there takes precedence.
++`retry` restarts the associated try body before its `finally` runs. It allows
++three restarts after the initial attempt; a fourth request raises a retry
++exhaustion error. Evaluating `retry` outside a catch raises a runtime error.
+diff --git a/error_handling_test.go b/error_handling_test.go
+new file mode 100644
+index 0000000..d140c90
+--- /dev/null
++++ b/error_handling_test.go
+@@ -0,0 +1,82 @@
++package expr_test
++
++import (
++	"errors"
++	"reflect"
++	"strings"
++	"testing"
++
++	"github.com/expr-lang/expr"
++	"github.com/expr-lang/expr/vm"
++)
++
++func TestErrorHandling(t *testing.T) {
++	for _, optimize := range []bool{false, true} {
++		for _, tc := range []struct {
++			code  string
++			want  any
++			calls int
++			log   string
++		}{
++			{`try(2, throw("unused"))`, 2, 0, ""},
++			{`10 + try(1 % 0, 2)`, 12, 0, ""},
++			{`try { throw(42) } catch e is "42" { string(e) } finally { mark("done") }`, "42", 0, "done"},
++			{`try(try { throw("bad") } catch e is "other" { mark("wrong") } finally { mark("done") }, 7)`, 7, 0, "done"},
++			{`try { try { throw("body") } catch { throw("handler") } finally { throw("cleanup") } } catch e { string(e) }`, "cleanup", 0, ""},
++			{`try { mark("body"); 8 } catch { mark("wrong") } finally { mark("done"); 9 }`, 8, 0, "bodydone"},
++			{`try { flaky() } catch { retry } finally { mark("done") }`, 3, 3, "done"},
++			{`try { flaky() } catch { try { retry } catch { mark("wrong") } finally { mark("inner") } }`, 3, 3, "innerinner"},
++			{`try { try { fail() } catch { retry } finally { mark("done") } } catch e { errtype(e) }`, "retry", 4, "done"},
++			{`let e = "outer"; [try { throw("inner") } catch e { string(e) }, e]`, []any{"inner", "outer"}, 0, ""},
++			{`map([1, 2], try(sum(map([1], throw(#))), #))`, []any{1, 2}, 0, ""},
++			{`[try { [1][2] } catch e { errtype(e) }, try { int("abc") } catch e { errtype(e) }, try { bad() + 1 } catch e { errtype(e) }, try { pointer.Value } catch e { errtype(e) }, try { throw("index out of range") } catch e { errtype(e) }, errtype(nil)]`, []any{"index", "conversion", "type", "nil", "custom", "none"}, 0, ""},
++		} {
++			t.Run(tc.code, func(t *testing.T) {
++				calls, log := 0, ""
++				hostErr := errors.New("failed")
++				type object struct{ Value int }
++				env := map[string]any{
++					"flaky": func() (int, error) {
++						calls++
++						if calls < 3 {
++							return 0, hostErr
++						}
++						return calls, nil
++					},
++					"fail": func() (int, error) { calls++; return 0, hostErr },
++					"mark": func(value string) string { log += value; return value },
++					"bad":  func() any { return "a" }, "pointer": (*object)(nil),
++				}
++				p, err := expr.Compile(tc.code, expr.Env(env), expr.AllowUndefinedVariables(), expr.Optimize(optimize))
++				if err != nil {
++					t.Fatal(err)
++				}
++				var machine vm.VM
++				for i := 0; i < 2; i++ {
++					calls, log = 0, ""
++					got, err := machine.Run(p, env)
++					if err != nil || !reflect.DeepEqual(got, tc.want) || calls != tc.calls || log != tc.log {
++						t.Fatalf("optimization %v: got (%#v, %v, %d, %q); want (%#v, nil, %d, %q)", optimize, got, err, calls, log, tc.want, tc.calls, tc.log)
++					}
++				}
++			})
++		}
++	}
++}
++
++func TestErrorHandlingInvalid(t *testing.T) {
++	for _, code := range []string{`try()`, `try(1)`, `try(1,2,3)`, `throw()`, `throw(1,2)`, `errtype()`, `errtype(1,2)`, `try { 1 } catch e is 3 { 2 }`} {
++		if _, err := expr.Compile(code); err == nil {
++			t.Errorf("compiled %q", code)
++		}
++	}
++	for code, want := range map[string]string{`retry`: "retry outside a catch", `try { throw("original") } catch e is "no match" { 0 } finally { 1 }`: "original"} {
++		p, err := expr.Compile(code)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err = expr.Run(p, nil); err == nil || !strings.Contains(err.Error(), want) {
++			t.Errorf("%q: got %v, want %q", code, err, want)
++		}
++	}
++}
+diff --git a/internal/errhandling/errors.go b/internal/errhandling/errors.go
+new file mode 100644
+index 0000000..1b89296
+--- /dev/null
++++ b/internal/errhandling/errors.go
+@@ -0,0 +1,71 @@
++package errhandling
++
++import (
++	"errors"
++	"fmt"
++	"reflect"
++	"runtime"
++	"strconv"
++	"strings"
++)
++
++type classified struct{ kind, message string }
++
++func (e *classified) Error() string { return e.message }
++
++func New(kind, message string) error { return &classified{kind, message} }
++
++func Cause(value any) error {
++	if err, ok := value.(error); ok {
++		return err
++	}
++	kind := "custom"
++	if s, ok := value.(string); ok {
++		switch {
++		case strings.HasPrefix(s, "invalid operation:"), strings.HasPrefix(s, "invalid argument for "), strings.HasPrefix(s, "cannot fetch "), strings.HasPrefix(s, "cannot slice "), strings.Contains(s, "not defined on"):
++			kind = "type"
++		}
++	}
++	return New(kind, fmt.Sprint(value))
++}
++
++func Type(value any) string {
++	if value == nil {
++		return "none"
++	}
++	v := reflect.ValueOf(value)
++	switch v.Kind() {
++	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
++		if v.IsNil() {
++			return "none"
++		}
++	}
++	err, ok := value.(error)
++	if !ok {
++		return "custom"
++	}
++	var tagged *classified
++	if errors.As(err, &tagged) {
++		return tagged.kind
++	}
++	var conversion *strconv.NumError
++	if errors.As(err, &conversion) {
++		return "conversion"
++	}
++	var assertion *runtime.TypeAssertionError
++	var reflectError *reflect.ValueError
++	if errors.As(err, &assertion) || errors.As(err, &reflectError) {
++		return "type"
++	}
++	var runtimeError runtime.Error
++	if errors.As(err, &runtimeError) {
++		msg := runtimeError.Error()
++		switch {
++		case strings.Contains(msg, "out of range"), strings.Contains(msg, "bounds"), strings.Contains(msg, "out of bounds"):
++			return "index"
++		case strings.Contains(msg, "nil pointer"), strings.Contains(msg, "nil memory address"):
++			return "nil"
++		}
++	}
++	return "custom"
++}
+diff --git a/optimizer/optimizer.go b/optimizer/optimizer.go
+index 9e4c75d..f0dc7a3 100644
+--- a/optimizer/optimizer.go
++++ b/optimizer/optimizer.go
+@@ -9,10 +9,10 @@ import (
+ )
+ 
+ func Optimize(node *Node, config *conf.Config) error {
+-	Walk(node, &inArray{})
++	walk(node, &inArray{})
+ 	for limit := 1000; limit >= 0; limit-- {
+ 		fold := &fold{}
+-		Walk(node, fold)
++		walk(node, fold)
+ 		if fold.err != nil {
+ 			return fold.err
+ 		}
+@@ -25,7 +25,7 @@ func Optimize(node *Node, config *conf.Config) error {
+ 			constExpr := &constExpr{
+ 				fns: config.ConstFns,
+ 			}
+-			Walk(node, constExpr)
++			walk(node, constExpr)
+ 			if constExpr.err != nil {
+ 				return constExpr.err
+ 			}
+@@ -34,17 +34,17 @@ func Optimize(node *Node, config *conf.Config) error {
+ 			}
+ 		}
+ 	}
+-	Walk(node, &inRange{})
+-	Walk(node, &filterMap{})
+-	Walk(node, &filterLen{})
+-	Walk(node, &filterLast{})
+-	Walk(node, &filterFirst{})
+-	Walk(node, &predicateCombination{})
+-	Walk(node, &sumRange{})
+-	Walk(node, &sumArray{})
+-	Walk(node, &sumMap{})
+-	Walk(node, &countAny{})
+-	Walk(node, &countThreshold{})
++	walk(node, &inRange{})
++	walk(node, &filterMap{})
++	walk(node, &filterLen{})
++	walk(node, &filterLast{})
++	walk(node, &filterFirst{})
++	walk(node, &predicateCombination{})
++	walk(node, &sumRange{})
++	walk(node, &sumArray{})
++	walk(node, &sumMap{})
++	walk(node, &countAny{})
++	walk(node, &countThreshold{})
+ 	return nil
+ }
+ 
+@@ -80,3 +80,15 @@ func patchCopyType(node *Node, newNode Node) {
+ 	newNode.SetType(t)
+ 	Patch(node, newNode)
+ }
++
++// Protected branches must execute at runtime, even when their inputs are constant.
++type protectedVisitor struct{ Visitor }
++
++func (protectedVisitor) Descend(node Node) bool {
++	_, protected := node.(*TryNode)
++	return !protected
++}
++
++func walk(node *Node, visitor Visitor) {
++	Walk(node, protectedVisitor{visitor})
++}
+diff --git a/parser/parser.go b/parser/parser.go
+index 9e24a71..1d68b13 100644
+--- a/parser/parser.go
++++ b/parser/parser.go
+@@ -448,10 +448,18 @@ func (p *Parser) parseSecondary() Node {
+ 	var node Node
+ 	token := p.current
+ 
++	if token.Is(Identifier, "retry") {
++		p.next()
++		return p.parsePostfixExpression(p.createNode(&RetryNode{}, token.Location))
++	}
++
+ 	switch token.Kind {
+ 
+ 	case Identifier:
+ 		p.next()
++		if token.Value == "try" && p.current.Is(Bracket, "{") {
++			return p.parsePostfixExpression(p.parseTryBlock(token))
++		}
+ 		switch token.Value {
+ 		case "true":
+ 			node = p.createNode(&BoolNode{Value: true}, token.Location)
+@@ -566,7 +574,44 @@ func (p *Parser) toFloatNode(number float64) Node {
+ 	return p.createNode(&FloatNode{Value: number}, p.current.Location)
+ }
+ 
++func (p *Parser) parseTryBlock(token Token) Node {
++	block := func() Node {
++		p.expect(Bracket, "{")
++		if p.err != nil {
++			return nil
++		}
++		body := p.parseSequenceExpression()
++		p.expect(Bracket, "}")
++		return body
++	}
++	n := &TryNode{Block: true, Body: block()}
++	p.expect(Identifier, "catch")
++	if p.current.Is(Identifier) && p.err == nil {
++		n.Binding = p.current.Value
++		p.next()
++		if p.current.Is(Identifier, "is") {
++			p.next()
++			n.HasFilter, n.Filter = true, p.current.Value
++			p.expect(String)
++		}
++	}
++	n.Handler = block()
++	if p.current.Is(Identifier, "finally") && p.err == nil {
++		p.next()
++		n.Finally = block()
++	}
++	return p.createNode(n, token.Location)
++}
++
+ func (p *Parser) parseCall(token Token, arguments []Node, checkOverrides bool) Node {
++	if token.Value == "try" {
++		args := p.parseArguments(arguments)
++		if len(args) != 2 {
++			p.errorAt(token, "try requires exactly two arguments (got %d)", len(args))
++			return nil
++		}
++		return p.createNode(&TryNode{Body: args[0], Handler: args[1]}, token.Location)
++	}
+ 	var node Node
+ 
+ 	isOverridden := false
+diff --git a/vm/opcodes.go b/vm/opcodes.go
+index 5fca0fa..a741f8a 100644
+--- a/vm/opcodes.go
++++ b/vm/opcodes.go
+@@ -86,5 +86,9 @@ const (
+ 	OpBegin
+ 	OpAnd
+ 	OpOr
++	OpTry
++	OpTryResult
++	OpFinallyEnd
++	OpRetry
+ 	OpEnd // This opcode must be at the end of this list.
+ )
+diff --git a/vm/program.go b/vm/program.go
+index 7eb96bd..0dcb5fe 100644
+--- a/vm/program.go
++++ b/vm/program.go
+@@ -381,6 +381,14 @@ func (program *Program) DisassembleWriter(w io.Writer) {
+ 		case OpOr:
+ 			code("OpOr")
+ 
++		case OpTry:
++			constant("OpTry")
++		case OpTryResult:
++			code("OpTryResult")
++		case OpFinallyEnd:
++			code("OpFinallyEnd")
++		case OpRetry:
++			argument("OpRetry")
+ 		case OpEnd:
+ 			code("OpEnd")
+ 
+diff --git a/vm/runtime/runtime.go b/vm/runtime/runtime.go
+index bc6f2b4..5622b4b 100644
+--- a/vm/runtime/runtime.go
++++ b/vm/runtime/runtime.go
+@@ -9,6 +9,7 @@ import (
+ 	"sync"
+ 
+ 	"github.com/expr-lang/expr/internal/deref"
++	"github.com/expr-lang/expr/internal/errhandling"
+ )
+ 
+ var fieldCache sync.Map
+@@ -21,7 +22,7 @@ type fieldCacheKey struct {
+ func Fetch(from, i any) any {
+ 	v := reflect.ValueOf(from)
+ 	if v.Kind() == reflect.Invalid {
+-		panic(fmt.Sprintf("cannot fetch %v from %T", i, from))
++		panic(errhandling.New("nil", fmt.Sprintf("cannot fetch %v from %T", i, from)))
+ 	}
+ 
+ 	// Methods can be defined on any type.
+@@ -39,6 +40,9 @@ func Fetch(from, i any) any {
+ 	// copy them to a value.
+ 	// De-reference everything if necessary (interface and pointers)
+ 	v = deref.Value(v)
++	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
++		panic(errhandling.New("nil", fmt.Sprintf("cannot fetch %v from %T", i, from)))
++	}
+ 
+ 	switch v.Kind() {
+ 	case reflect.Array, reflect.Slice, reflect.String:
+@@ -48,7 +52,7 @@ func Fetch(from, i any) any {
+ 			index = l + index
+ 		}
+ 		if index < 0 || index >= l {
+-			panic(fmt.Sprintf("index out of range: %v (array length is %v)", index, l))
++			panic(errhandling.New("index", fmt.Sprintf("index out of range: %v (array length is %v)", index, l)))
+ 		}
+ 		value := v.Index(index)
+ 		if value.IsValid() {
+@@ -110,6 +114,9 @@ func FetchField(from any, field *Field) any {
+ 	v := reflect.ValueOf(from)
+ 	if v.Kind() != reflect.Invalid {
+ 		v = reflect.Indirect(v)
++		if !v.IsValid() {
++			panic(errhandling.New("nil", fmt.Sprintf("cannot get %v from %T", field.Path[0], from)))
++		}
+ 
+ 		// We can use v.FieldByIndex here, but it will panic if the field
+ 		// is not exists. And we need to recover() to generate a more
+@@ -133,7 +140,7 @@ func fieldByIndex(v reflect.Value, field *Field) reflect.Value {
+ 		if i > 0 {
+ 			if v.Kind() == reflect.Ptr {
+ 				if v.IsNil() {
+-					panic(fmt.Sprintf("cannot get %v from %v", field.Path[i], field.Path[i-1]))
++					panic(errhandling.New("nil", fmt.Sprintf("cannot get %v from %v", field.Path[i], field.Path[i-1])))
+ 				}
+ 				v = v.Elem()
+ 			}
+@@ -347,7 +354,7 @@ func ToInt(a any) int {
+ 	case uint64:
+ 		return int(x)
+ 	default:
+-		panic(fmt.Sprintf("invalid operation: int(%T)", x))
++		panic(errhandling.New("conversion", fmt.Sprintf("invalid operation: int(%T)", x)))
+ 	}
+ }
+ 
+@@ -378,7 +385,7 @@ func ToInt64(a any) int64 {
+ 	case uint64:
+ 		return int64(x)
+ 	default:
+-		panic(fmt.Sprintf("invalid operation: int64(%T)", x))
++		panic(errhandling.New("conversion", fmt.Sprintf("invalid operation: int64(%T)", x)))
+ 	}
+ }
+ 
+@@ -409,7 +416,7 @@ func ToFloat64(a any) float64 {
+ 	case uint64:
+ 		return float64(x)
+ 	default:
+-		panic(fmt.Sprintf("invalid operation: float(%T)", x))
++		panic(errhandling.New("conversion", fmt.Sprintf("invalid operation: float(%T)", x)))
+ 	}
+ }
+ 
+@@ -421,7 +428,7 @@ func ToBool(a any) bool {
+ 	case bool:
+ 		return x
+ 	default:
+-		panic(fmt.Sprintf("invalid operation: bool(%T)", x))
++		panic(errhandling.New("conversion", fmt.Sprintf("invalid operation: bool(%T)", x)))
+ 	}
+ }
+ 
+diff --git a/vm/try.go b/vm/try.go
+new file mode 100644
+index 0000000..a423090
+--- /dev/null
++++ b/vm/try.go
+@@ -0,0 +1,100 @@
++package vm
++
++import (
++	"strings"
++
++	"github.com/expr-lang/expr/internal/errhandling"
++)
++
++// TryRegion describes a protected region, finalized by the compiler before execution.
++type TryRegion struct {
++	Body, Handler, Finally, End, Binding int
++	Filter                               string
++	HasFilter                            bool
++}
++
++type tryPhase uint8
++
++const (
++	tryBody tryPhase = iota
++	tryHandler
++	tryFinally
++)
++
++type interruption struct {
++	cause error
++	pc    int
++	retry int
++}
++
++type tryFrame struct {
++	region              *TryRegion
++	id                  int
++	stack, scopes, pool int
++	phase               tryPhase
++	retries             int
++	result              any
++	pending             interruption
++}
++
++func (vm *VM) unwind(f *tryFrame) {
++	clearSlice(vm.Stack[f.stack:])
++	vm.Stack = vm.Stack[:f.stack]
++	clearSlice(vm.Scopes[f.scopes:])
++	vm.Scopes = vm.Scopes[:f.scopes]
++	vm.scopePoolIdx = f.pool
++	vm.currScope = nil
++	if f.scopes > 0 {
++		vm.currScope = vm.Scopes[f.scopes-1]
++	}
++}
++
++func (vm *VM) leaveTry() {
++	last := len(vm.handlers) - 1
++	f := &vm.handlers[last]
++	if f.region.Binding >= 0 {
++		vm.Variables[f.region.Binding] = nil
++	}
++	vm.handlers[last] = tryFrame{}
++	vm.handlers = vm.handlers[:last]
++}
++
++// route handles an error or retry until execution can resume, or nothing can
++// handle the interruption. Only the body phase is eligible for its catch.
++func (vm *VM) route(signal interruption) interruption {
++	for len(vm.handlers) > 0 {
++		f := &vm.handlers[len(vm.handlers)-1]
++		vm.unwind(f)
++		if signal.cause == nil && signal.retry == f.id && f.phase == tryHandler {
++			if f.retries < 3 {
++				f.retries++
++				f.phase = tryBody
++				if f.region.Binding >= 0 {
++					vm.Variables[f.region.Binding] = nil
++				}
++				vm.ip = f.region.Body
++				return interruption{}
++			}
++			signal.cause = errhandling.New("retry", "retry limit exhausted (3 retries)")
++		}
++		if signal.cause != nil && f.phase == tryBody && (!f.region.HasFilter || strings.Contains(signal.cause.Error(), f.region.Filter)) {
++			f.phase = tryHandler
++			if f.region.Binding >= 0 {
++				vm.Variables[f.region.Binding] = signal.cause
++			}
++			vm.ip = f.region.Handler
++			return interruption{}
++		}
++		if f.phase != tryFinally && f.region.Finally >= 0 {
++			f.phase = tryFinally
++			f.pending = signal
++			vm.ip = f.region.Finally
++			return interruption{}
++		}
++		vm.leaveTry()
++	}
++	if signal.cause == nil {
++		signal.cause = errhandling.New("custom", "retry outside a catch block")
++	}
++	return signal
++}
+diff --git a/vm/vm.go b/vm/vm.go
+index ba3b538..48dcb70 100644
+--- a/vm/vm.go
++++ b/vm/vm.go
+@@ -14,6 +14,7 @@ import (
+ 	"github.com/expr-lang/expr/conf"
+ 	"github.com/expr-lang/expr/file"
+ 	"github.com/expr-lang/expr/internal/deref"
++	"github.com/expr-lang/expr/internal/errhandling"
+ 	"github.com/expr-lang/expr/vm/runtime"
+ )
+ 
+@@ -48,27 +49,11 @@ type VM struct {
+ 	curr         chan int
+ 	scopePool    []Scope // Pre-allocated pool of Scope values; grows as needed but never shrinks
+ 	scopePoolIdx int     // Current index into scopePool for allocation
+-	currScope    *Scope  // Cached pointer to the current scope (optimization)
++	handlers     []tryFrame
++	currScope    *Scope // Cached pointer to the current scope (optimization)
+ }
+ 
+-func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+-	defer func() {
+-		if r := recover(); r != nil {
+-			var location file.Location
+-			if vm.ip-1 < len(program.locations) {
+-				location = program.locations[vm.ip-1]
+-			}
+-			f := &file.Error{
+-				Location: location,
+-				Message:  fmt.Sprintf("%v", r),
+-			}
+-			if err, ok := r.(error); ok {
+-				f.Wrap(err)
+-			}
+-			err = f.Bind(program.source)
+-		}
+-	}()
+-
++func (vm *VM) Run(program *Program, env any) (any, error) {
+ 	if vm.Stack == nil {
+ 		vm.Stack = make([]any, 0, 2)
+ 	} else {
+@@ -90,7 +75,45 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 	vm.memory = 0
+ 	vm.ip = 0
+ 
++	defer func() {
++		for len(vm.handlers) > 0 {
++			vm.leaveTry()
++		}
++	}()
++	if debug && vm.debug {
++		defer close(vm.curr)
++		defer close(vm.step)
++	}
++
+ 	var fnArgsBuf []any
++	for vm.ip < len(program.Bytecode) {
++		signal := vm.dispatch(program, env, &fnArgsBuf)
++		if signal.cause == nil && signal.retry < 0 {
++			break
++		}
++		if failure := vm.route(signal); failure.cause != nil {
++			f := &file.Error{Message: fmt.Sprintf("%v", failure.cause)}
++			if failure.pc >= 0 && failure.pc < len(program.locations) {
++				f.Location = program.locations[failure.pc]
++			}
++			f.Wrap(failure.cause)
++			return nil, f.Bind(program.source)
++		}
++	}
++	if len(vm.Stack) > 0 {
++		return vm.pop(), nil
++	}
++	return nil, nil
++}
++
++func (vm *VM) dispatch(program *Program, env any, argsBuffer *[]any) (signal interruption) {
++	defer func() {
++		if r := recover(); r != nil {
++			signal = interruption{cause: errhandling.Cause(r), pc: vm.ip - 1, retry: -1}
++		}
++	}()
++	fnArgsBuf := *argsBuffer
++	defer func() { *argsBuffer = fnArgsBuf }()
+ 
+ 	for vm.ip < len(program.Bytecode) {
+ 		if debug && vm.debug {
+@@ -368,7 +391,7 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 		case OpCall:
+ 			v := vm.pop()
+ 			if v == nil {
+-				panic("invalid operation: cannot call nil")
++				panic(errhandling.New("nil", "invalid operation: cannot call nil"))
+ 			}
+ 			fn := reflect.ValueOf(v)
+ 			if fn.Kind() != reflect.Func {
+@@ -638,6 +661,41 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 			b := vm.pop()
+ 			vm.push(a.(bool) || b.(bool))
+ 
++		case OpTry:
++			vm.handlers = append(vm.handlers, tryFrame{
++				region: program.Constants[arg].(*TryRegion), id: arg,
++				stack: len(vm.Stack), scopes: len(vm.Scopes), pool: vm.scopePoolIdx,
++				pending: interruption{retry: -1},
++			})
++
++		case OpTryResult:
++			f := &vm.handlers[len(vm.handlers)-1]
++			result := vm.pop()
++			if f.region.Finally >= 0 {
++				f.result, f.phase = result, tryFinally
++				vm.ip = f.region.Finally
++			} else {
++				vm.ip = f.region.End
++				vm.leaveTry()
++				vm.push(result)
++			}
++
++		case OpFinallyEnd:
++			vm.pop()
++			f := vm.handlers[len(vm.handlers)-1]
++			vm.leaveTry()
++			if f.pending.cause != nil || f.pending.retry >= 0 {
++				return f.pending
++			}
++			vm.ip = f.region.End
++			vm.push(f.result)
++
++		case OpRetry:
++			if arg < 0 {
++				return interruption{cause: errhandling.New("custom", "retry outside a catch block"), pc: vm.ip - 1, retry: -1}
++			}
++			return interruption{pc: vm.ip - 1, retry: arg}
++
+ 		case OpEnd:
+ 			vm.Scopes = vm.Scopes[:len(vm.Scopes)-1]
+ 			if len(vm.Scopes) > 0 {
+@@ -655,16 +713,7 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 		}
+ 	}
+ 
+-	if debug && vm.debug {
+-		close(vm.curr)
+-		close(vm.step)
+-	}
+-
+-	if len(vm.Stack) > 0 {
+-		return vm.pop(), nil
+-	}
+-
+-	return nil, nil
++	return interruption{retry: -1}
+ }
+ 
+ func (vm *VM) push(value any) {

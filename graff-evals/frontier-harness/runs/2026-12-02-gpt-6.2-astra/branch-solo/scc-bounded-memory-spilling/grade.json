@@ -1,0 +1,26 @@
+{
+  "task": "scc-bounded-memory-spilling",
+  "model": "branch-solo",
+  "label": "branch-solo",
+  "patch_bytes": 50259,
+  "patch_sha256": "44a99f541d02dae085f256723241add36ec5f3508aa50886751c2ff2af90e900",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh71j0gr2axgn6v1f92cam6s6x82rkv6-v1.1",
+  "prepare_tail": "[verifier] model.patch applied (50259 bytes)\n[verifier] Resetting files touched by test.patch\n[verifier] Applying test.patch",
+  "verify_rc": 0,
+  "verify_tail": "com/boyter/scc/v3/processor\\t24.954s\\n\"}\n{\"Time\":\"2026-12-02T05:28:14.734878315Z\",\"Action\":\"pass\",\"Package\":\"github.com/boyter/scc/v3/processor\",\"Elapsed\":24.956}\n===== grade =====\nP2P 286/286 pass 0 fail; F2P 31/31 pass 0 fail; PARTIAL 1.0; BINARY 1\n[verifier] reward.json={\"reward\": 1, \"f2p_total\": 31, \"f2p_passed\": 31, \"p2p_total\": 286, \"p2p_passed\": 286, \"f2p\": 1.0, \"p2p\": 1.0, \"partial\": 1.0}\n",
+  "reward": {
+    "reward": 1,
+    "f2p_total": 31,
+    "f2p_passed": 31,
+    "p2p_total": 286,
+    "p2p_passed": 286,
+    "f2p": 1.0,
+    "p2p": 1.0,
+    "partial": 1.0
+  },
+  "pass_": true,
+  "f2p": 1.0,
+  "p2p": 1.0,
+  "partial": 1.0,
+  "apply_failed": false
+}

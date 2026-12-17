@@ -1,0 +1,26 @@
+{
+  "task": "fastapi-deprecation-response-headers",
+  "model": "baseline",
+  "label": "baseline",
+  "patch_bytes": 39963,
+  "patch_sha256": "44b2ac2ee0eb95cab820f1b284f2996bb53d7250b92b3db1bda67708c444836f",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh75azsnb5eqs3mf4xm0zkzha582rvcd-v1.1",
+  "prepare_tail": "[verifier] model.patch applied (39963 bytes)\n[verifier] Resetting files touched by test.patch\n[verifier] Applying test.patch\n[verifier] base pytest rc=0; new pytest rc=0 (nonzero on failing tests is normal; graded from XML)",
+  "verify_rc": 0,
+  "verify_tail": "----------- generated xml file: /logs/verifier/new.xml ------------------\n============================= 137 passed in 0.87s ==============================\n===== grade =====\nP2P 3134/3134 pass 0 fail; F2P 137/137 pass 0 fail; PARTIAL 1.0; BINARY 1\n[verifier] reward.json={\"reward\": 1, \"f2p_total\": 137, \"f2p_passed\": 137, \"p2p_total\": 3134, \"p2p_passed\": 3134, \"f2p\": 1.0, \"p2p\": 1.0, \"partial\": 1.0}\n",
+  "reward": {
+    "reward": 1,
+    "f2p_total": 137,
+    "f2p_passed": 137,
+    "p2p_total": 3134,
+    "p2p_passed": 3134,
+    "f2p": 1.0,
+    "p2p": 1.0,
+    "partial": 1.0
+  },
+  "pass_": true,
+  "f2p": 1.0,
+  "p2p": 1.0,
+  "partial": 1.0,
+  "apply_failed": false
+}

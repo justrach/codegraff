@@ -1,0 +1,35 @@
+task                                    arm           reward  f2p    p2p    apply_failed  wall_s  calls  tools  workers  tok_in     tok_out  note
+--------------------------------------  ------------  ------  -----  -----  ------------  ------  -----  -----  -------  ---------  -------  ----
+anko-typed-variable-bindings            baseline      0       0.556  1.000  no            283     28     30     0        660,558    6,095
+anko-typed-variable-bindings            branch-solo   0       0.556  1.000  no            249     24     25     0        533,736    6,103
+anko-typed-variable-bindings            branch-swarm  0       0.111  1.000  no            290     62     79     4        1,133,145  12,278
+arktype-json-schema-refs-dependencies   baseline      0       0.920  1.000  no            307     29     40     0        906,412    8,186
+arktype-json-schema-refs-dependencies   branch-solo   0       0.920  1.000  no            354     35     40     0        1,006,586  8,419
+arktype-json-schema-refs-dependencies   branch-swarm  1       1.000  1.000  no            386     91     115    5        1,662,061  16,694
+expr-try-catch-errors                   baseline      0       0.975  1.000  no            366     25     28     0        814,293    9,554
+expr-try-catch-errors                   branch-solo   1       1.000  1.000  no            461     42     48     0        1,586,540  12,933
+expr-try-catch-errors                   branch-swarm  0       0.987  1.000  no            287     99     138    6        1,787,651  21,740
+fastapi-deprecation-response-headers    baseline      1       1.000  1.000  no            214     27     29     0        764,633    6,060
+fastapi-deprecation-response-headers    branch-solo   1       1.000  1.000  no            186     20     22     0        517,065    6,150
+fastapi-deprecation-response-headers    branch-swarm  0       1.000  1.000  no            172     40     44     4        607,523    10,898
+httpx-multipart-response-parsing        baseline      1       1.000  1.000  no            154     14     16     0        285,358    4,972
+httpx-multipart-response-parsing        branch-solo   1       1.000  1.000  no            149     11     22     0        217,728    5,336
+httpx-multipart-response-parsing        branch-swarm  1       1.000  1.000  no            164     43     67     4        701,412    11,404
+katex-multicolumn-array-spans           baseline      1       1.000  1.000  no            371     33     50     0        1,034,896  9,656
+katex-multicolumn-array-spans           branch-solo   1       1.000  1.000  no            320     29     59     0        942,965    10,115
+katex-multicolumn-array-spans           branch-swarm  1       1.000  1.000  no            281     71     111    4        1,487,561  17,536
+meriyah-explicit-resource-declarations  baseline      0       0.959  1.000  no            360     27     40     0        619,554    5,348
+meriyah-explicit-resource-declarations  branch-solo   0       0.959  1.000  no            392     39     43     0        1,079,857  7,068
+meriyah-explicit-resource-declarations  branch-swarm  0       0.939  1.000  no            402     52     68     3        1,036,484  9,203
+python-statemachine-state-data-scoping  baseline      1       1.000  1.000  no            390     42     63     0        1,694,719  10,617
+python-statemachine-state-data-scoping  branch-solo   0       0.958  1.000  no            408     48     62     0        2,026,821  10,819
+python-statemachine-state-data-scoping  branch-swarm  1       1.000  1.000  no            287     96     151    5        2,423,043  22,253
+scc-bounded-memory-spilling             baseline      1       1.000  1.000  no            526     44     51     0        1,775,446  17,003
+scc-bounded-memory-spilling             branch-solo   1       1.000  1.000  no            506     45     49     0        1,628,492  13,821
+scc-bounded-memory-spilling             branch-swarm  1       1.000  1.000  no            357     85     92     4        1,798,480  24,402
+
+totals (reward from grades.jsonl only; run sums over tasks that have a run row)
+arm           pass  graded  missing  runs  wall_s  calls  tools  tok_in      tok_out
+baseline      5     9       0        9     2971    269    347    8,555,869   77,491
+branch-solo   5     9       0        9     3025    293    370    9,539,790   80,764
+branch-swarm  5     9       0        9     2626    639    865    12,637,360  146,408

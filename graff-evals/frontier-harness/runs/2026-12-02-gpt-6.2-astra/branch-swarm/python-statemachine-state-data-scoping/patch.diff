@@ -1,0 +1,1111 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 0000000..0967ef4
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/docs/states.md b/docs/states.md
+index 1694a2b..1d2cca6 100644
+--- a/docs/states.md
++++ b/docs/states.md
+@@ -40,6 +40,7 @@ True
+ | `final` | `False` | Marks this as a final (accepting) state. No outgoing transitions allowed. |
+ | `enter` | `None` | Callback(s) to run when entering this state. See {ref}`state-actions`. |
+ | `exit` | `None` | Callback(s) to run when leaving this state. See {ref}`state-actions`. |
++| `data` | `None` | State-owned variables, initialized on entry and removed after exit. |
+ | `invoke` | `None` | Background work spawned on entry, cancelled on exit. See {ref}`invoke-actions`. |
+ 
+ ```py
+@@ -59,6 +60,45 @@ True
+ ```
+ 
+ 
++## State-owned data
++
++Use `data` for values that belong to one visit to a state. Each machine gets
++its own values. On ordinary entry, defaults are copied and zero-argument
++factories are called. Use `DataVar` to declare a type constraint.
++
++```py
++>>> from statemachine import DataVar
++>>> class Review(StateChart):
++...     editing = State(initial=True, data={"notes": list, "round": DataVar(default=1, type=int)})
++...     paused = State()
++...     pause = editing.to(paused)
++...     resume = paused.to(editing)
++...
++...     def on_exit_editing(self, state_data):
++...         self.last_round = state_data["round"]
++
++>>> review = Review()
++>>> review.set_state_data(review.editing, "round", 2)
++>>> review.pause()
++>>> review.last_round
++2
++>>> review.get_state_data(review.editing) is None
++True
++>>> review.resume()
++>>> review.get_state_data(review.editing)
++{'notes': [], 'round': 1}
++
++```
++
++A callback's `state_data` includes variables from the state's ancestors.
++The nearest declaration wins; sibling parallel regions do not share their
++local variables. History entry restores saved values for direct children
++(shallow history) or the full descendant configuration (deep history).
++
++Use `set_state_data` on the state that declares the variable to validate a
++write and record it. `get_data_changes()` reports these writes for the current
++macrostep, and `state_data_values` snapshots the data across active states.
++
+ ## Initial state
+ 
+ A {ref}`StateChart` must have exactly one `initial` state. The initial state is
+diff --git a/statemachine/__init__.py b/statemachine/__init__.py
+index 7e0deac..c45225b 100644
+--- a/statemachine/__init__.py
++++ b/statemachine/__init__.py
+@@ -1,3 +1,5 @@
++from .data import DataChangeInfo
++from .data import DataVar
+ from .event import Event
+ from .state import HistoryState
+ from .state import HistoryType
+@@ -17,5 +19,7 @@ __all__ = [
+     "HistoryState",
+     "HistoryType",
+     "Event",
++    "DataVar",
++    "DataChangeInfo",
+     "TModel",
+ ]
+diff --git a/statemachine/contrib/diagram/extract.py b/statemachine/contrib/diagram/extract.py
+index 15a1f2d..4252eb1 100644
+--- a/statemachine/contrib/diagram/extract.py
++++ b/statemachine/contrib/diagram/extract.py
+@@ -99,6 +99,7 @@ def _extract_state(
+         is_active=is_active,
+         is_parallel_area=is_parallel_area,
+         is_initial=getattr(state, "initial", False),
++        data_vars=list(state.data),
+     )
+ 
+ 
+@@ -250,6 +251,30 @@ def extract(machine_or_class: "MachineRef") -> DiagramGraph:
+ 
+     Returns:
+         A DiagramGraph representing the machine's structure.
++
++    Example:
++        Data declarations annotate their owning states in both diagram formats.
++
++        >>> from statemachine.contrib.diagram import DotGraphMachine, MermaidGraphMachine
++        >>> from statemachine.io.scxml.processor import SCXMLProcessor
++        >>> processor = SCXMLProcessor()
++        >>> processor.parse_scxml('Example', '''<scxml><parallel id="p">
++        ...   <datamodel><data id="shared" expr="1"/></datamodel>
++        ...   <state id="region" initial="leaf">
++        ...     <datamodel><data id="count" expr="0"/></datamodel>
++        ...     <state id="leaf"><datamodel><data id="items" expr="[]"/></datamodel></state>
++        ...   </state>
++        ...   <state id="other"/>
++        ... </parallel></scxml>''')
++        >>> chart = processor.scs['Example']
++        >>> parallel = extract(chart).states[0]
++        >>> parallel.data_vars, parallel.children[0].data_vars
++        (['shared'], ['count'])
++        >>> dot = DotGraphMachine(chart).get_graph().to_string()
++        >>> mermaid = MermaidGraphMachine(chart).get_mermaid()
++        >>> all(f'data / {key}' in dot and f'data / {key}' in mermaid
++        ...     for key in ('shared', 'count', 'items'))
++        True
+     """
+     from statemachine.statemachine import StateChart
+ 
+diff --git a/statemachine/contrib/diagram/model.py b/statemachine/contrib/diagram/model.py
+index 3770bba..83ce86d 100644
+--- a/statemachine/contrib/diagram/model.py
++++ b/statemachine/contrib/diagram/model.py
+@@ -41,6 +41,7 @@ class DiagramState:
+     is_active: bool = False
+     is_parallel_area: bool = False
+     is_initial: bool = False
++    data_vars: List[str] = field(default_factory=list)
+ 
+ 
+ @dataclass
+diff --git a/statemachine/contrib/diagram/renderers/dot.py b/statemachine/contrib/diagram/renderers/dot.py
+index a33db79..bb4ad4b 100644
+--- a/statemachine/contrib/diagram/renderers/dot.py
++++ b/statemachine/contrib/diagram/renderers/dot.py
+@@ -271,7 +271,7 @@ class DotRenderer:
+         fillcolor = self.config.state_active_fillcolor if state.is_active else "white"
+         penwidth = self.config.state_active_penwidth if state.is_active else 2
+ 
+-        if not actions:
++        if not (actions or state.data_vars):
+             # Simple state: native rounded rectangle
+             node = pydot.Node(
+                 state.id,
+@@ -318,9 +318,12 @@ class DotRenderer:
+         font_size = self.config.state_font_size
+         action_font_size = self.config.transition_font_size
+ 
++        details = [self._format_action(action) for action in actions]
++        if state.data_vars:
++            details.append(f"data / {', '.join(state.data_vars)}")
+         action_lines = "<br/>".join(
+-            f'<font point-size="{action_font_size}">{_escape_html(self._format_action(a))}</font>'
+-            for a in actions
++            f'<font point-size="{action_font_size}">{_escape_html(detail)}</font>'
++            for detail in details
+         )
+ 
+         return (
+@@ -414,19 +417,22 @@ class DotRenderer:
+     def _build_compound_label(self, state: DiagramState) -> str:
+         """Build HTML label for a compound/parallel subgraph."""
+         name = _escape_html(state.name)
+-        if state.type == StateType.PARALLEL:
+-            return f"<b>{name}</b> &#9783;"
+-
+-        actions = [a for a in state.actions if a.type != ActionType.INTERNAL or a.body]
+-        if not actions:
+-            return f"<b>{name}</b>"
+-
+         rows = [f"<b>{name}</b>"]
+-        for action in actions:
+-            action_text = _escape_html(self._format_action(action))
+-            rows.append(
+-                f'<font point-size="{self.config.transition_font_size}">{action_text}</font>'
++        details: List[str] = []
++        if state.type == StateType.PARALLEL:
++            rows[0] += " &#9783;"
++        else:
++            details.extend(
++                self._format_action(action)
++                for action in state.actions
++                if action.type != ActionType.INTERNAL or action.body
+             )
++        if state.data_vars:
++            details.append(f"data / {', '.join(state.data_vars)}")
++
++        for detail in details:
++            text = _escape_html(detail)
++            rows.append(f'<font point-size="{self.config.transition_font_size}">{text}</font>')
+         return "<br/>".join(rows)
+ 
+     def _add_transitions_for_state(
+diff --git a/statemachine/contrib/diagram/renderers/mermaid.py b/statemachine/contrib/diagram/renderers/mermaid.py
+index 15ba61d..a269fc3 100644
+--- a/statemachine/contrib/diagram/renderers/mermaid.py
++++ b/statemachine/contrib/diagram/renderers/mermaid.py
+@@ -180,6 +180,7 @@ class MermaidRenderer:
+             for action in actions:
+                 lines.append(f"{pad}{state.id} : {self._format_action(action)}")
+ 
++        self._render_state_data(state, lines, pad)
+         if state.is_active:
+             self._active_ids.append(state.id)
+ 
+@@ -224,9 +225,16 @@ class MermaidRenderer:
+ 
+             lines.append(f"{pad}}}")
+ 
++        self._render_state_data(state, lines, pad)
+         if state.is_active:
+             self._active_ids.append(state.id)
+ 
++    @staticmethod
++    def _render_state_data(state: DiagramState, lines: List[str], pad: str) -> None:
++        if state.data_vars:
++            keys = ", ".join(state.data_vars).replace("\n", r"\n").replace("\r", r"\r")
++            lines.append(f"{pad}{state.id} : data / {keys}")
++
+     def _collect_all_descendant_ids(self, states: List[DiagramState]) -> Set[str]:
+         """Collect all state IDs in a subtree (direct children only for scope)."""
+         ids: Set[str] = set()
+diff --git a/statemachine/data.py b/statemachine/data.py
+new file mode 100644
+index 0000000..23fa235
+--- /dev/null
++++ b/statemachine/data.py
+@@ -0,0 +1,73 @@
++from builtins import type as builtin_type
++from copy import deepcopy
++from dataclasses import dataclass
++from typing import Any
++from typing import Callable
++
++from .exceptions import InvalidDefinition
++from .i18n import _
++
++_UNSET = object()
++
++
++class DataVar:
++    """Declare a state data variable with an optional type constraint or factory.
++
++    Without a factory, each entry gets a deep copy of the default. A factory is
++    called with no arguments on each entry to produce the value instead.
++
++    >>> from statemachine import DataVar
++    >>> items = DataVar(default=[], type=list)
++    >>> items.create_value().append("local")
++    >>> items.create_value()
++    []
++    >>> DataVar(factory=dict, type=dict).create_value()
++    {}
++    """
++
++    def __init__(
++        self,
++        default: Any = _UNSET,
++        *,
++        type: "builtin_type | tuple[builtin_type, ...] | None" = None,
++        factory: "Callable[[], Any] | None" = None,
++    ):
++        if default is not _UNSET and factory is not None:
++            raise InvalidDefinition(_("DataVar cannot specify both a default and a factory."))
++        if factory is not None and not callable(factory):
++            raise InvalidDefinition(_("DataVar factory must be callable."))
++        if type is not None and not (
++            isinstance(type, builtin_type)
++            or (isinstance(type, tuple) and all(isinstance(t, builtin_type) for t in type))
++        ):
++            raise InvalidDefinition(_("DataVar type must be a type or a tuple of types."))
++        self.default = None if default is _UNSET else default
++        self.type = type
++        self.factory = factory
++        if default is not _UNSET:
++            self.validate(default)
++
++    def create_value(self) -> Any:
++        """Create and validate a fresh value for an entry into the state."""
++        value = self.factory() if self.factory is not None else deepcopy(self.default)
++        self.validate(value)
++        return value
++
++    def validate(self, value: Any) -> None:
++        """Raise InvalidDefinition if the value does not match the declared type."""
++        if self.type is not None and not isinstance(value, self.type):
++            raise InvalidDefinition(
++                _("DataVar expected a value of type {!r}, got {!r}.").format(
++                    self.type, builtin_type(value)
++                )
++            )
++
++
++@dataclass(frozen=True)
++class DataChangeInfo:
++    """A change made to a state data variable during a macrostep."""
++
++    state_id: str
++    key: str
++    old_value: Any
++    new_value: Any
+diff --git a/statemachine/engines/async_.py b/statemachine/engines/async_.py
+index 9e05561..4dc5dc8 100644
+--- a/statemachine/engines/async_.py
++++ b/statemachine/engines/async_.py
+@@ -77,7 +77,10 @@ class AsyncEngine(BaseEngine):
+         cache_key = (id(transition), id(trigger_data), id(target))
+ 
+         if cache_key in self._cache:
+-            return self._cache[cache_key]
++            args, kwargs = self._cache[cache_key]
++            return args, dict(
++                kwargs, state_data=self.sm._scoped_state_data(target or transition.source)
++            )
+ 
+         event_data = EventData(trigger_data=trigger_data, transition=transition)
+         if target:
+@@ -178,10 +181,13 @@ class AsyncEngine(BaseEngine):
+ 
+             if info.state is not None:  # pragma: no branch
+                 self._debug("%s Exiting state: %s", self._log_id, info.state)
++                kwargs["state_data"] = self.sm._scoped_state_data(info.state)
+                 await self.sm._callbacks.async_call(
+                     info.state.exit.key, *args, on_error=on_error, **kwargs
+                 )
+ 
++                self.sm._exit_state_data(info.state)
++
+             self._remove_state_from_configuration(info.state)
+ 
+         return result
+@@ -223,9 +229,11 @@ class AsyncEngine(BaseEngine):
+         if self.sm.atomic_configuration_update:
+             self.sm.configuration = new_configuration
+ 
++        snapshots = self._history_entry_data(default_history_content)
+         for info in ordered_states:
+             target = info.state
+             transition = info.transition
++            self.sm._enter_state_data(target, snapshot=snapshots.get(target.id))
+             args, kwargs = await self._get_args_kwargs(
+                 transition,
+                 trigger_data,
+@@ -243,6 +251,7 @@ class AsyncEngine(BaseEngine):
+             if target.id in {t.state.id for t in states_for_default_entry if t.state}:
+                 initial_transitions = [t for t in target.transitions if t.initial]
+                 if len(initial_transitions) == 1:
++                    kwargs["state_data"] = self.sm._scoped_state_data(target)
+                     result += await self.sm._callbacks.async_call(
+                         initial_transitions[0].on.key, *args, **kwargs
+                     )
+@@ -262,7 +271,10 @@ class AsyncEngine(BaseEngine):
+ 
+             # Mark state for invocation if it has invoke callbacks registered
+             if target.invoke.key in self.sm._callbacks:
+-                self._invoke_manager.mark_for_invoke(target, trigger_data.kwargs)
++                self._invoke_manager.mark_for_invoke(
++                    target,
++                    dict(trigger_data.kwargs, state_data=self.sm._scoped_state_data(target)),
++                )
+ 
+             # Handle final states
+             if target.final:
+@@ -280,6 +292,7 @@ class AsyncEngine(BaseEngine):
+             transitions,
+         )
+         previous_configuration = self.sm.configuration
++        previous_state_data = self.sm._state_data.copy()
+         try:
+             result = await self._execute_transition_content(
+                 transitions, trigger_data, lambda t: t.before.key
+@@ -291,9 +304,11 @@ class AsyncEngine(BaseEngine):
+             )
+         except InvalidDefinition:
+             self.sm.configuration = previous_configuration
++            self.sm._state_data = previous_state_data
+             raise
+         except Exception as e:
+             self.sm.configuration = previous_configuration
++            self.sm._state_data = previous_state_data
+             self._handle_error(e, trigger_data)
+             return None
+ 
+@@ -367,6 +382,8 @@ class AsyncEngine(BaseEngine):
+         self._debug("%s Processing loop started: %s", self._log_id, self.sm.current_state_value)
+         first_result = self._sentinel
+         try:
++            if not self.internal_queue.is_empty():
++                self.sm._data_changes.clear()
+             took_events = True
+             while took_events and self.running:
+                 self.clear_cache()
+@@ -423,6 +440,7 @@ class AsyncEngine(BaseEngine):
+                         # transitions can be processed while we wait.
+                         break
+ 
++                    self.sm._data_changes.clear()
+                     self._macrostep_count += 1
+                     self._microstep_count = 0
+                     self._debug(
+@@ -475,6 +493,9 @@ class AsyncEngine(BaseEngine):
+                         self.clear()
+                         raise
+ 
++                    # Complete eventless and internal work before the next external event.
++                    break
++
+         except Exception as exc:
+             if caller_future is not None:
+                 # Route the exception to the caller's future if still pending.
+@@ -516,6 +537,7 @@ class AsyncEngine(BaseEngine):
+                             "source": transition.source,
+                             "target": transition.target,
+                             "state": state,
++                            "state_data": sm._scoped_state_data(state),
+                             "transition": transition,
+                         }
+                     )
+diff --git a/statemachine/engines/base.py b/statemachine/engines/base.py
+index 360398d..3194ae4 100644
+--- a/statemachine/engines/base.py
++++ b/statemachine/engines/base.py
+@@ -1,4 +1,5 @@
+ import logging
++from copy import deepcopy
+ from dataclasses import dataclass
+ from dataclasses import field
+ from itertools import chain
+@@ -384,6 +385,7 @@ class BaseEngine:
+             transitions,
+         )
+         previous_configuration = self.sm.configuration
++        previous_state_data = self.sm._state_data.copy()
+         try:
+             result = self._execute_transition_content(
+                 transitions, trigger_data, lambda t: t.before.key
+@@ -395,9 +397,11 @@ class BaseEngine:
+             )
+         except InvalidDefinition:
+             self.sm.configuration = previous_configuration
++            self.sm._state_data = previous_state_data
+             raise
+         except Exception as e:
+             self.sm.configuration = previous_configuration
++            self.sm._state_data = previous_state_data
+             self._handle_error(e, trigger_data)
+             return None
+ 
+@@ -428,7 +432,10 @@ class BaseEngine:
+ 
+         # Check the cache for existing results
+         if cache_key in self._cache:
+-            return self._cache[cache_key]
++            args, kwargs = self._cache[cache_key]
++            return args, dict(
++                kwargs, state_data=self.sm._scoped_state_data(target or transition.source)
++            )
+ 
+         event_data = EventData(trigger_data=trigger_data, transition=transition)
+         if target:
+@@ -482,6 +489,13 @@ class BaseEngine:
+                     [s.id for s in history_value],
+                 )
+                 self.sm.history_values[history.id] = history_value
++                self.sm._history_data[history.id] = deepcopy(
++                    {
++                        saved.id: data
++                        for saved in history_value
++                        if (data := self.sm.get_state_data(saved)) is not None
++                    }
++                )
+ 
+         return ordered_states, result
+ 
+@@ -507,7 +521,9 @@ class BaseEngine:
+             # Execute `onexit` handlers — same per-block error isolation as onentry.
+             if info.state is not None:  # pragma: no branch
+                 self._debug("%s Exiting state: %s", self._log_id, info.state)
++                kwargs["state_data"] = self.sm._scoped_state_data(info.state)
+                 self.sm._callbacks.call(info.state.exit.key, *args, on_error=on_error, **kwargs)
++                self.sm._exit_state_data(info.state)
+ 
+             self._remove_state_from_configuration(info.state)
+ 
+@@ -570,6 +586,13 @@ class BaseEngine:
+ 
+         return ordered_states, states_for_default_entry, default_history_content, new_configuration
+ 
++    def _history_entry_data(self, default_history_content):
++        """Find the snapshots selected by this entry set, excluding default entry."""
++        snapshots = {}
++        for content in default_history_content.values():
++            snapshots.update(self.sm._history_data.get(content[0].state.id, {}))
++        return snapshots
++
+     def _add_state_to_configuration(self, target: State):
+         """Add a state to the configuration if not using atomic updates."""
+         if not self.sm.atomic_configuration_update:
+@@ -662,9 +685,11 @@ class BaseEngine:
+         if self.sm.atomic_configuration_update:
+             self.sm.configuration = new_configuration
+ 
++        snapshots = self._history_entry_data(default_history_content)
+         for info in ordered_states:
+             target = info.state
+             transition = info.transition
++            self.sm._enter_state_data(target, snapshot=snapshots.get(target.id))
+             args, kwargs = self._get_args_kwargs(
+                 transition,
+                 trigger_data,
+@@ -684,6 +709,7 @@ class BaseEngine:
+             if target.id in {t.state.id for t in states_for_default_entry if t.state}:
+                 initial_transitions = [t for t in target.transitions if t.initial]
+                 if len(initial_transitions) == 1:
++                    kwargs["state_data"] = self.sm._scoped_state_data(target)
+                     result += self.sm._callbacks.call(
+                         initial_transitions[0].on.key, *args, **kwargs
+                     )
+@@ -703,7 +729,10 @@ class BaseEngine:
+ 
+             # Mark state for invocation if it has invoke callbacks registered
+             if target.invoke.key in self.sm._callbacks:
+-                self._invoke_manager.mark_for_invoke(target, trigger_data.kwargs)
++                self._invoke_manager.mark_for_invoke(
++                    target,
++                    dict(trigger_data.kwargs, state_data=self.sm._scoped_state_data(target)),
++                )
+ 
+             # Handle final states
+             if target.final:
+diff --git a/statemachine/engines/sync.py b/statemachine/engines/sync.py
+index 627b51a..87fa514 100644
+--- a/statemachine/engines/sync.py
++++ b/statemachine/engines/sync.py
+@@ -44,19 +44,21 @@ class SyncEngine(BaseEngine):
+         Given how async works on python, there's no built-in way to activate the initial state that
+         may depend on async code from the StateMachine.__init__ method.
+         """
+-        if self.sm.current_state_value is None:
++        initializing = self.sm.current_state_value is None
++        if initializing:
+             trigger_data = BoundEvent("__initial__", _sm=self.sm).build_trigger(
+                 machine=self.sm, **kwargs
+             )
+             transitions = self._initial_transitions(trigger_data)
+             self._processing.acquire(blocking=False)
+             try:
++                self.sm._data_changes.clear()
+                 self._enter_states(transitions, trigger_data, OrderedSet(), OrderedSet())
+             finally:
+                 self._processing.release()
+-        return self.processing_loop()
++        return self.processing_loop(_initial_activation=initializing)
+ 
+-    def processing_loop(self, caller_future=None):  # noqa: C901
++    def processing_loop(self, caller_future=None, *, _initial_activation=False):  # noqa: C901
+         """Process event triggers.
+ 
+         The event is put on a queue, and only the first event will have the result collected.
+@@ -77,6 +79,8 @@ class SyncEngine(BaseEngine):
+         self._debug("%s Processing loop started: %s", self._log_id, self.sm.current_state_value)
+         first_result = self._sentinel
+         try:
++            if not _initial_activation and not self.internal_queue.is_empty():
++                self.sm._data_changes.clear()
+             took_events = True
+             while took_events and self.running:
+                 self.clear_cache()
+@@ -140,6 +144,7 @@ class SyncEngine(BaseEngine):
+                         # transitions can be processed while we wait.
+                         break
+ 
++                    self.sm._data_changes.clear()
+                     self._macrostep_count += 1
+                     self._microstep_count = 0
+                     self._debug(
+@@ -170,6 +175,9 @@ class SyncEngine(BaseEngine):
+                         if not self.sm.allow_event_without_transition:
+                             raise TransitionNotAllowed(external_event.event, self.sm.configuration)
+ 
++                    # Complete eventless and internal work before the next external event.
++                    break
++
+         finally:
+             self._processing.release()
+         self._debug("%s Processing loop ended", self._log_id)
+@@ -192,6 +200,7 @@ class SyncEngine(BaseEngine):
+                             "source": transition.source,
+                             "target": transition.target,
+                             "state": state,
++                            "state_data": sm._scoped_state_data(state),
+                             "transition": transition,
+                         }
+                     )
+diff --git a/statemachine/event_data.py b/statemachine/event_data.py
+index 9eebfe4..9b11610 100644
+--- a/statemachine/event_data.py
++++ b/statemachine/event_data.py
+@@ -89,6 +89,7 @@ class EventData:
+         kwargs["model"] = self.trigger_data.model
+         kwargs["transition"] = self.transition
+         kwargs["state"] = self.state
++        kwargs["state_data"] = self.machine._scoped_state_data(self.state)
+         kwargs["source"] = self.source
+         kwargs["target"] = self.target
+         return kwargs
+diff --git a/statemachine/io/__init__.py b/statemachine/io/__init__.py
+index 41d947e..1fae2c7 100644
+--- a/statemachine/io/__init__.py
++++ b/statemachine/io/__init__.py
+@@ -43,6 +43,7 @@ class BaseStateKwargs(TypedDict, total=False):
+     initial: bool
+     final: bool
+     parallel: bool
++    data: Dict[str, Any]
+     enter: "str | ActionProtocol | Sequence[str] | Sequence[ActionProtocol]"
+     exit: "str | ActionProtocol | Sequence[str] | Sequence[ActionProtocol]"
+     donedata: "ActionProtocol | None"
+@@ -152,7 +153,7 @@ def create_machine_class_from_definition(
+         name: The class name for the generated state machine.
+         states: A mapping of state IDs to state definitions. Each state definition
+             can include ``initial``, ``final``, ``parallel``, ``name``, ``value``,
+-            ``enter``/``exit`` callbacks, ``donedata``, nested ``states``,
++            ``enter``/``exit`` callbacks, ``donedata``, state-owned ``data``, nested ``states``,
+             ``history``, and transitions via ``on`` (event-triggered) or
+             ``transitions`` (eventless).
+         **definition: Additional keyword arguments passed to the metaclass
+diff --git a/statemachine/io/scxml/parser.py b/statemachine/io/scxml/parser.py
+index 227955e..2c4a94d 100644
+--- a/statemachine/io/scxml/parser.py
++++ b/statemachine/io/scxml/parser.py
+@@ -1,5 +1,8 @@
+ import re
+ import xml.etree.ElementTree as ET
++from ast import literal_eval
++from typing import Any
++from typing import Dict
+ from typing import List
+ from typing import Literal
+ from typing import Set
+@@ -138,6 +141,36 @@ def parse_datamodel(root: ET.Element) -> "DataModel | None":
+     return data_model if data_model.data or data_model.scripts else None
+ 
+ 
++def _parse_state_data(state_elem: ET.Element) -> Dict[str, Any]:
++    """Extract only Python literals as state-owned defaults.
++
++    The document datamodel still handles SCXML expressions and global bindings.
++
++    >>> state = ET.fromstring('''<state id="a">
++    ...   <datamodel>
++    ...     <data id="items" expr="[1, None]"/>
++    ...     <data id="computed" expr="len(items)"/>
++    ...     <data id="no_expr"/>
++    ...     <data expr="True"/>
++    ...   </datamodel>
++    ...   <state id="b"><datamodel><data id="child" expr="True"/></datamodel></state>
++    ... </state>''')
++    >>> _parse_state_data(state)
++    {'items': [1, None]}
++    """
++    data: Dict[str, Any] = {}
++    for element in state_elem.findall("datamodel/data"):
++        key = element.get("id")
++        expr = element.get("expr")
++        if not key or expr is None:
++            continue
++        try:
++            data[key] = literal_eval(expr)
++        except (SyntaxError, ValueError):
++            continue
++    return data
++
++
+ def parse_history(state_elem: ET.Element) -> HistoryState:
+     state_id = state_elem.get("id")
+     if not state_id:
+@@ -169,7 +202,13 @@ def parse_state(  # noqa: C901
+         state_id = f"__auto_{uuid4().hex[:8]}"
+ 
+     initial = state_id in initial_states
+-    state = State(id=state_id, initial=initial, final=is_final, parallel=is_parallel)
++    state = State(
++        id=state_id,
++        initial=initial,
++        final=is_final,
++        parallel=is_parallel,
++        data=_parse_state_data(state_elem),
++    )
+ 
+     # Parse onentry actions
+     for onentry_elem in state_elem.findall("onentry"):
+diff --git a/statemachine/io/scxml/processor.py b/statemachine/io/scxml/processor.py
+index 52ed83f..e3b6461 100644
+--- a/statemachine/io/scxml/processor.py
++++ b/statemachine/io/scxml/processor.py
+@@ -177,6 +177,8 @@ class SCXMLProcessor:
+             state_dict["final"] = True
+         if state.parallel:
+             state_dict["parallel"] = True
++        if state.data:
++            state_dict["data"] = state.data
+ 
+         # Process enter actions
+         enter_callables: list = [
+diff --git a/statemachine/io/scxml/schema.py b/statemachine/io/scxml/schema.py
+index 0b25a77..693ad8c 100644
+--- a/statemachine/io/scxml/schema.py
++++ b/statemachine/io/scxml/schema.py
+@@ -1,5 +1,6 @@
+ from dataclasses import dataclass
+ from dataclasses import field
++from typing import Any
+ from typing import Dict
+ from typing import List
+ from typing import Literal
+@@ -144,6 +145,7 @@ class State:
+     history: Dict[str, "HistoryState"] = field(default_factory=dict)
+     donedata: "DoneData | None" = None
+     invocations: List[InvokeDefinition] = field(default_factory=list)
++    data: Dict[str, Any] = field(default_factory=dict)
+ 
+ 
+ @dataclass
+diff --git a/statemachine/state.py b/statemachine/state.py
+index e8aa572..6571ab5 100644
+--- a/statemachine/state.py
++++ b/statemachine/state.py
+@@ -1,6 +1,7 @@
+ from enum import Enum
+ from typing import TYPE_CHECKING
+ from typing import Any
++from typing import Dict
+ from typing import Generator
+ from typing import List
+ from typing import cast
+@@ -19,6 +20,8 @@ from .transition_list import TransitionList
+ if TYPE_CHECKING:
+     from .statemachine import StateChart
+ 
++_DATA_UNSET = object()
++
+ 
+ class _TransitionBuilder:
+     def __init__(self, state: "State"):
+@@ -134,6 +137,8 @@ class State:
+             See :ref:`actions`.
+         exit: One or more callbacks assigned to be executed when the state is exited.
+             See :ref:`actions`.
++        data: A dictionary of string keys to defaults, factories, or :class:`DataVar`
++            declarations used to initialize instance data on state entry.
+ 
+     State is a core component on how this library implements an expressive API to declare
+     StateMachines.
+@@ -215,7 +220,14 @@ class State:
+         invoke: Any = None,
+         donedata: Any = None,
+         _callbacks: Any = None,
++        *,
++        data: Any = _DATA_UNSET,
+     ):
++        if data is _DATA_UNSET:
++            data = {}
++        if not isinstance(data, dict) or any(not isinstance(key, str) for key in data):
++            raise InvalidDefinition(_("State data must be a dict with string keys."))
++        self.data: Dict[str, Any] = dict(data)
+         self.name = name
+         self.value = value
+         self._parallel = parallel
+@@ -251,11 +263,13 @@ class State:
+         for state in self.states:
+             state.parent = self
+             state._initial = state.initial or self.parallel
+-            setattr(self, state.id, state)
++            if state.id != "data":
++                setattr(self, state.id, state)
+ 
+         for history in self.history:
+             history.parent = self
+-            setattr(self, history.id, history)
++            if history.id != "data":
++                setattr(self, history.id, history)
+ 
+     def __eq__(self, other):
+         return (
+diff --git a/statemachine/statemachine.py b/statemachine/statemachine.py
+index d33ea12..02a7d00 100644
+--- a/statemachine/statemachine.py
++++ b/statemachine/statemachine.py
+@@ -1,4 +1,5 @@
+ import warnings
++from copy import deepcopy
+ from inspect import isawaitable
+ from typing import TYPE_CHECKING
+ from typing import Any
+@@ -17,6 +18,8 @@ from .callbacks import CallbacksRegistry
+ from .callbacks import SpecListGrouper
+ from .callbacks import SpecReference
+ from .configuration import Configuration
++from .data import DataChangeInfo
++from .data import DataVar
+ from .dispatcher import Listener
+ from .dispatcher import Listeners
+ from .engines.async_ import AsyncEngine
+@@ -148,6 +151,9 @@ class StateChart(Generic[TModel], metaclass=StateMachineMetaclass):
+         self.history_values: Dict[
+             str, List[State]
+         ] = {}  # Mapping of compound states to last active state(s).
++        self._state_data: Dict[str, Dict[str, Any]] = {}
++        self._history_data: Dict[str, Dict[str, Dict[str, Any]]] = {}
++        self._data_changes: List[DataChangeInfo] = []
+         self.state_field = state_field
+         self.start_configuration_values = (
+             [start_value] if start_value is not None else list(self.start_configuration_values)
+@@ -249,11 +255,26 @@ class StateChart(Generic[TModel], metaclass=StateMachineMetaclass):
+         del state["_callbacks"]
+         del state["_config"]
+         del state["_engine"]
++        # History can contain InstanceState proxies, which hold weak references.
++        state["_history_state_ids"] = {
++            history_id: [remembered.id for remembered in states]
++            for history_id, states in state.pop("history_values").items()
++        }
+         return state
+ 
+     def __setstate__(self, state: Dict[str, Any]) -> None:
+         listeners = state.pop("_listeners")
++        history_state_ids = state.pop("_history_state_ids", None)
+         self.__dict__.update(state)  # type: ignore[attr-defined]
++        self.__dict__.setdefault("_state_data", {})
++        self.__dict__.setdefault("_history_data", {})
++        self.__dict__.setdefault("_data_changes", [])
++        if history_state_ids is not None:
++            states_by_id = {s.id: s for s in self.states_map.values()}
++            self.history_values = {
++                history_id: [states_by_id[state_id] for state_id in state_ids]
++                for history_id, state_ids in history_state_ids.items()
++            }
+         self._callbacks = CallbacksRegistry()
+         self._config = self._build_configuration()
+         self._listeners = {}
+@@ -363,6 +384,64 @@ class StateChart(Generic[TModel], metaclass=StateMachineMetaclass):
+ 
+         return DotGraphMachine(self).get_graph()
+ 
++    def _enter_state_data(self, state: "State", snapshot: "Dict[str, Any] | None" = None):
++        if snapshot is not None:
++            self._state_data[state.id] = deepcopy(snapshot)
++        elif state.data:
++            self._state_data[state.id] = {
++                key: (
++                    declaration.create_value()
++                    if isinstance(declaration, DataVar)
++                    else declaration()
++                    if callable(declaration)
++                    else deepcopy(declaration)
++                )
++                for key, declaration in state.data.items()
++            }
++
++    def _exit_state_data(self, state: "State"):
++        self._state_data.pop(state.id, None)
++
++    def _scoped_state_data(self, state: "State | None") -> Dict[str, Any]:
++        scoped: Dict[str, Any] = {}
++        if state is not None and self._state_data:
++            for ancestor in reversed(list(state.ancestors())):
++                scoped.update(self._state_data.get(ancestor.id, {}))
++            scoped.update(self._state_data.get(state.id, {}))
++        return scoped
++
++    def get_state_data(self, state: "State | str") -> "Dict[str, Any] | None":
++        """Return the state's live local data, or ``None`` if it has no active data."""
++        state_id = state if isinstance(state, str) else state.id
++        return self._state_data.get(state_id)
++
++    @property
++    def state_data_values(self) -> Dict[str, Dict[str, Any]]:
++        """Return an independent snapshot of active state data, keyed by state ID."""
++        return deepcopy(self._state_data)
++
++    def set_state_data(self, state: "State | str", key: str, value: Any) -> None:
++        """Set a declared local variable and record its change in the current macrostep."""
++        state_id = state if isinstance(state, str) else state.id
++        data = self._state_data.get(state_id)
++        if data is None:
++            raise InvalidDefinition(_("State '{}' has no active data.").format(state_id))
++        declaration_state = next(s for s in self.states_map.values() if s.id == state_id)
++        if key not in declaration_state.data:
++            raise InvalidDefinition(
++                _("State '{}' does not declare data key '{}'.").format(state_id, key)
++            )
++        declaration = declaration_state.data[key]
++        if isinstance(declaration, DataVar):
++            declaration.validate(value)
++        old_value = data.get(key)
++        data[key] = value
++        self._data_changes.append(DataChangeInfo(state_id, key, old_value, value))
++
++    def get_data_changes(self) -> List[DataChangeInfo]:
++        """Return the changes recorded during the current or most recent macrostep."""
++        return list(self._data_changes)
++
+     @property
+     def configuration_values(self) -> OrderedSet[Any]:
+         """The state configuration values is the set of currently active states's values
+diff --git a/tests/test_state_data.py b/tests/test_state_data.py
+new file mode 100644
+index 0000000..7dedca8
+--- /dev/null
++++ b/tests/test_state_data.py
+@@ -0,0 +1,192 @@
++import pickle
++
++import pytest
++from statemachine.exceptions import InvalidDefinition
++
++from statemachine import DataChangeInfo
++from statemachine import DataVar
++from statemachine import HistoryState
++from statemachine import State
++from statemachine import StateChart
++
++
++class DataLifecycle(StateChart):
++    working = State(
++        initial=True,
++        data={"items": ["default"], "factory": list, "typed": DataVar(type=list, factory=list)},
++    )
++    idle = State()
++
++    pause = working.to(idle)
++    resume = idle.to(working)
++
++    def on_enter_working(self, state_data):
++        self.entry_data = {key: list(value) for key, value in state_data.items()}
++
++    def on_exit_working(self, state_data):
++        self.exit_data = {key: list(value) for key, value in state_data.items()}
++        self.exit_active = self.get_state_data("working") is not None
++
++
++async def test_state_data_lifecycle(sm_runner):
++    sm = await sm_runner.start(DataLifecycle)
++    other = await sm_runner.start(DataLifecycle)
++    defaults = {"items": ["default"], "factory": [], "typed": []}
++    assert sm.entry_data == defaults
++    active = sm.get_state_data(sm.working)
++    assert active == defaults
++    assert sm.get_state_data("idle") is None
++
++    snapshot = sm.state_data_values
++    for value in active.values():
++        value.append("changed")
++    assert snapshot == {"working": defaults}
++    assert other.get_state_data("working") == defaults
++
++    await sm_runner.send(sm, "pause")
++    assert sm.exit_active
++    assert sm.exit_data == {
++        "items": ["default", "changed"],
++        "factory": ["changed"],
++        "typed": ["changed"],
++    }
++    assert sm.get_state_data("working") is None
++    assert "working" not in sm.state_data_values
++
++    await sm_runner.send(sm, "resume")
++    assert sm.entry_data == defaults
++    fresh = sm.get_state_data("working")
++    assert fresh == defaults
++    assert all(fresh[key] is not value for key, value in active.items())
++
++
++async def test_set_state_data_validation_and_macrostep_changes(sm_runner):
++    class Machine(StateChart):
++        active = State(initial=True, data={"count": DataVar(default=0, type=int)})
++        inactive = State(final=True, data={"count": 1})
++
++        add = active.to(None)
++        add_again = active.to(None)
++        noop = active.to(None)
++        leave = active.to(inactive)
++
++        def on_add(self, state_data, source, target, event_data):
++            self.transition_args = (source.id, target, event_data.event.id)
++            self.set_state_data(source, "count", state_data["count"] + 1)
++            return self.raise_("add_again")
++
++        def on_add_again(self, state_data):
++            self.set_state_data("active", "count", state_data["count"] + 1)
++
++    sm = await sm_runner.start(Machine)
++    for state, key, value in [
++        ("inactive", "count", 2),
++        ("active", "unknown", 1),
++        ("active", "count", "wrong"),
++    ]:
++        with pytest.raises(InvalidDefinition):
++            sm.set_state_data(state, key, value)
++    assert sm.get_state_data("active") == {"count": 0}
++    assert sm.get_data_changes() == []
++
++    await sm_runner.send(sm, "add")
++    assert sm.transition_args == ("active", None, "add")
++    assert sm.get_state_data("active") == {"count": 2}
++    changes = sm.get_data_changes()
++    assert all(isinstance(change, DataChangeInfo) for change in changes)
++    assert [(c.state_id, c.key, c.old_value, c.new_value) for c in changes] == [
++        ("active", "count", 0, 1),
++        ("active", "count", 1, 2),
++    ]
++    await sm_runner.send(sm, "noop")
++    assert sm.get_data_changes() == []
++
++
++async def test_state_data_scope_shadows_ancestors_and_isolates_parallel_regions(sm_runner):
++    class Machine(StateChart):
++        class regions(State.Parallel, data={"common": 1, "shadow": "parallel"}):
++            class left(State.Compound, data={"left_only": 2, "shadow": "left"}):
++                leaf_left = State(initial=True, data={"shadow": "leaf"})
++
++            class right(State.Compound, data={"right_only": 3}):
++                leaf_right = State(initial=True)
++
++        end = State(final=True)
++        stop = regions.to(end)
++
++        def on_enter_leaf_left(self, state_data):
++            self.left_scope = dict(state_data)
++
++        def on_enter_leaf_right(self, state_data):
++            self.right_scope = dict(state_data)
++
++    sm = await sm_runner.start(Machine)
++    assert sm.left_scope == {"common": 1, "shadow": "leaf", "left_only": 2}
++    assert sm.right_scope == {"common": 1, "shadow": "parallel", "right_only": 3}
++    assert sm.get_state_data("regions") == {"common": 1, "shadow": "parallel"}
++    assert sm.get_state_data("leaf_left") == {"shadow": "leaf"}
++
++
++@pytest.mark.parametrize("history_type", ["shallow", "deep"])
++async def test_history_restores_data_for_remembered_states(sm_runner, history_type):
++    class Machine(StateChart):
++        class outer(State.Compound, data={"outer_value": 0}):
++            class inner(State.Compound, data={"items": list}):
++                leaf = State(initial=True, data={"leaf_value": 0})
++
++            remembered = HistoryState(type=history_type)
++
++        outside = State()
++        leave = outer.to(outside)
++        recall = outside.to(outer.remembered)  # type: ignore[has-type]
++
++        def on_enter_leaf(self, state_data):
++            self.recalled_scope = {**state_data, "items": list(state_data["items"])}
++
++    sm = await sm_runner.start(Machine)
++    old_items = sm.get_state_data("inner")["items"]
++    old_items.append("remembered")
++    sm.set_state_data("outer", "outer_value", 1)
++    sm.set_state_data("leaf", "leaf_value", 2)
++
++    await sm_runner.send(sm, "leave")
++    assert sm.get_state_data("inner") is None
++    old_items.append("not in the snapshot")
++    await sm_runner.send(sm, "recall")
++
++    assert sm.recalled_scope == {
++        "outer_value": 0,
++        "items": ["remembered"],
++        "leaf_value": 2 if history_type == "deep" else 0,
++    }
++
++
++@pytest.mark.parametrize("declaration", [[], "value", {0: "value"}])
++def test_invalid_state_data_declarations(declaration):
++    with pytest.raises(InvalidDefinition):
++        State(data=declaration)
++
++
++def test_datavar_cannot_declare_default_and_factory():
++    with pytest.raises(InvalidDefinition):
++        DataVar(default=None, factory=list)
++
++
++@pytest.mark.parametrize("options", [{"factory": 42}, {"type": (int, "str")}])
++def test_datavar_rejects_invalid_factory_and_type(options):
++    with pytest.raises(InvalidDefinition):
++        DataVar(**options)
++
++
++def test_state_data_survives_pickle():
++    sm = DataLifecycle()
++    sm.set_state_data(sm.working, "items", ["updated"])
++
++    restored = pickle.loads(pickle.dumps(sm))
++    assert restored.state_data_values == sm.state_data_values
++    restored.get_state_data("working")["items"].append("only on the restored instance")
++    assert sm.get_state_data("working")["items"] == ["updated"]
++    restored.send("pause")
++    assert restored.get_state_data("working") is None
++    restored.send("resume")
++    assert restored.get_state_data("working")["items"] == ["default"]

@@ -1,0 +1,741 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 00000000..0967ef42
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/docs/support_table.md b/docs/support_table.md
+index 8a8a8fea..aeb45e0d 100644
+--- a/docs/support_table.md
++++ b/docs/support_table.md
+@@ -708,7 +708,7 @@ use `\ce` instead|
+ |\mspace|<span style="color:firebrick;">Not supported</span>||
+ |\Mu|$\Mu$||
+ |\mu|$\mu$||
+-|\multicolumn|<span style="color:firebrick;">Not supported</span>|[Issue #269](https://github.com/KaTeX/KaTeX/issues/269)|
++|\multicolumn|$\begin{array}{lr}\multicolumn{2}{c}{x+y}\\x&y\end{array}$|`\begin{array}{lr}\multicolumn{2}{c}{x+y}\\x&y\end{array}`|
+ |{multiline}|<span style="color:firebrick;">Not supported</span>||
+ |\multimap|$\multimap$||
+ 
+diff --git a/docs/supported.md b/docs/supported.md
+index 1a487746..542d01e6 100644
+--- a/docs/supported.md
++++ b/docs/supported.md
+@@ -117,7 +117,9 @@ Acceptable line separators include: `\\`, `\cr`, `\\[distance]`, and `\cr[dista
+ 
+ The `{array}` environment supports `|` and `:` vertical separators.
+ 
+-The `{array}` environment does not yet support `\cline` or `\multicolumn`.
++Use `\multicolumn{n}{alignment}{content}` in place of a cell to span `n` columns in `array`, `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`, `Vmatrix`, `cases`, `rcases`, `aligned`, or `smallmatrix`. Use `l`, `c`, or `r` to override the alignment, with optional `|` rules on either side. For example, `\begin{array}{l|r}\multicolumn{2}{c}{x+y}\\x&y\end{array}` centers the first row across both columns and keeps the separator only in the second row.
++
++The `{array}` environment does not yet support `\cline`.
+ 
+ `\tag` can be applied to individual rows of top-level environments
+ (`align`, `align*`, `alignat`, `alignat*`, `gather`, `gather*`).
+diff --git a/src/Parser.ts b/src/Parser.ts
+index 169b2c2a..e0f269d9 100644
+--- a/src/Parser.ts
++++ b/src/Parser.ts
+@@ -185,10 +185,12 @@ export default class Parser {
+      * `breakOnTokenText`: The text of the token that the expression should end
+      *                     with, or `null` if something else should end the
+      *                     expression.
++     * `allowMulticolumn`: Whether this expression is the contents of an array cell.
+      */
+     parseExpression(
+         breakOnInfix: boolean,
+         breakOnTokenText?: BreakToken,
++        allowMulticolumn = false,
+     ): AnyParseNode[] {
+         const body = [];
+         // Keep adding atoms to the body until we can't parse any more atoms (either
+@@ -208,13 +210,21 @@ export default class Parser {
+             if (breakOnInfix && functions[lex.text] && functions[lex.text].infix) {
+                 break;
+             }
+-            const atom = this.parseAtom(breakOnTokenText);
++            // A span is a whole cell, not an atom: it cannot take scripts or
++            // appear inside an argument, group, or infix expression.
++            const atom: AnyParseNode | null | undefined =
++                allowMulticolumn && body.length === 0 && lex.text === "\\multicolumn"
++                ? this.parseFunction(breakOnTokenText, "atom", true)
++                : this.parseAtom(breakOnTokenText);
+             if (!atom) {
+                 break;
+             } else if (atom.type === "internal") {
+                 // Internal nodes do not appear in parse tree
+                 continue;
+             }
++            if (body[0]?.type === "multicolumn") {
++                throw new ParseError("\\multicolumn must occupy the entire cell", lex);
++            }
+             body.push(atom);
+         }
+         if (this.mode === "text") {
+@@ -467,6 +477,7 @@ export default class Parser {
+     parseFunction(
+         breakOnTokenText?: BreakToken,
+         name?: string, // For determining its context
++        allowMulticolumn = false,
+     ): AnyParseNode | null | undefined {
+         const token = this.fetch();
+         const func = token.text;
+@@ -476,7 +487,9 @@ export default class Parser {
+         }
+         this.consume(); // consume command token
+ 
+-        if (name && name !== "atom" && !funcData.allowedInArgument) {
++        if (funcData.type === "multicolumn" && !allowMulticolumn) {
++            throw new ParseError("\\multicolumn must occupy an entire array cell", token);
++        } else if (name && name !== "atom" && !funcData.allowedInArgument) {
+             throw new ParseError(
+                 "Got function '" + func + "' with no arguments" +
+                 (name ? " as " + name : ""), token);
+diff --git a/src/environments/array.ts b/src/environments/array.ts
+index 66231cf3..5518ee20 100644
+--- a/src/environments/array.ts
++++ b/src/environments/array.ts
+@@ -2,6 +2,7 @@ import {makeFragment, makeLineSpan, makeSpan, makeVList} from "../buildCommon";
+ import Style from "../Style";
+ import defineEnvironment from "../defineEnvironment";
+ import {parseCD} from "./cd";
++import buildMulticolumnHTML from "./multicolumnHTML";
+ import defineFunction from "../defineFunction";
+ import defineMacro from "../defineMacro";
+ import {MathNode} from "../mathMLTree";
+@@ -67,6 +68,16 @@ const validateAmsEnvironmentContext = (context: EnvContextLike) => {
+ };
+ 
+ const gatherEnvironments = new Set(["gather", "gather*"]);
++const multicolumnEnvironments = new Set([
++    "array", "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix",
++    "cases", "rcases", "aligned", "smallmatrix",
++]);
++
++const cellWidth = (cell: AnyParseNode) =>
++    cell.type === "multicolumn" ? cell.span : 1;
++
++const rowWidth = (row: AnyParseNode[]) =>
++    row.reduce((width, cell) => width + cellWidth(cell), 0);
+ 
+ // autoTag (an argument to parseArray) can be one of three values:
+ // * undefined: Regular (not-top-level) array; no tags on each row
+@@ -87,7 +98,7 @@ function getAutoTag(name: string): boolean | null | undefined {
+  * ("text", "display", etc.), then each cell is cast into that style.
+  */
+ function parseArray(
+-    parser: Parser,
++    {parser, envName}: EnvContextLike,
+     {
+         hskipBeforeAndAfter,
+         addJot,
+@@ -114,6 +125,10 @@ function parseArray(
+     style: StyleStr,
+ ): ParseNode<"array"> {
+     parser.gullet.beginGroup();
++    const allowMulticolumn = multicolumnEnvironments.has(envName);
++    const declaredWidth = envName === "array" || envName === "cases" ||
++        envName === "rcases" ? cols?.filter(col => col.type === "align").length :
++        undefined;
+     if (!singleRow) {
+         // \cr is equivalent to \\ without the optional size argument (see below)
+         // TODO: provide helpful error when \cr is used outside array environment
+@@ -138,6 +153,8 @@ function parseArray(
+     parser.gullet.beginGroup();
+ 
+     let row: AnyParseNode[] = [];
++    let logicalWidth = 0;
++    let rowHasSpan = false;
+     const body: AnyParseNode[][] = [row];
+     const rowGaps = [];
+     const hLinesBeforeRow = [];
+@@ -170,10 +187,12 @@ function parseArray(
+ 
+     while (true) {  // eslint-disable-line no-constant-condition
+         // Parse each cell in its own group (namespace)
+-        const cellBody = parser.parseExpression(false, singleRow ? "\\end" : "\\\\");
++        const cellBody = parser.parseExpression(
++            false, singleRow ? "\\end" : "\\\\", allowMulticolumn);
+         parser.gullet.endGroup();
+         parser.gullet.beginGroup();
+-        let cell: AnyParseNode = {
++        const span = cellBody[0]?.type === "multicolumn" ? cellBody[0] : null;
++        let cell: AnyParseNode = span ? span.body : {
+             type: "ordgroup",
+             mode: parser.mode,
+             body: cellBody,
+@@ -186,10 +205,18 @@ function parseArray(
+                 body: [cell],
+             };
+         }
++        if (span) {
++            cell = {...span, body: cell};
++            rowHasSpan = true;
++        }
++        logicalWidth += cellWidth(cell);
++        if (rowHasSpan && declaredWidth !== undefined && logicalWidth > declaredWidth) {
++            throw new ParseError("\\multicolumn exceeds the available columns", cell);
++        }
+         row.push(cell);
+         const next = parser.fetch().text;
+         if (next === "&") {
+-            if (maxNumCols && row.length === maxNumCols) {
++            if (maxNumCols && logicalWidth === maxNumCols && !rowHasSpan) {
+                 if (singleRow || colSeparationType) {
+                     // {equation} or {split}
+                     throw new ParseError("Too many tab characters: &",
+@@ -235,6 +262,8 @@ function parseArray(
+             hLinesBeforeRow.push(getHLines(parser));
+ 
+             row = [];
++            logicalWidth = 0;
++            rowHasSpan = false;
+             body.push(row);
+             beginRow();
+         } else {
+@@ -282,6 +311,9 @@ type Outrow = {
+ };
+ 
+ const htmlBuilder: HtmlBuilder<"array"> = function(group, options) {
++    if (group.body.some(row => row.some(cell => cell.type === "multicolumn"))) {
++        return buildMulticolumnHTML(group, options);
++    }
+     let r;
+     let c;
+     const nr = group.body.length;
+@@ -558,8 +590,14 @@ const mathmlBuilder: MathMLBuilder<"array"> = function(group, options) {
+         const rw = group.body[i];
+         const row = [];
+         for (let j = 0; j < rw.length; j++) {
+-            row.push(new MathNode("mtd",
+-                [mml.buildGroup(rw[j], options)]));
++            const cell = rw[j];
++            const td = new MathNode("mtd", [mml.buildGroup(
++                cell.type === "multicolumn" ? cell.body : cell, options)]);
++            if (cell.type === "multicolumn") {
++                td.setAttribute("columnspan", String(cell.span));
++                td.setAttribute("columnalign", alignMap[cell.align].trim());
++            }
++            row.push(td);
+         }
+         if (group.tags && group.tags[i]) {
+             row.unshift(glue);
+@@ -698,7 +736,7 @@ const alignedHandler = function(context: EnvContextLike, args: AnyParseNode[]) {
+     const cols: AlignSpec[] = [];
+     const separationType: ColSeparationType = context.envName.includes("at") ? "alignat" : "align";
+     const isSplit = context.envName === "split";
+-    const res = parseArray(context.parser,
++    const res = parseArray(context,
+         {
+             cols,
+             addJot: true,
+@@ -738,22 +776,25 @@ const alignedHandler = function(context: EnvContextLike, args: AnyParseNode[]) {
+     }
+     const isAligned = !numCols;
+     res.body.forEach(function(row) {
+-        for (let i = 1; i < row.length; i += 2) {
+-            // Modify ordgroup node within styling node
+-            const styling = assertNodeType(row[i], "styling");
+-            const ordgroup = assertNodeType(styling.body[0], "ordgroup");
+-            ordgroup.body.unshift(emptyGroup);
++        let width = 0;
++        for (const cell of row) {
++            if (width % 2 === 1 && cell.type !== "multicolumn") {
++                const styling = assertNodeType(cell, "styling");
++                const ordgroup = assertNodeType(styling.body[0], "ordgroup");
++                ordgroup.body.unshift(emptyGroup);
++            }
++            width += cellWidth(cell);
+         }
+         if (!isAligned) { // Case 1
+-            const curMaths = row.length / 2;
++            const curMaths = width / 2;
+             if (numMaths < curMaths) {
+                 throw new ParseError(
+                     "Too many math in a row: " +
+                     `expected ${numMaths}, but got ${curMaths}`,
+                     row[0]);
+             }
+-        } else if (numCols < row.length) { // Case 2
+-            numCols = row.length;
++        } else if (numCols < width) { // Case 2
++            numCols = width;
+         }
+     });
+ 
+@@ -823,7 +864,7 @@ defineEnvironment({
+             hskipBeforeAndAfter: true, // \@preamble in lttab.dtx
+             maxNumCols: cols.length,
+         };
+-        return parseArray(context.parser, res, dCellStyle(context.envName));
++        return parseArray(context, res, dCellStyle(context.envName));
+     },
+     htmlBuilder,
+     mathmlBuilder,
+@@ -887,9 +928,9 @@ defineEnvironment({
+             }
+         }
+         const res: ParseNode<"array"> =
+-            parseArray(context.parser, payload, dCellStyle(context.envName));
++            parseArray(context, payload, dCellStyle(context.envName));
+         // Populate cols with the correct number of column alignment specs.
+-        const numCols = Math.max(0, ...res.body.map(row => row.length));
++        const numCols = Math.max(0, ...res.body.map(rowWidth));
+         res.cols = new Array(numCols).fill(
+             {type: "align", align: colAlign}
+         );
+@@ -914,7 +955,7 @@ defineEnvironment({
+     },
+     handler(context) {
+         const payload: Parameters<typeof parseArray>[1] = {arraystretch: 0.5};
+-        const res = parseArray(context.parser, payload, "script");
++        const res = parseArray(context, payload, "script");
+         res.colSeparationType = "small";
+         return res;
+     },
+@@ -953,7 +994,7 @@ defineEnvironment({
+             hskipBeforeAndAfter: false,
+             arraystretch: 0.5,
+         };
+-        const res = parseArray(context.parser, payload, "script");
++        const res = parseArray(context, payload, "script");
+         if (res.body.length > 0 &&  res.body[0].length > 1) {
+             throw new ParseError("{subarray} can contain only one column");
+         }
+@@ -1000,7 +1041,7 @@ defineEnvironment({
+             }],
+         };
+         const res: ParseNode<"array"> =
+-            parseArray(context.parser, payload, dCellStyle(context.envName));
++            parseArray(context, payload, dCellStyle(context.envName));
+         return {
+             type: "leftright",
+             mode: context.mode,
+@@ -1055,7 +1096,7 @@ defineEnvironment({
+             emptySingleRow: true,
+             leqno: context.parser.settings.leqno,
+         };
+-        return parseArray(context.parser, res, "display");
++        return parseArray(context, res, "display");
+     },
+     htmlBuilder,
+     mathmlBuilder,
+@@ -1090,7 +1131,7 @@ defineEnvironment({
+             maxNumCols: 1,
+             leqno: context.parser.settings.leqno,
+         };
+-        return parseArray(context.parser, res, "display");
++        return parseArray(context, res, "display");
+     },
+     htmlBuilder,
+     mathmlBuilder,
+diff --git a/src/environments/multicolumnHTML.ts b/src/environments/multicolumnHTML.ts
+new file mode 100644
+index 00000000..42df39ce
+--- /dev/null
++++ b/src/environments/multicolumnHTML.ts
+@@ -0,0 +1,183 @@
++import {makeFragment, makeLineSpan, makeSpan, makeVList} from "../buildCommon";
++import * as html from "../buildHTML";
++import Style from "../Style";
++import {calculateSize, makeEm} from "../units";
++
++import type {HtmlBuilder} from "../defineFunction";
++import type {DomSpan, HtmlDomNode} from "../domTree";
++import type {AlignSpec} from "./array";
++
++type ShiftedElement = {type: "elem"; elem: HtmlDomNode; shift: number};
++
++// Grid properties aren't part of CssStyle. Use a style attribute only on
++// unstyled wrappers so the markup and DOM builders both see the same CSS.
++function gridStyle(node: DomSpan, style: string): void {
++    node.setAttribute("style", style);
++}
++
++const buildMulticolumnHTML: HtmlBuilder<"array"> = (group, options) => {
++    const metrics = options.fontMetrics();
++    const ruleThickness = Math.max(metrics.arrayRuleWidth, options.minRuleThickness);
++    const pt = 1 / metrics.ptPerEm;
++    const arraycolsep = group.colSeparationType === "small"
++        ? 0.2778 * options.havingStyle(Style.SCRIPT).sizeMultiplier / options.sizeMultiplier
++        : 5 * pt;
++    const arrayskip = group.arraystretch * 12 * pt;
++    const arstrutDepth = 0.3 * arrayskip;
++
++    const alignments: Extract<AlignSpec, {type: "align"}>[] = [];
++    const separators: string[][] = [[]];
++    for (const col of group.cols || []) {
++        if (col.type === "separator") {
++            separators[alignments.length].push(col.separator);
++        } else {
++            alignments.push(col);
++            separators.push([]);
++        }
++    }
++
++    const hlines: {pos: number; dashed: boolean}[] = [];
++    let totalHeight = 0;
++    function addHLines(gap: number): void {
++        (group.hLinesBeforeRow[gap] || []).forEach((dashed, i) => {
++            if (i > 0) {
++                totalHeight += 0.25;
++            }
++            hlines.push({pos: totalHeight, dashed});
++        });
++    }
++
++    let columnCount = alignments.length;
++    addHLines(0);
++    const rows = group.body.map((row, r) => {
++        let col = 0;
++        let height = 0.7 * arrayskip;
++        let depth = arstrutDepth;
++        const top = totalHeight;
++        const rules = new Map<number, number>();
++        const setRules = (boundary: number, count: number) => {
++            rules.set(boundary, Math.max(rules.get(boundary) ?? 0, count));
++        };
++        const cells = row.map(node => {
++            const multi = node.type === "multicolumn" ? node : null;
++            const start = col;
++            const end = col += multi?.span ?? 1;
++            const elem = html.buildGroup(multi ? multi.body : node, options);
++            height = Math.max(height, elem.height);
++            depth = Math.max(depth, elem.depth);
++            if (multi) {
++                setRules(start, multi.leftRules);
++                setRules(end, multi.rightRules);
++                for (let i = start + 1; i < end; i++) {
++                    setRules(i, 0);
++                }
++            }
++            return {start, end, elem, align: multi?.align ?? alignments[start]?.align ?? "c"};
++        });
++        columnCount = Math.max(columnCount, col);
++        const gap = group.rowGaps[r];
++        const gapSize = gap ? calculateSize(gap, options) : 0;
++        if (gapSize > 0) {
++            depth = Math.max(depth, gapSize + arstrutDepth);
++        }
++        if (group.addJot) {
++            depth += 3 * pt;
++        }
++        const pos = top + height;
++        totalHeight = pos + depth + Math.min(gapSize, 0);
++        addHLines(r + 1);
++        return {cells, rules, top, height, depth, pos, bottom: totalHeight};
++    });
++
++    // Alternate boundary tracks (which carry vertical rules) and column
++    // tracks. The grid sizes its columns from all cells, including cells that
++    // cover multiple tracks. Rules don't contribute to cell width.
++    const tracks: string[] = [];
++    const children: HtmlDomNode[] = [];
++    const ruleWidth = (count: number) => count > 0
++        ? count * ruleThickness + (count - 1) * metrics.doubleRuleSep : 0;
++    for (let c = 0; c <= columnCount; c++) {
++        const declared = separators[c] || [];
++        let maxCount = 0;
++        for (const row of rows) {
++            const override = row.rules.get(c);
++            const count = override ?? declared.length;
++            maxCount = Math.max(maxCount, count);
++            const top = row === rows[0] ? 0 : row.top;
++            for (let i = 0; i < count; i++) {
++                const line = makeSpan(["vertical-separator", "multicolumn-rule"]);
++                const left = (ruleThickness + metrics.doubleRuleSep) *
++                    (i - (count - 1) / 2) - ruleThickness / 2;
++                const lineStyle = override === undefined && declared[i] === ":" ? "dashed" : "solid";
++                gridStyle(line, `grid-column:${2 * c + 1}/${2 * c + 2};top:${makeEm(top)};` +
++                    `height:${makeEm(Math.max(0, row.bottom - top))};` +
++                    `margin-left:${makeEm(left)};border-right:${makeEm(ruleThickness)} ${lineStyle};`);
++                children.push(line);
++            }
++        }
++        tracks.push(makeEm(ruleWidth(maxCount)));
++        if (c < columnCount) {
++            tracks.push("auto");
++        }
++    }
++
++    for (const row of rows) {
++        for (const {start, end, elem, align} of row.cells) {
++            const left = start > 0 || group.hskipBeforeAndAfter
++                ? alignments[start]?.pregap ?? arraycolsep : 0;
++            const right = end < columnCount || group.hskipBeforeAndAfter
++                ? alignments[end - 1]?.postgap ?? arraycolsep : 0;
++            elem.height = row.height;
++            elem.depth = row.depth;
++            const cell = makeSpan(["multicolumn-cell", "col-align-" + align], [
++                makeVList({positionType: "firstBaseline", children: [{type: "elem", elem}]}, options),
++            ]);
++            gridStyle(cell, `grid-column:${2 * start + 2}/${2 * end + 1};` +
++                `margin-top:${makeEm(row.top)};padding:0 ${makeEm(right)} 0 ${makeEm(left)};`);
++            children.push(cell);
++        }
++    }
++
++    const offset = totalHeight / 2 + metrics.axisHeight;
++    const depth = totalHeight - offset;
++    const grid = makeSpan(["multicolumn-grid"], children);
++    gridStyle(grid, `height:${makeEm(totalHeight)};grid-template-columns:${tracks.join(" ")};`);
++    // The zero-width strut establishes the inline-block's baseline at the
++    // bottom of the grid; move that baseline down to the math axis position.
++    const strut = makeSpan(["multicolumn-baseline"], [], undefined, {height: makeEm(totalHeight)});
++    let table: HtmlDomNode = makeSpan(["mtable", "multicolumn-table"], [strut, grid], options, {
++        verticalAlign: makeEm(-depth),
++    });
++    table.height = offset;
++    table.depth = depth;
++
++    if (hlines.length > 0) {
++        const hline = makeLineSpan("hline", options, ruleThickness);
++        const hdashline = makeLineSpan("hdashline", options, ruleThickness);
++        const lines: ShiftedElement[] = [{type: "elem", elem: table, shift: 0}];
++        for (const {pos, dashed} of hlines.reverse()) {
++            lines.push({type: "elem", elem: dashed ? hdashline : hline, shift: pos - offset});
++        }
++        table = makeVList({positionType: "individualShift", children: lines}, options);
++    }
++
++    const tags = group.tags;
++    if (!tags?.some(tag => tag)) {
++        return makeSpan(["mord"], [table], options);
++    }
++    const tagElems: ShiftedElement[] = rows.map((row, r) => {
++        const tag = tags[r];
++        const elem = tag === true
++            ? makeSpan(["eqn-num"], [], options)
++            : makeSpan([], tag ? html.buildExpression(tag, options, true) : [], options);
++        elem.depth = row.depth;
++        elem.height = row.height;
++        return {type: "elem", elem, shift: row.pos - offset};
++    });
++    const tagCol = makeSpan(["tag"], [
++        makeVList({positionType: "individualShift", children: tagElems}, options),
++    ], options);
++    return makeFragment([table, tagCol]);
++};
++
++export default buildMulticolumnHTML;
+diff --git a/src/functions.ts b/src/functions.ts
+index bb0a155d..f4dbd2d1 100644
+--- a/src/functions.ts
++++ b/src/functions.ts
+@@ -31,6 +31,7 @@ import "./functions/lap";
+ import "./functions/math";
+ import "./functions/mathchoice";
+ import "./functions/mclass";
++import "./functions/multicolumn";
+ import "./functions/op";
+ import "./functions/operatorname";
+ import "./functions/ordgroup";
+diff --git a/src/functions/multicolumn.ts b/src/functions/multicolumn.ts
+new file mode 100644
+index 00000000..d57e9204
+--- /dev/null
++++ b/src/functions/multicolumn.ts
+@@ -0,0 +1,40 @@
++import defineFunction from "../defineFunction";
++import ParseError from "../ParseError";
++import {assertNodeType} from "../parseNode";
++
++function isAlignment(align: string): align is "l" | "c" | "r" {
++    return align === "l" || align === "c" || align === "r";
++}
++
++defineFunction({
++    type: "multicolumn",
++    names: ["\\multicolumn"],
++    props: {
++        numArgs: 3,
++        argTypes: ["raw", "raw", "original"],
++    },
++    handler: ({parser, token}, args) => {
++        const count = assertNodeType(args[0], "raw").string.trim();
++        const span = Number(count);
++        if (!/^\+?[0-9]+$/.test(count) || !Number.isSafeInteger(span) || span < 1) {
++            throw new ParseError("Invalid \\multicolumn span: " + count, token);
++        }
++        // Each implicit column costs renderer work just like an explicit cell.
++        parser.gullet.countExpansion(span - 1);
++        const spec = assertNodeType(args[1], "raw").string.trim();
++        const match = /^(\|*)([lcr])(\|*)$/.exec(spec);
++        if (!match || !isAlignment(match[2])) {
++            throw new ParseError("Invalid \\multicolumn alignment: " + spec, token);
++        }
++        return {
++            type: "multicolumn",
++            mode: parser.mode,
++            loc: token?.loc,
++            span,
++            align: match[2],
++            leftRules: match[1].length,
++            rightRules: match[3].length,
++            body: args[2],
++        };
++    },
++});
+diff --git a/src/parseNode.ts b/src/parseNode.ts
+index b334b32c..e71c6709 100644
+--- a/src/parseNode.ts
++++ b/src/parseNode.ts
+@@ -366,6 +366,16 @@ type ParseNodeTypes = {
+         script: AnyParseNode[];
+         scriptscript: AnyParseNode[];
+     };
++    "multicolumn": {
++        type: "multicolumn";
++        mode: Mode;
++        loc?: SourceLocation | null | undefined;
++        span: number;
++        align: "l" | "c" | "r";
++        leftRules: number;
++        rightRules: number;
++        body: AnyParseNode;
++    };
+     "middle": {
+         type: "middle";
+         mode: Mode;
+diff --git a/src/styles/katex.scss b/src/styles/katex.scss
+index cfe74778..daca7b36 100644
+--- a/src/styles/katex.scss
++++ b/src/styles/katex.scss
+@@ -455,6 +455,44 @@ $display-margin: 1em 0 !default;
+         }
+     }
+ 
++    .multicolumn-table {
++        display: inline-block;
++        line-height: 0;
++
++        > .multicolumn-baseline {
++            display: inline-block;
++            width: 0;
++        }
++    }
++
++    .multicolumn-grid {
++        display: inline-grid;
++        position: relative;
++        vertical-align: bottom;
++        grid-template-rows: 100%;
++        line-height: 1.2;
++
++        > .multicolumn-cell {
++            grid-row: 1;
++            align-self: start;
++
++            > .vlist-t {
++                vertical-align: top;
++            }
++        }
++
++        > .col-align-l { text-align: left; }
++        > .col-align-c { text-align: center; }
++        > .col-align-r { text-align: right; }
++
++        > .multicolumn-rule {
++            grid-row: 1 / 2;
++            position: absolute;
++            left: 50%;
++            min-width: 0;
++        }
++    }
++
+     .svg-align {
+         text-align: left;
+     }
+diff --git a/test/multicolumn-spec.ts b/test/multicolumn-spec.ts
+new file mode 100644
+index 00000000..d36784cc
+--- /dev/null
++++ b/test/multicolumn-spec.ts
+@@ -0,0 +1,86 @@
++/** @jest-environment jsdom */
++
++import katex from "../katex";
++import ParseError from "../src/ParseError";
++import {getParsed} from "./helpers";
++
++const tex = String.raw;
++
++function render(input: string, output: "html" | "mathml"): HTMLElement {
++    const container = document.createElement("div");
++    katex.render(input, container, {output});
++    return container;
++}
++
++describe("\\multicolumn", () => {
++    it("parses a spanning cell with its alignment and edge rules", () => {
++        const [array] = getParsed(tex`\begin{array}{ccc}
++            a & \multicolumn{2}{||r|}{x+y} \\
++            b & c & d
++        \end{array}`);
++        expect(array.body.map((row: unknown[]) => row.length)).toEqual([2, 3]);
++        expect(array.body[0][1]).toMatchObject({
++            type: "multicolumn",
++            span: 2,
++            align: "r",
++            leftRules: 2,
++            rightRules: 1,
++            body: {type: "styling"},
++        });
++    });
++
++    test.each([
++        "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix",
++        "cases", "rcases", "aligned", "smallmatrix",
++    ])("renders a spanning cell in %s", (environment: string) => {
++        const input = tex`\begin{${environment}}\multicolumn{2}{c}{x} \\ a & b\end{${environment}}`;
++        const cell = render(input, "mathml").querySelector("mtd[columnspan='2']");
++        expect(cell?.textContent).toBe("x");
++    });
++
++    test.each(["0", "-1", "1.5", "x", "3"])("rejects invalid span %s", (span: string) => {
++        expect(() => getParsed(tex`\begin{array}{cc}\multicolumn{${span}}{c}{x}\end{array}`))
++            .toThrow(ParseError);
++    });
++
++    it("rejects a span wider than the columns remaining after earlier cells", () => {
++        expect(() => getParsed(tex`\begin{array}{ccc}
++            \multicolumn{2}{c}{a} & \multicolumn{2}{c}{b}
++        \end{array}`)).toThrow(ParseError);
++    });
++
++    test.each(["", "||", "cc", "l|r", "x", ":c"])("rejects invalid alignment '%s'", (alignment: string) => {
++        expect(() => getParsed(tex`\begin{array}{cc}\multicolumn{2}{${alignment}}{x}\end{array}`))
++            .toThrow(ParseError);
++    });
++
++    it("rejects use outside a supported environment", () => {
++        expect(() => getParsed(tex`\multicolumn{1}{c}{x}`)).toThrow(ParseError);
++        expect(() => getParsed(tex`\begin{gathered}\multicolumn{1}{c}{x}\end{gathered}`))
++            .toThrow(ParseError);
++    });
++
++    it("outputs one MathML cell per entry with span and overridden alignment", () => {
++        const mathml = render(tex`\begin{array}{llll}
++            \multicolumn{2}{r}{x} & \multicolumn{1}{c}{y} & z
++        \end{array}`, "mathml");
++        const cells = mathml.querySelectorAll("mtr > mtd");
++        expect(Array.from(cells, cell => cell.textContent)).toEqual(["x", "y", "z"]);
++        expect(cells[0].getAttribute("columnspan")).toBe("2");
++        expect(cells[0].getAttribute("columnalign")).toBe("right");
++        expect(cells[1].getAttribute("columnalign")).toBe("center");
++    });
++
++    it("suppresses an internal HTML rule only in the spanning row", () => {
++        const ruleCount = (columns: string, rows: string) => render(
++            tex`\begin{array}{${columns}}${rows}\end{array}`, "html",
++        ).querySelectorAll(".vertical-separator").length;
++        const spanning = tex`\multicolumn{2}{c}{x}`;
++        expect(ruleCount("c|c", spanning)).toBe(ruleCount("cc", spanning));
++        for (const mixed of [tex`${spanning} \\ a & b`, tex`a & b \\ ${spanning}`]) {
++            expect(ruleCount("c|c", mixed)).toBeGreaterThan(ruleCount("cc", mixed));
++        }
++        expect(ruleCount("cc", tex`\multicolumn{2}{|c|}{x}`))
++            .toBeGreaterThan(ruleCount("cc", spanning));
++    });
++});

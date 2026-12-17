@@ -1,0 +1,514 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 0000000..0967ef4
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/docs/api.md b/docs/api.md
+index f1bd50c..5ff5fb9 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -77,6 +77,7 @@
+ * `def .iter_bytes([chunk_size])` - **bytes iterator**
+ * `def .iter_text([chunk_size])` - **text iterator**
+ * `def .iter_lines()` - **text iterator**
++* `def .iter_multipart()` - **MultipartPart iterator**
+ * `def .close()` - **None**
+ * `def .next()` - **Response**
+ * `def .aread()` - **bytes**
+@@ -84,9 +85,16 @@
+ * `def .aiter_bytes([chunk_size])` - **async bytes iterator**
+ * `def .aiter_text([chunk_size])` - **async text iterator**
+ * `def .aiter_lines()` - **async text iterator**
++* `def .aiter_multipart()` - **async MultipartPart iterator**
+ * `def .aclose()` - **None**
+ * `def .anext()` - **Response**
+ 
++For a `multipart/*` response, each `httpx.MultipartPart` has `headers` (`httpx.Headers`)
++and `content` (`bytes`). The iterators buffer one part at a time and raise
++`httpx.DecodingError` for an invalid boundary or malformed message. Iterating
++consumes and closes a streaming response. A response already read into memory
++can be iterated again.
++
+ ## `Request`
+ 
+ *An HTTP request. Can be constructed explicitly for more control over exactly
+diff --git a/httpx/__init__.py b/httpx/__init__.py
+index 6322504..0255056 100644
+--- a/httpx/__init__.py
++++ b/httpx/__init__.py
+@@ -62,6 +62,7 @@ __all__ = [
+     "LocalProtocolError",
+     "main",
+     "MockTransport",
++    "MultipartPart",
+     "NetRCAuth",
+     "NetworkError",
+     "options",
+diff --git a/httpx/_models.py b/httpx/_models.py
+index 2cc8632..13dd901 100644
+--- a/httpx/_models.py
++++ b/httpx/_models.py
+@@ -8,6 +8,7 @@ import re
+ import typing
+ import urllib.request
+ from collections.abc import Mapping
++from dataclasses import dataclass
+ from http.cookiejar import Cookie, CookieJar
+ 
+ from ._content import ByteStream, UnattachedStream, encode_request, encode_response
+@@ -30,7 +31,11 @@ from ._exceptions import (
+     StreamConsumed,
+     request_context,
+ )
+-from ._multipart import get_multipart_boundary_from_content_type
++from ._multipart import (
++    get_multipart_boundary_from_content_type,
++    get_response_multipart_boundary,
++)
++from ._multipart_parser import MultipartParser
+ from ._status_codes import codes
+ from ._types import (
+     AsyncByteStream,
+@@ -48,7 +53,7 @@ from ._types import (
+ from ._urls import URL
+ from ._utils import to_bytes_or_str, to_str
+ 
+-__all__ = ["Cookies", "Headers", "Request", "Response"]
++__all__ = ["Cookies", "Headers", "MultipartPart", "Request", "Response"]
+ 
+ SENSITIVE_HEADERS = {"authorization", "proxy-authorization"}
+ 
+@@ -512,6 +517,14 @@ class Request:
+         self.stream = UnattachedStream()
+ 
+ 
++@dataclass
++class MultipartPart:
++    """A part of a multipart response, with its headers and body bytes."""
++
++    headers: Headers
++    content: bytes
++
++
+ class Response:
+     def __init__(
+         self,
+@@ -904,6 +917,29 @@ class Response:
+                 for chunk in chunker.flush():
+                     yield chunk
+ 
++    def _get_multipart_parser(self) -> MultipartParser:
++        boundary = get_response_multipart_boundary(self.headers.get("content-type", ""))
++        return MultipartParser(boundary)
++
++    def iter_multipart(self) -> typing.Iterator[MultipartPart]:
++        """Iterate over parts of a multipart response."""
++        with request_context(request=self._request):
++            if not hasattr(self, "_content") and self.is_stream_consumed:
++                raise StreamConsumed()
++            try:
++                parser = self._get_multipart_parser()
++                for chunk in self.iter_bytes():
++                    for headers, content in parser.feed(chunk):
++                        yield MultipartPart(Headers(headers), content)
++                for headers, content in parser.finalize():
++                    yield MultipartPart(Headers(headers), content)
++            finally:
++                if not hasattr(self, "_content") and isinstance(
++                    self.stream, SyncByteStream
++                ):
++                    self.is_stream_consumed = True
++                    self.close()
++
+     def iter_text(self, chunk_size: int | None = None) -> typing.Iterator[str]:
+         """
+         A str-iterator over the decoded response content
+@@ -1004,6 +1040,25 @@ class Response:
+                 for chunk in chunker.flush():
+                     yield chunk
+ 
++    async def aiter_multipart(self) -> typing.AsyncIterator[MultipartPart]:
++        """Asynchronously iterate over parts of a multipart response."""
++        with request_context(request=self._request):
++            if not hasattr(self, "_content") and self.is_stream_consumed:
++                raise StreamConsumed()
++            try:
++                parser = self._get_multipart_parser()
++                async for chunk in self.aiter_bytes():
++                    for headers, content in parser.feed(chunk):
++                        yield MultipartPart(Headers(headers), content)
++                for headers, content in parser.finalize():
++                    yield MultipartPart(Headers(headers), content)
++            finally:
++                if not hasattr(self, "_content") and isinstance(
++                    self.stream, AsyncByteStream
++                ):
++                    self.is_stream_consumed = True
++                    await self.aclose()
++
+     async def aiter_text(
+         self, chunk_size: int | None = None
+     ) -> typing.AsyncIterator[str]:
+diff --git a/httpx/_multipart.py b/httpx/_multipart.py
+index b4761af..4fcd3d7 100644
+--- a/httpx/_multipart.py
++++ b/httpx/_multipart.py
+@@ -7,6 +7,7 @@ import re
+ import typing
+ from pathlib import Path
+ 
++from ._exceptions import DecodingError
+ from ._types import (
+     AsyncByteStream,
+     FileContent,
+@@ -67,6 +68,43 @@ def get_multipart_boundary_from_content_type(
+     return None
+ 
+ 
++def get_response_multipart_boundary(content_type: str) -> bytes:
++    """Extract and validate the boundary of a multipart response."""
++    if "\r" in content_type or "\n" in content_type:
++        raise DecodingError("Invalid multipart Content-Type header.")
++
++    media_type, _, parameters = content_type.partition(";")
++    media_type = media_type.strip(" \t").lower()
++    if not media_type.startswith("multipart/") or media_type == "multipart/":
++        raise DecodingError("Expected a multipart Content-Type header.")
++
++    # Split on semicolons outside quoted values only. Validate the boundary
++    # after scanning all the parameters so that the last occurrence wins.
++    boundary = ""
++    start = 0
++    quoted = False
++    for index, char in enumerate(parameters + ";"):
++        if char == '"':
++            quoted = not quoted
++        elif char == ";" and (not quoted or index == len(parameters)):
++            name, equals, value = parameters[start:index].partition("=")
++            if equals and name.strip(" \t").lower() == "boundary":
++                boundary = value.strip(" \t")
++            start = index + 1
++
++    if boundary.startswith('"') and boundary.endswith('"') and len(boundary) >= 2:
++        boundary = boundary[1:-1]
++    if (
++        not boundary
++        or not boundary.isascii()
++        or boundary.startswith("=")
++        or "\x00" in boundary
++        or '"' in boundary
++    ):
++        raise DecodingError("Missing or invalid multipart boundary.")
++    return boundary.encode("ascii")
++
++
+ class DataField:
+     """
+     A single form field item, within a multipart form field.
+diff --git a/httpx/_multipart_parser.py b/httpx/_multipart_parser.py
+new file mode 100644
+index 0000000..6fccacb
+--- /dev/null
++++ b/httpx/_multipart_parser.py
+@@ -0,0 +1,117 @@
++from __future__ import annotations
++
++import re
++import typing
++
++from ._exceptions import DecodingError
++
++_LINE_END = re.compile(rb"\r\n|[\r\n]")
++_OWS = b" \t"
++_Part = typing.Tuple[typing.List[typing.Tuple[bytes, bytes]], bytes]
++
++
++class MultipartParser:
++    """Incrementally parse multipart framing without decoding the part payloads."""
++
++    def __init__(self, boundary: bytes) -> None:
++        self._delimiter = b"--" + boundary
++        self._state = "preamble"
++        self._first_line = True
++        self._line = bytearray()
++        self._trailing_cr = False
++        self._headers: list[tuple[bytes, list[bytes]]] = []
++        self._body = bytearray()
++        self._body_line_end = b""
++
++    def feed(self, chunk: bytes) -> typing.Iterator[_Part]:
++        if self._state == "closed" or not chunk:
++            return
++
++        start = 0
++        if self._trailing_cr:
++            # A CR at the end of a chunk might be the first half of CRLF.
++            start = int(chunk.startswith(b"\n"))
++            self._trailing_cr = False
++            part = self._finish_line(b"\r\n" if start else b"\r")
++            if part is not None:
++                yield part
++            if self._state == "closed":
++                return
++
++        end = len(chunk)
++        if chunk.endswith(b"\r", start):
++            end -= 1
++            self._trailing_cr = True
++
++        for match in _LINE_END.finditer(chunk, start, end):
++            self._line.extend(chunk[start : match.start()])
++            part = self._finish_line(match.group())
++            if part is not None:
++                yield part
++            if self._state == "closed":
++                return
++            start = match.end()
++
++        self._line.extend(chunk[start:end])
++
++    def finalize(self) -> typing.Iterator[_Part]:
++        if self._state == "closed":
++            return
++        part = None
++        if self._trailing_cr or self._line:
++            part = self._finish_line(b"\r" if self._trailing_cr else b"")
++        if self._state != "closed":
++            raise DecodingError("Multipart body is missing a closing boundary.")
++        if part is not None:
++            yield part
++
++    def _finish_line(self, line_end: bytes) -> _Part | None:
++        line = bytes(self._line)
++        self._line.clear()
++        first_line = self._first_line
++        self._first_line = False
++        if line.startswith(self._delimiter):
++            suffix = line[len(self._delimiter) :].rstrip(_OWS)
++            if suffix in (b"", b"--"):
++                if self._state == "headers":
++                    raise DecodingError("Multipart headers missing their blank line.")
++                return self._finish_part(closing=suffix == b"--")
++            if first_line:
++                raise DecodingError("Malformed initial multipart boundary.")
++
++        if self._state == "headers":
++            if line:
++                self._parse_header(line)
++            else:
++                self._state = "body"
++        elif self._state == "body":
++            # Keep the last terminator pending until we know whether it precedes
++            # a delimiter line (in which case it is part of the framing).
++            self._body.extend(self._body_line_end)
++            self._body.extend(line)
++            self._body_line_end = line_end
++        return None
++
++    def _finish_part(self, *, closing: bool) -> _Part | None:
++        part = None
++        if self._state == "body":
++            headers = [(name, b" ".join(values)) for name, values in self._headers]
++            part = (headers, bytes(self._body))
++            self._headers.clear()
++            self._body.clear()
++            self._body_line_end = b""
++        self._state = "closed" if closing else "headers"
++        return part
++
++    def _parse_header(self, line: bytes) -> None:
++        if line.startswith((b" ", b"\t")):
++            value = line.strip(_OWS)
++            if not self._headers or not value:
++                raise DecodingError("Malformed multipart header continuation.")
++            self._headers[-1][1].append(value)
++        else:
++            name, sep, value = line.partition(b":")
++            if not sep or not name:
++                raise DecodingError("Malformed multipart header.")
++            value = value.strip(_OWS)
++            self._headers.append((name, [value] if value else []))
+diff --git a/test b/test
+new file mode 100644
+index 0000000..a7c01bc
+--- /dev/null
++++ b/test
+@@ -0,0 +1 @@
++# TLS secrets log file, generated by OpenSSL / Python
+diff --git a/tests/models/test_multipart.py b/tests/models/test_multipart.py
+new file mode 100644
+index 0000000..1e15ccf
+--- /dev/null
++++ b/tests/models/test_multipart.py
+@@ -0,0 +1,169 @@
++import pytest
++
++import httpx
++
++HEADERS = {"Content-Type": "multipart/mixed; boundary=example"}
++
++
++@pytest.mark.parametrize("newline", [b"\r\n", b"\n", b"\r"])
++def test_multipart_parts(newline):
++    body = newline.join(
++        [
++            b"ignored preamble",
++            b"--example-not-a-delimiter",
++            b"--example \t",
++            b"X-Test: first",
++            b"\tcontinued",
++            b"x-test: second",
++            b"",
++            b"abc\x00\xff",
++            b"--example---",
++            b"--example not-a-delimiter",
++            b"",
++            b"--example",
++            b"",
++            b"--example--\t ",
++            b"ignored epilogue",
++            b"--example",
++        ]
++    )
++    response = httpx.Response(200, headers=HEADERS, content=body)
++
++    for _ in range(2):
++        first, second = response.iter_multipart()
++        assert isinstance(first, httpx.MultipartPart)
++        assert isinstance(first.headers, httpx.Headers)
++        assert first.headers.get_list("x-test") == ["first continued", "second"]
++        assert first.content == newline.join(
++            [b"abc\x00\xff", b"--example---", b"--example not-a-delimiter", b""]
++        )
++        assert second.headers == httpx.Headers()
++        assert second.content == b""
++
++
++def test_multipart_boundary_parameter():
++    response = httpx.Response(
++        200,
++        headers={
++            "Content-Type": 'MuLTiPaRT/MiXeD; boundary=old; foo="boundary=other"; '
++            'BOUNDARY\t= \t"example"\t '
++        },
++        content=b"--example\n\npayload\n--example--",
++    )
++    (part,) = response.iter_multipart()
++    assert part.content == b"payload"
++
++
++@pytest.mark.parametrize(
++    "content_type",
++    [
++        None,
++        b"text/plain; boundary=example",
++        b"multipart/; boundary=example",
++        b"multipart/mixed",
++        b"multipart/mixed; boundary= \t",
++        b'multipart/mixed; boundary=""',
++        b'multipart/mixed; boundary="=example"',
++        b"multipart/mixed; boundary==example",
++        b"multipart/mixed; boundary=ex\x00ample",
++        b"multipart/mixed; boundary=ex\xffample",
++        b"multipart/mixed\r; boundary=example",
++        b"multipart/mixed; boundary=example; ignored=foo\nbar",
++        b'multipart/mixed; boundary=example; boundary=""',
++    ],
++)
++def test_multipart_invalid_content_type(content_type):
++    headers = [] if content_type is None else [(b"Content-Type", content_type)]
++    response = httpx.Response(200, headers=headers, content=b"--example--")
++    with pytest.raises(httpx.DecodingError):
++        list(response.iter_multipart())
++
++
++@pytest.mark.parametrize(
++    "body",
++    [
++        b"",
++        b"only preamble",
++        b"--examplex\n--example--",
++        b"--example--extra\n--example--",
++        b"--example\n",
++        b"--example\n\npayload",
++        b"--example\n\npayload\n--example\n",
++        b"--example\nMissing colon\n\n\n--example--",
++        b"--example\n: empty name\n\n\n--example--",
++        b"--example\n X-Test: unexpected indent\n\n\n--example--",
++        b"--example\nX-Test: value\n \t\n\n\n--example--",
++    ],
++)
++def test_multipart_malformed_framing(body):
++    response = httpx.Response(200, headers=HEADERS, content=body)
++    with pytest.raises(httpx.DecodingError):
++        list(response.iter_multipart())
++
++
++def test_multipart_closing_boundary_only():
++    response = httpx.Response(200, headers=HEADERS, content=b"preamble\r--example-- \t")
++    assert list(response.iter_multipart()) == []
++
++
++FIRST_CHUNK = b"--example\r\n\r\nfirst\r\n--example\r\n"
++SECOND_CHUNK = b"\r\nsecond\r\n--example--\r\nepilogue"
++
++
++def test_multipart_sync_stream_incremental_and_consumed():
++    reads = []
++
++    class Stream(httpx.SyncByteStream):
++        def __iter__(self):
++            for chunk in (FIRST_CHUNK, SECOND_CHUNK):
++                reads.append(chunk)
++                for byte in chunk:
++                    yield bytes([byte])
++
++        def close(self):
++            reads.append(None)
++
++    response = httpx.Response(200, headers=HEADERS, stream=Stream())
++    parts = response.iter_multipart()
++    assert next(parts).content == b"first"
++    assert reads == [FIRST_CHUNK]
++    assert [part.content for part in parts] == [b"second"]
++    assert reads == [FIRST_CHUNK, SECOND_CHUNK, None]
++    assert response.is_closed
++    with pytest.raises(httpx.StreamConsumed):
++        list(response.iter_multipart())
++
++
++@pytest.mark.anyio
++async def test_multipart_async_stream_incremental_and_consumed():
++    reads = []
++
++    class Stream(httpx.AsyncByteStream):
++        async def __aiter__(self):
++            for chunk in (FIRST_CHUNK, SECOND_CHUNK):
++                reads.append(chunk)
++                for byte in chunk:
++                    yield bytes([byte])
++
++        async def aclose(self):
++            reads.append(None)
++
++    response = httpx.Response(200, headers=HEADERS, stream=Stream())
++    parts = response.aiter_multipart()
++    assert (await parts.__anext__()).content == b"first"
++    assert reads == [FIRST_CHUNK]
++    assert [part.content async for part in parts] == [b"second"]
++    assert reads == [FIRST_CHUNK, SECOND_CHUNK, None]
++    assert response.is_closed
++    with pytest.raises(httpx.StreamConsumed):
++        [part async for part in response.aiter_multipart()]
++
++
++@pytest.mark.anyio
++async def test_multipart_async_buffered_repeatable():
++    response = httpx.Response(200, headers=HEADERS, content=FIRST_CHUNK + SECOND_CHUNK)
++    for _ in range(2):
++        assert [part.content async for part in response.aiter_multipart()] == [
++            b"first",
++            b"second",
++        ]

@@ -1,0 +1,26 @@
+{
+  "task": "meriyah-explicit-resource-declarations",
+  "model": "branch-swarm",
+  "label": "branch-swarm",
+  "patch_bytes": 10499,
+  "patch_sha256": "431d830d3b95e658e8811c8673d6c4eaab387a634e9c0ba347dea75627275eec",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh7398skqnxqwg9hbmdj7ncmk1822aa0-v1.1",
+  "prepare_tail": "await using\n[verifier] \u2717 [f2p] test/parser/declarations/using.ts: Declarations - using > Error cases > should reject array destructuring in using\n[verifier] \u2717 [f2p] test/parser/declarations/using.ts: Declarations - using > Using in for-of loops > should parse for-of with using and of as binding name",
+  "verify_rc": 0,
+  "verify_tail": "for-of loops > should parse for-of with using and of as binding name\n    expected undefined to be 'using' // Object.is equality\nP2P 51469/51469 pass 0 fail; F2P 46/49 pass 3 fail; PARTIAL 0.9999417679257735; BINARY 0\n[verifier] reward.json={\"reward\": 0, \"f2p_total\": 49, \"f2p_passed\": 46, \"p2p_total\": 51469, \"p2p_passed\": 51469, \"f2p\": 0.9387755102040817, \"p2p\": 1.0, \"partial\": 0.9999417679257735}\n",
+  "reward": {
+    "reward": 0,
+    "f2p_total": 49,
+    "f2p_passed": 46,
+    "p2p_total": 51469,
+    "p2p_passed": 51469,
+    "f2p": 0.9387755102040817,
+    "p2p": 1.0,
+    "partial": 0.9999417679257735
+  },
+  "pass_": false,
+  "f2p": 0.9387755102040817,
+  "p2p": 1.0,
+  "partial": 0.9999417679257735,
+  "apply_failed": false
+}

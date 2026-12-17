@@ -1,0 +1,26 @@
+{
+  "task": "expr-try-catch-errors",
+  "model": "baseline",
+  "label": "baseline",
+  "patch_bytes": 29617,
+  "patch_sha256": "127566ed01b9d0d274ff2576f58d841a3d7b0767218f7d8d02a02099aa5baa23",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh71gkadwafw4ry4r6g37era0182qpms-v1.1",
+  "prepare_tail": " bytes)\n[verifier] Resetting files touched by test.patch\n[verifier] Applying test.patch\n[verifier] ===== FAILURES (2) =====\n[verifier] \u2717 [f2p] github.com/expr-lang/expr/test/trycatch.TestTryCatch_ErrtypeNilError\n[verifier] \u2717 [f2p] github.com/expr-lang/expr/test/trycatch.TestTryCatch_ErrtypeTypeError",
+  "verify_rc": 0,
+  "verify_tail": "           \t+custom\n            \tTest:       \tTestTryCatch_ErrtypeTypeError\n    --- FAIL: TestTryCatch_ErrtypeTypeError (0.00s)\nP2P 66265/66265 pass 0 fail; F2P 77/79 pass 2 fail; PARTIAL 0.9999698540938141; BINARY 0\n[verifier] reward.json={\"reward\": 0, \"f2p_total\": 79, \"f2p_passed\": 77, \"p2p_total\": 66265, \"p2p_passed\": 66265, \"f2p\": 0.9746835443037974, \"p2p\": 1.0, \"partial\": 0.9999698540938141}\n",
+  "reward": {
+    "reward": 0,
+    "f2p_total": 79,
+    "f2p_passed": 77,
+    "p2p_total": 66265,
+    "p2p_passed": 66265,
+    "f2p": 0.9746835443037974,
+    "p2p": 1.0,
+    "partial": 0.9999698540938141
+  },
+  "pass_": false,
+  "f2p": 0.9746835443037974,
+  "p2p": 1.0,
+  "partial": 0.9999698540938141,
+  "apply_failed": false
+}

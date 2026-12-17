@@ -1,0 +1,1433 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 0000000..0967ef4
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/ast/node.go b/ast/node.go
+index fbb9ae8..bc3ac71 100644
+--- a/ast/node.go
++++ b/ast/node.go
+@@ -224,6 +224,21 @@ type VariableDeclaratorNode struct {
+ 	Expr  Node   // Expression of the variable. Like "foo + 1" in "let foo = 1; foo + 1".
+ }
+ 
++// TryNode represents a protected expression and its error handler. Function
++// distinguishes try(body, fallback) from the block form.
++type TryNode struct {
++	base
++	Body, Catch, Finally Node
++	Name                 string
++	Filter               *string
++	Function             bool
++}
++
++// RetryNode restarts the try body of an active catch block.
++type RetryNode struct {
++	base
++}
++
+ // SequenceNode represents a sequence of nodes separated by semicolons.
+ // All nodes are executed, only the last node will be returned.
+ type SequenceNode struct {
+diff --git a/ast/print.go b/ast/print.go
+index 1c19744..df12aca 100644
+--- a/ast/print.go
++++ b/ast/print.go
+@@ -210,6 +210,35 @@ func (n *SequenceNode) String() string {
+ 	return strings.Join(nodes, "; ")
+ }
+ 
++func (n *TryNode) String() string {
++	if n.Function {
++		argument := func(node Node) string {
++			if _, ok := node.(*SequenceNode); ok {
++				return "(" + node.String() + ")"
++			}
++			return node.String()
++		}
++		return fmt.Sprintf("try(%s, %s)", argument(n.Body), argument(n.Catch))
++	}
++
++	out := fmt.Sprintf("try { %s } catch", n.Body.String())
++	if n.Name != "" {
++		out += " " + n.Name
++	}
++	if n.Filter != nil {
++		out += fmt.Sprintf(" is %q", *n.Filter)
++	}
++	out += fmt.Sprintf(" { %s }", n.Catch.String())
++	if n.Finally != nil {
++		out += fmt.Sprintf(" finally { %s }", n.Finally.String())
++	}
++	return out
++}
++
++func (n *RetryNode) String() string {
++	return "retry"
++}
++
+ func (n *ConditionalNode) String() string {
+ 	if !n.Ternary {
+ 		cond := n.Cond.String()
+diff --git a/ast/visitor.go b/ast/visitor.go
+index ef23758..e9ef13e 100644
+--- a/ast/visitor.go
++++ b/ast/visitor.go
+@@ -46,6 +46,11 @@ func Walk(node *Node, v Visitor) {
+ 		for i := range n.Arguments {
+ 			Walk(&n.Arguments[i], v)
+ 		}
++	case *TryNode:
++		Walk(&n.Body, v)
++		Walk(&n.Catch, v)
++		Walk(&n.Finally, v)
++	case *RetryNode:
+ 	case *PredicateNode:
+ 		Walk(&n.Node, v)
+ 	case *PointerNode:
+diff --git a/ast/visitor_test.go b/ast/visitor_test.go
+index 4fd8d82..6614d33 100644
+--- a/ast/visitor_test.go
++++ b/ast/visitor_test.go
+@@ -31,6 +31,20 @@ func TestWalk(t *testing.T) {
+ 	assert.Equal(t, []string{"foo", "bar"}, visitor.identifiers)
+ }
+ 
++func TestWalkTry(t *testing.T) {
++	var node ast.Node = &ast.TryNode{
++		Body:    &ast.IdentifierNode{Value: "body"},
++		Catch:   &ast.IdentifierNode{Value: "handler"},
++		Finally: &ast.IdentifierNode{Value: "cleanup"},
++	}
++	v := &visitor{}
++	ast.Walk(&node, v)
++	assert.Equal(t, []string{"body", "handler", "cleanup"}, v.identifiers)
++
++	retry := ast.Node(&ast.RetryNode{})
++	ast.Walk(&retry, v)
++}
++
+ type patcher struct{}
+ 
+ func (p *patcher) Visit(node *ast.Node) {
+diff --git a/builtin/builtin.go b/builtin/builtin.go
+index 87e7361..ae3209a 100644
+--- a/builtin/builtin.go
++++ b/builtin/builtin.go
+@@ -1078,4 +1078,10 @@ var Builtins = []*Function{
+ 		},
+ 		Types: types(new(func(int) int)),
+ 	},
++	unaryErrorBuiltin("throw", new(func(any) any), func(value any) (any, error) {
++		return nil, thrownError(fmt.Sprint(value))
++	}),
++	unaryErrorBuiltin("errtype", new(func(any) string), func(value any) (any, error) {
++		return ErrorType(value), nil
++	}),
+ }
+diff --git a/builtin/errors.go b/builtin/errors.go
+new file mode 100644
+index 0000000..a92319d
+--- /dev/null
++++ b/builtin/errors.go
+@@ -0,0 +1,98 @@
++package builtin
++
++import (
++	"errors"
++	"fmt"
++	"reflect"
++	goruntime "runtime"
++	"strconv"
++	"strings"
++
++	"github.com/expr-lang/expr/vm/runtime"
++)
++
++// RetryError reports that a catch handler has exhausted its retry budget.
++type RetryError struct{}
++
++func (RetryError) Error() string { return "retry limit exhausted" }
++
++type thrownError string
++
++func (e thrownError) Error() string { return string(e) }
++
++func unaryErrorBuiltin(name string, result any, fn func(any) (any, error)) *Function {
++	return &Function{
++		Name:  name,
++		Types: types(result),
++		Deref: func(int, reflect.Type) bool { return false },
++		Func: func(args ...any) (any, error) {
++			if len(args) != 1 {
++				return nil, fmt.Errorf("invalid number of arguments (expected 1, got %d)", len(args))
++			}
++			return fn(args[0])
++		},
++	}
++}
++
++// ErrorType classifies a caught runtime error.
++func ErrorType(value any) string {
++	if runtime.IsNil(value) {
++		return "none"
++	}
++	if err, ok := value.(error); ok {
++		var thrown thrownError
++		var retry RetryError
++		var classified runtime.ClassifiedError
++		var num *strconv.NumError
++		var assertion *goruntime.TypeAssertionError
++		switch {
++		case errors.As(err, &thrown):
++			return "custom"
++		case errors.As(err, &retry):
++			return "retry"
++		case errors.As(err, &classified):
++			return classified.Kind
++		case errors.As(err, &num):
++			return "conversion"
++		case errors.As(err, &assertion):
++			return "type"
++		}
++	} else {
++		return "custom"
++	}
++
++	// Go exposes some runtime and reflection failures only by message.
++	message := fmt.Sprint(value)
++	message = strings.TrimPrefix(message, "runtime error: ")
++	message = strings.TrimPrefix(message, "reflect: ")
++	switch {
++	case strings.HasPrefix(message, "index out of range"),
++		strings.HasPrefix(message, "slice bounds out of range"),
++		strings.HasPrefix(message, "string index out of range"),
++		strings.HasPrefix(message, "slice index out of range"),
++		strings.HasPrefix(message, "array index out of range"):
++		return "index"
++	case strings.HasPrefix(message, "invalid memory address or nil pointer dereference"),
++		strings.HasPrefix(message, "nil pointer"),
++		strings.HasPrefix(message, "indirection through nil pointer"),
++		strings.HasSuffix(message, " on nil interface value"),
++		message == "reflect.Value.Call: call of nil function",
++		strings.HasPrefix(message, "call of reflect.Value.") && strings.HasSuffix(message, " on zero Value"):
++		return "nil"
++	case strings.HasPrefix(message, "cannot convert"),
++		strings.HasPrefix(message, "Value.Convert:"):
++		return "conversion"
++	case strings.HasPrefix(message, "invalid operation: negative shift count"):
++		return "custom"
++	case strings.HasPrefix(message, "invalid operation: "),
++		strings.HasPrefix(message, "invalid argument for "),
++		strings.HasPrefix(message, "interface conversion:"),
++		strings.HasPrefix(message, "call of reflect.Value."),
++		strings.HasPrefix(message, "Call using "),
++		strings.HasPrefix(message, "cannot use ") && strings.Contains(message, " as type "),
++		strings.HasPrefix(message, "Value.MapIndex:") && strings.Contains(message, " is not assignable to type "):
++		return "type"
++	default:
++		return "custom"
++	}
++}
+diff --git a/builtin/errors_test.go b/builtin/errors_test.go
+new file mode 100644
+index 0000000..9f820f5
+--- /dev/null
++++ b/builtin/errors_test.go
+@@ -0,0 +1,38 @@
++package builtin
++
++import (
++	"errors"
++	"fmt"
++	"testing"
++
++	"github.com/expr-lang/expr/vm/runtime"
++)
++
++func TestErrorType(t *testing.T) {
++	throw := Builtins[Index["throw"]].Func
++	_, custom := throw("index out of range")
++	for _, tc := range []struct {
++		value any
++		want  string
++	}{
++		{nil, "none"},
++		{errors.New("something else"), "custom"},
++		{fmt.Errorf("wrapper: %w", custom), "custom"},
++		{fmt.Errorf("wrapper: %w", RetryError{}), "retry"},
++		{recoverFailure(func() { runtime.Fetch([]int{}, 0) }), "index"},
++		{recoverFailure(func() { runtime.Fetch((*int)(nil), 0) }), "nil"},
++		{recoverFailure(func() { Int(nil) }), "conversion"},
++		{recoverFailure(func() { Float("oops") }), "conversion"},
++		{recoverFailure(func() { var value any = 1; _ = value.(string) }), "type"},
++	} {
++		if got := ErrorType(tc.value); got != tc.want {
++			t.Errorf("ErrorType(%v) = %q, want %q", tc.value, got, tc.want)
++		}
++	}
++}
++
++func recoverFailure(fn func()) (failure any) {
++	defer func() { failure = recover() }()
++	fn()
++	return nil
++}
+diff --git a/builtin/lib.go b/builtin/lib.go
+index 61748da..046b684 100644
+--- a/builtin/lib.go
++++ b/builtin/lib.go
+@@ -180,15 +180,15 @@ func Int(x any) any {
+ 	case string:
+ 		i, err := strconv.Atoi(x)
+ 		if err != nil {
+-			panic(fmt.Sprintf("invalid operation: int(%s)", x))
++			panic(runtime.ClassifiedError{Kind: "conversion", Message: fmt.Sprintf("invalid operation: int(%s)", x)})
+ 		}
+ 		return i
+ 	default:
+ 		val := reflect.ValueOf(x)
+-		if val.CanConvert(integerType) {
++		if val.IsValid() && val.CanConvert(integerType) {
+ 			return val.Convert(integerType).Interface()
+ 		}
+-		panic(fmt.Sprintf("invalid operation: int(%T)", x))
++		panic(runtime.ClassifiedError{Kind: "conversion", Message: fmt.Sprintf("invalid operation: int(%T)", x)})
+ 	}
+ }
+ 
+@@ -221,11 +221,11 @@ func Float(x any) any {
+ 	case string:
+ 		f, err := strconv.ParseFloat(x, 64)
+ 		if err != nil {
+-			panic(fmt.Sprintf("invalid operation: float(%s)", x))
++			panic(runtime.ClassifiedError{Kind: "conversion", Message: fmt.Sprintf("invalid operation: float(%s)", x)})
+ 		}
+ 		return f
+ 	default:
+-		panic(fmt.Sprintf("invalid operation: float(%T)", x))
++		panic(runtime.ClassifiedError{Kind: "conversion", Message: fmt.Sprintf("invalid operation: float(%T)", x)})
+ 	}
+ }
+ 
+diff --git a/checker/checker.go b/checker/checker.go
+index 3620f20..6e34fa8 100644
+--- a/checker/checker.go
++++ b/checker/checker.go
+@@ -16,6 +16,7 @@ import (
+ 
+ var (
+ 	anyType       = reflect.TypeOf(new(any)).Elem()
++	errorType     = reflect.TypeOf(new(error)).Elem()
+ 	boolType      = reflect.TypeOf(true)
+ 	intType       = reflect.TypeOf(0)
+ 	floatType     = reflect.TypeOf(float64(0))
+@@ -223,6 +224,12 @@ func (v *Checker) visit(node ast.Node) Nature {
+ 		nt = v.sequenceNode(n)
+ 	case *ast.ConditionalNode:
+ 		nt = v.conditionalNode(n)
++	case *ast.TryNode:
++		nt = v.tryNode(n)
++	case *ast.RetryNode:
++		// A retry never produces a value. Its validity depends on the
++		// active runtime handlers (including when caught by an outer try).
++		nt = Nature{}
+ 	case *ast.ArrayNode:
+ 		nt = v.arrayNode(n)
+ 	case *ast.MapNode:
+@@ -1312,6 +1319,47 @@ func (v *Checker) conditionalNode(node *ast.ConditionalNode) Nature {
+ 	return Nature{}
+ }
+ 
++func (v *Checker) tryNode(node *ast.TryNode) Nature {
++	body := v.visit(node.Body)
++	result := body
++	if node.Catch != nil {
++		scope := len(v.varScopes)
++		if node.Name != "" {
++			v.varScopes = append(v.varScopes, varScope{node.Name, v.config.NtCache.FromType(errorType)})
++		}
++		handler := v.visit(node.Catch)
++		v.varScopes = v.varScopes[:scope]
++		result = v.tryResult(body, handler)
++	}
++	if node.Finally != nil {
++		v.visit(node.Finally)
++	}
++	return result
++}
++
++func (v *Checker) tryResult(body, handler Nature) Nature {
++	if body.Nil && handler.Nil {
++		return body
++	}
++	if body == handler {
++		return body
++	}
++	if body.Type == handler.Type && body.Type != nil {
++		// Keep branch-specific array element information only when it agrees.
++		if body.IsArray() && body.Elem(&v.config.NtCache) == handler.Elem(&v.config.NtCache) {
++			return body
++		}
++		return v.config.NtCache.FromType(body.Type)
++	}
++	if body.AssignableTo(handler) {
++		return handler
++	}
++	if handler.AssignableTo(body) {
++		return body
++	}
++	return Nature{}
++}
++
+ func (v *Checker) arrayNode(node *ast.ArrayNode) Nature {
+ 	var prev Nature
+ 	allElementsAreSameType := true
+diff --git a/checker/try_test.go b/checker/try_test.go
+new file mode 100644
+index 0000000..dcdb5e2
+--- /dev/null
++++ b/checker/try_test.go
+@@ -0,0 +1,50 @@
++package checker_test
++
++import (
++	"reflect"
++	"strings"
++	"testing"
++
++	"github.com/expr-lang/expr/checker"
++	"github.com/expr-lang/expr/conf"
++	"github.com/expr-lang/expr/parser"
++)
++
++func TestCheckTry(t *testing.T) {
++	intType := reflect.TypeOf(0)
++	stringType := reflect.TypeOf("")
++	anyType := reflect.TypeOf((*any)(nil)).Elem()
++	for _, tt := range []struct {
++		input string
++		want  reflect.Type
++		err   string
++	}{
++		{input: `try(1, 2)`, want: intType},
++		{input: `try(1, "fallback")`, want: anyType},
++		{input: `try(1, nil)`, want: anyType},
++		{input: `try { "ok" } catch e { e.Error() } finally { true }`, want: stringType},
++		{input: `let e = 1; (try { "ok" } catch e { e.Error() }); e + 1`, want: intType},
++		{input: `try { e } catch e { 1 }`, err: "unknown name e"},
++		{input: `try { 1 } catch e { 2 } finally { e }`, err: "unknown name e"},
++		{input: `(try { 1 } catch e { 2 }); e`, err: "unknown name e"},
++		{input: `retry`, want: anyType},
++	} {
++		t.Run(tt.input, func(t *testing.T) {
++			cfg := conf.New(map[string]any{})
++			tree, err := parser.ParseWithConfig(tt.input, cfg)
++			if err != nil {
++				t.Fatal(err)
++			}
++			got, err := checker.Check(tree, cfg)
++			if tt.err != "" {
++				if err == nil || !strings.Contains(err.Error(), tt.err) {
++					t.Fatalf("error = %v, want %q", err, tt.err)
++				}
++				return
++			}
++			if err != nil || got != tt.want {
++				t.Fatalf("Check() = (%v, %v), want (%v, nil)", got, err, tt.want)
++			}
++		})
++	}
++}
+diff --git a/compiler/compiler.go b/compiler/compiler.go
+index f66cf9e..a5dcfa0 100644
+--- a/compiler/compiler.go
++++ b/compiler/compiler.go
+@@ -282,6 +282,10 @@ func (c *compiler) compile(node ast.Node) {
+ 		c.SequenceNode(n)
+ 	case *ast.ConditionalNode:
+ 		c.ConditionalNode(n)
++	case *ast.TryNode:
++		c.TryNode(n)
++	case *ast.RetryNode:
++		c.emit(OpRetry)
+ 	case *ast.ArrayNode:
+ 		c.ArrayNode(n)
+ 	case *ast.MapNode:
+@@ -1289,6 +1293,40 @@ func (c *compiler) ConditionalNode(node *ast.ConditionalNode) {
+ 	c.patchJump(end)
+ }
+ 
++func (c *compiler) TryNode(node *ast.TryNode) {
++	region := TryRegion{Catch: -1, Finally: -1, Filter: node.Filter}
++	// Struct constants are not pooled, so this slot can be patched even
++	// when the body contains another try with an identical placeholder.
++	index := c.addConstant(region)
++	c.emit(OpTry, index)
++	c.compile(node.Body)
++	c.emit(OpTryEnd)
++
++	if node.Catch != nil {
++		region.Catch = len(c.bytecode)
++		if node.Name != "" {
++			variable := c.addVariable(node.Name)
++			c.emit(OpStore, variable)
++			c.beginScope(node.Name, variable)
++			c.compile(node.Catch)
++			c.endScope()
++		} else {
++			c.emit(OpPop)
++			c.compile(node.Catch)
++		}
++		c.emit(OpTryEnd)
++	}
++
++	if node.Finally != nil {
++		region.Finally = len(c.bytecode)
++		c.compile(node.Finally)
++		c.emit(OpFinallyEnd)
++	}
++	region.End = len(c.bytecode)
++	// optimize only rewrites relative jump operands, never instruction positions.
++	c.constants[index] = region
++}
++
+ func (c *compiler) ArrayNode(node *ast.ArrayNode) {
+ 	for _, node := range node.Nodes {
+ 		c.compile(node)
+diff --git a/compiler/compiler_test.go b/compiler/compiler_test.go
+index 6efce68..05d4ecb 100644
+--- a/compiler/compiler_test.go
++++ b/compiler/compiler_test.go
+@@ -408,6 +408,36 @@ func TestCompile(t *testing.T) {
+ 	}
+ }
+ 
++func TestCompileTryRegions(t *testing.T) {
++	program, err := expr.Compile(`let e = 1; try { try(2, 3) } catch e is "match" { e } finally { e }`)
++	require.NoError(t, err)
++
++	var regions []vm.TryRegion
++	var indexes []int
++	for ip, op := range program.Bytecode {
++		if op == vm.OpTry {
++			index := program.Arguments[ip]
++			indexes = append(indexes, index)
++			regions = append(regions, program.Constants[index].(vm.TryRegion))
++		}
++	}
++	require.Len(t, regions, 2)
++	assert.NotEqual(t, indexes[0], indexes[1])
++	outer, inner := regions[0], regions[1]
++	require.NotNil(t, outer.Filter)
++	assert.Equal(t, "match", *outer.Filter)
++	assert.Equal(t, -1, inner.Finally)
++	assert.Equal(t, vm.OpPop, program.Bytecode[inner.Catch])
++	assert.Equal(t, vm.OpTryEnd, program.Bytecode[inner.End])
++	assert.Equal(t, vm.OpStore, program.Bytecode[outer.Catch])
++	assert.Equal(t, vm.OpLoadVar, program.Bytecode[outer.Catch+1])
++	assert.Equal(t, program.Arguments[outer.Catch], program.Arguments[outer.Catch+1])
++	assert.Equal(t, vm.OpLoadVar, program.Bytecode[outer.Finally])
++	assert.NotEqual(t, program.Arguments[outer.Catch], program.Arguments[outer.Finally])
++	assert.Equal(t, vm.OpFinallyEnd, program.Bytecode[outer.End-1])
++	assert.Equal(t, len(program.Bytecode), outer.End)
++}
++
+ func TestCompile_panic(t *testing.T) {
+ 	tests := []string{
+ 		`(TotalPosts.Profile[Authors > TotalPosts == get(nil, TotalLikes)] > Authors) ^ (TotalLikes / (Posts?.PublishDate[TotalPosts] < Posts))`,
+diff --git a/docs/language-definition.md b/docs/language-definition.md
+index 69efbdf..d77df23 100644
+--- a/docs/language-definition.md
++++ b/docs/language-definition.md
+@@ -312,6 +312,55 @@ The `$env` can be used to check if a variable is defined:
+ 'foo' in $env
+ ```
+ 
++## Error Handling
++
++`try(expression, fallback)` takes exactly two arguments. It returns the result of
++`expression` if it succeeds. If evaluation raises a runtime error, it evaluates
++and returns `fallback` instead. The fallback is not evaluated on success, and
++errors raised by the fallback propagate.
++
++```expr
++try(int("not a number"), 0) // 0
++```
++
++Use a `try` block when the handler needs to inspect the error. The block returns
++its body’s result on success, or the handler’s result if it catches an error.
++Use `catch { ... }` to ignore the error value, `catch err { ... }` to bind it in
++the handler, or `catch err is "substring" { ... }` to match only messages containing
++that case-sensitive substring. Errors that do not match the filter propagate.
++These constructs handle runtime errors, not invalid expressions rejected at compile time.
++
++```expr
++try { throw("item not found") } catch err is "not found" { errtype(err) } // "custom"
++```
++
++An optional `finally { cleanup }` clause runs when the `try`/`catch` finishes,
++including when an error propagates. The cleanup result is ignored. If cleanup
++raises an error, that error propagates instead of any earlier result or error.
++
++```expr
++try { load() } catch err { recover(err) } finally { close() }
++```
++
++Inside a catch handler, `retry` restarts its try body. The body can be retried
++three times after the initial attempt. Another `retry` raises a distinct
++retry-exhaustion error. Evaluating `retry` outside a catch handler raises a
++runtime error.
++
++`throw(value)` takes exactly one argument and raises a custom error using the
++string conversion of that value as its message. `errtype(err)` takes exactly one
++argument and classifies an error:
++
++| Result | Meaning |
++| --- | --- |
++| `"index"` | Out-of-range or bounds error |
++| `"conversion"` | Type-conversion failure |
++| `"type"` | Type mismatch or assertion failure |
++| `"nil"` | Nil pointer or reference error |
++| `"retry"` | Retry exhaustion |
++| `"custom"` | Any other error, including errors raised by `throw` |
++| `"none"` | The argument is `nil` |
++
+ ## Predicate
+ 
+ The predicate is an expression. Predicates can be used in functions like `filter`, `all`, `any`, `one`, `none`, etc.
+diff --git a/error_handling_test.go b/error_handling_test.go
+new file mode 100644
+index 0000000..bd66244
+--- /dev/null
++++ b/error_handling_test.go
+@@ -0,0 +1,123 @@
++package expr_test
++
++import (
++	"errors"
++	"fmt"
++	"testing"
++
++	"github.com/expr-lang/expr"
++	"github.com/expr-lang/expr/internal/testify/require"
++)
++
++func TestErrorHandling(t *testing.T) {
++	for _, optimize := range []bool{false, true} {
++		t.Run(fmt.Sprintf("optimize=%t", optimize), func(t *testing.T) {
++			env := map[string]any{
++				"assertInt": func(v any) int { return v.(int) },
++				"nilRef": func() int {
++					var p *int
++					return *p
++				},
++				"fail": func() (int, error) { return 0, errors.New("host error") },
++			}
++			for _, tt := range []struct {
++				name, input string
++				want        any
++			}{
++				{"lazy fallback", `try(2 + 3, throw("unused"))`, 5},
++				{"index fallback", `try([1][5], 7)`, 7},
++				{"host error fallback", `try(fail(), 7)`, 7},
++				{"fallback error propagates", `try { try(throw("body"), throw("fallback")) } catch e is "fallback" { 9 }`, 9},
++				{"successful block", `try { 42 } catch { throw("unused") }`, 42},
++				{"unbound catch", `try { throw("boom") } catch { 7 }`, 7},
++				{"matching filter and converted throw", `try { throw(123) } catch e is "23" { string(e) }`, "123"},
++				{"filter mismatch propagates", `try { try { throw("boom") } catch e is "BOOM" { 1 } } catch e is "boom" { 2 }`, 2},
++				{"handler error propagates", `try { try { throw("body") } catch { throw("handler") } } catch e is "handler" { 2 }`, 2},
++				{"cleanup result ignored", `try { 42 } catch { 0 } finally { 7 }`, 42},
++				{"cleanup overrides success", `try { try { 42 } catch { 0 } finally { throw("cleanup") } } catch e is "cleanup" { 2 }`, 2},
++				{"cleanup overrides failure", `try { try { throw("body") } catch { throw("handler") } finally { throw("cleanup") } } catch e is "cleanup" { 2 }`, 2},
++				{"nested bindings", `try { throw("outer") } catch e { (try { throw("inner") } catch e { string(e) }) + ":" + string(e) }`, "inner:outer"},
++				{"stack unwinds within a predicate", `sum(map([1, 2, 3], try(# + [0][#], # * 10)))`, 60},
++				{"index", `try { [1][5] } catch e { errtype(e) }`, "index"},
++				{"conversion", `try { int("invalid") } catch e { errtype(e) }`, "conversion"},
++				{"type assertion", `try { assertInt("invalid") } catch e { errtype(e) }`, "type"},
++				{"nil reference", `try { nilRef() } catch e { errtype(e) }`, "nil"},
++				{"retry exhaustion", `try { try { throw("boom") } catch { retry } } catch e { errtype(e) }`, "retry"},
++				{"custom message is not reclassified", `try { throw("index out of range") } catch e { errtype(e) }`, "custom"},
++				{"none", `errtype(nil)`, "none"},
++			} {
++				t.Run(tt.name, func(t *testing.T) {
++					p, err := expr.Compile(tt.input, expr.Env(env), expr.Optimize(optimize))
++					require.NoError(t, err)
++					got, err := expr.Run(p, env)
++					require.NoError(t, err)
++					require.Equal(t, tt.want, got)
++				})
++			}
++		})
++	}
++}
++
++func TestErrorHandlingArity(t *testing.T) {
++	for _, input := range []string{
++		`try()`, `try(1)`, `try(1, 2, 3)`,
++		`throw()`, `throw(1, 2)`, `errtype()`, `errtype(nil, nil)`,
++	} {
++		t.Run(input, func(t *testing.T) {
++			_, err := expr.Compile(input)
++			require.Error(t, err)
++		})
++	}
++}
++
++func TestErrorHandlingOrder(t *testing.T) {
++	for _, tt := range []struct {
++		name, input string
++		failures    int
++		want        any
++		calls       []string
++	}{
++		{"success", `try { attempt() } catch { mark("catch") } finally { mark("finally") }`, 0, 42, []string{"try", "finally"}},
++		{"handled", `try { attempt() } catch { mark("catch") } finally { mark("finally") }`, 1, 0, []string{"try", "catch", "finally"}},
++		{"unmatched", `try(try { attempt() } catch e is "unmatched" { mark("catch") } finally { mark("finally") }, mark("fallback"))`, 1, 0, []string{"try", "finally", "fallback"}},
++		{"last retry succeeds", `try { attempt() } catch { retry } finally { mark("finally") }`, 3, 42, []string{"try", "try", "try", "try", "finally"}},
++		{"retry exhausts", `try(try { attempt() } catch { retry } finally { mark("finally") }, mark("fallback"))`, 4, 0, []string{"try", "try", "try", "try", "finally", "fallback"}},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			var calls []string
++			remaining := tt.failures
++			env := map[string]any{
++				"attempt": func() (int, error) {
++					calls = append(calls, "try")
++					if remaining > 0 {
++						remaining--
++						return 0, errors.New("attempt failed")
++					}
++					return 42, nil
++				},
++				"mark": func(name string) int {
++					calls = append(calls, name)
++					return 0
++				},
++			}
++			got, err := expr.Eval(tt.input, env)
++			require.NoError(t, err)
++			require.Equal(t, tt.want, got)
++			require.Equal(t, tt.calls, calls)
++		})
++	}
++}
++
++func TestErrorHandlingUncaught(t *testing.T) {
++	for _, tt := range []struct{ input, message string }{
++		{`throw("uncaught")`, "uncaught"},
++		{`retry`, "retry"},
++	} {
++		t.Run(tt.input, func(t *testing.T) {
++			p, err := expr.Compile(tt.input)
++			require.NoError(t, err)
++			_, err = expr.Run(p, nil)
++			require.ErrorContains(t, err, tt.message)
++		})
++	}
++}
+diff --git a/optimizer/optimizer.go b/optimizer/optimizer.go
+index 9e4c75d..07ea6a9 100644
+--- a/optimizer/optimizer.go
++++ b/optimizer/optimizer.go
+@@ -9,6 +9,20 @@ import (
+ )
+ 
+ func Optimize(node *Node, config *conf.Config) error {
++	// These rewrites assume that evaluating an expression has no observable
++	// effects. With handlers, even the order and number of failures matter;
++	// in particular, a failed constant fold must happen at run time instead.
++	if Find(*node, func(n Node) bool {
++		switch n := n.(type) {
++		case *TryNode, *RetryNode:
++			return true
++		case *BuiltinNode:
++			return n.Name == "throw"
++		}
++		return false
++	}) != nil {
++		return nil
++	}
+ 	Walk(node, &inArray{})
+ 	for limit := 1000; limit >= 0; limit-- {
+ 		fold := &fold{}
+diff --git a/parser/parser.go b/parser/parser.go
+index 9e24a71..51e7e76 100644
+--- a/parser/parser.go
++++ b/parser/parser.go
+@@ -453,6 +453,17 @@ func (p *Parser) parseSecondary() Node {
+ 	case Identifier:
+ 		p.next()
+ 		switch token.Value {
++		case "try":
++			switch {
++			case p.current.Is(Bracket, "{"):
++				node = p.parseTryBlock(token)
++			case p.current.Is(Bracket, "("):
++				node = p.parseCall(token, nil, true)
++			default:
++				node = p.createNode(&IdentifierNode{Value: token.Value}, token.Location)
++			}
++		case "retry":
++			node = p.createNode(&RetryNode{}, token.Location)
+ 		case "true":
+ 			node = p.createNode(&BoolNode{Value: true}, token.Location)
+ 			if node == nil {
+@@ -550,6 +561,34 @@ func (p *Parser) parseSecondary() Node {
+ 	return p.parsePostfixExpression(node)
+ }
+ 
++func (p *Parser) parseTryBlock(token Token) Node {
++	block := func() Node {
++		p.expect(Bracket, "{")
++		body := p.parseSequenceExpression()
++		p.expect(Bracket, "}")
++		return body
++	}
++
++	node := &TryNode{Body: block()}
++	p.expect(Identifier, "catch")
++	if p.current.Is(Identifier) {
++		node.Name = p.current.Value
++		p.next()
++		if p.current.Is(Identifier, "is") {
++			p.next()
++			filter := p.current.Value
++			p.expect(String)
++			node.Filter = &filter
++		}
++	}
++	node.Catch = block()
++	if p.current.Is(Identifier, "finally") {
++		p.next()
++		node.Finally = block()
++	}
++	return p.createNode(node, token.Location)
++}
++
+ func (p *Parser) toIntegerNode(number int64) Node {
+ 	if number > math.MaxInt {
+ 		p.error("integer literal is too large")
+@@ -567,6 +606,15 @@ func (p *Parser) toFloatNode(number float64) Node {
+ }
+ 
+ func (p *Parser) parseCall(token Token, arguments []Node, checkOverrides bool) Node {
++	if token.Value == "try" {
++		arguments = p.parseArguments(arguments)
++		if len(arguments) != 2 {
++			p.errorAt(token, "try expects exactly 2 arguments")
++			return nil
++		}
++		return p.createNode(&TryNode{Body: arguments[0], Catch: arguments[1], Function: true}, token.Location)
++	}
++
+ 	var node Node
+ 
+ 	isOverridden := false
+diff --git a/parser/try_test.go b/parser/try_test.go
+new file mode 100644
+index 0000000..801972f
+--- /dev/null
++++ b/parser/try_test.go
+@@ -0,0 +1,78 @@
++package parser_test
++
++import (
++	"testing"
++
++	"github.com/expr-lang/expr/ast"
++	"github.com/expr-lang/expr/internal/testify/require"
++	"github.com/expr-lang/expr/parser"
++)
++
++func TestTrySyntax(t *testing.T) {
++	for _, input := range []string{
++		`try((first; body), fallback)`,
++		`try { body } catch { fallback }`,
++		`try { let x = body; x } catch failure is "bad\ninput" { retry } finally { cleanup }`,
++		`try { try(body, fallback) } catch failure is "" { failure }`,
++		`try(body, fallback).field`,
++	} {
++		t.Run(input, func(t *testing.T) {
++			tree, err := parser.Parse(input)
++			require.NoError(t, err)
++			roundTrip, err := parser.Parse(tree.Node.String())
++			require.NoError(t, err)
++			require.Equal(t, ast.Dump(tree.Node), ast.Dump(roundTrip.Node))
++		})
++	}
++
++	tree, err := parser.Parse(`try { body } catch failure is "bad\ninput" { retry } finally { cleanup }`)
++	require.NoError(t, err)
++	node, ok := tree.Node.(*ast.TryNode)
++	require.True(t, ok)
++	require.False(t, node.Function)
++	require.Equal(t, "failure", node.Name)
++	require.NotNil(t, node.Filter)
++	require.Equal(t, "bad\ninput", *node.Filter)
++	require.IsType(t, &ast.RetryNode{}, node.Catch)
++	require.Equal(t, "cleanup", node.Finally.String())
++
++	tree, err = parser.Parse(`try(body, fallback)`)
++	require.NoError(t, err)
++	node, ok = tree.Node.(*ast.TryNode)
++	require.True(t, ok)
++	require.True(t, node.Function)
++	require.Equal(t, "body", node.Body.String())
++	require.Equal(t, "fallback", node.Catch.String())
++
++	// The compiler/VM, not the parser, handle invalid runtime use of retry.
++	tree, err = parser.Parse(`retry`)
++	require.NoError(t, err)
++	require.IsType(t, &ast.RetryNode{}, tree.Node)
++}
++
++func TestThrowAndErrtypeAreBuiltinCalls(t *testing.T) {
++	for _, name := range []string{"throw", "errtype"} {
++		tree, err := parser.Parse(name + "(value)")
++		require.NoError(t, err)
++		node, ok := tree.Node.(*ast.BuiltinNode)
++		require.True(t, ok)
++		require.Equal(t, name, node.Name)
++		require.Len(t, node.Arguments, 1)
++	}
++}
++
++func TestTrySyntaxErrors(t *testing.T) {
++	for _, input := range []string{`try()`, `try(1)`, `try(1, 2, 3)`} {
++		_, err := parser.Parse(input)
++		require.ErrorContains(t, err, "try expects exactly 2 arguments")
++	}
++	for _, input := range []string{
++		`try { 1 }`,
++		`try { 1 } catch`,
++		`try { 1 } catch e is 0 { 2 }`,
++		`try { 1 } catch e { 2 } finally`,
++	} {
++		_, err := parser.Parse(input)
++		require.Error(t, err, input)
++	}
++}
+diff --git a/vm/opcodes.go b/vm/opcodes.go
+index 5fca0fa..75d3155 100644
+--- a/vm/opcodes.go
++++ b/vm/opcodes.go
+@@ -86,5 +86,9 @@ const (
+ 	OpBegin
+ 	OpAnd
+ 	OpOr
++	OpTry
++	OpTryEnd
++	OpFinallyEnd
++	OpRetry
+ 	OpEnd // This opcode must be at the end of this list.
+ )
+diff --git a/vm/program.go b/vm/program.go
+index 7eb96bd..66c35e2 100644
+--- a/vm/program.go
++++ b/vm/program.go
+@@ -381,6 +381,28 @@ func (program *Program) DisassembleWriter(w io.Writer) {
+ 		case OpOr:
+ 			code("OpOr")
+ 
++		case OpTry:
++			if arg >= 0 && arg < len(program.Constants) {
++				if region, ok := program.Constants[arg].(TryRegion); ok {
++					_, _ = fmt.Fprintf(w, "%v\tOpTry\t<%v>\tcatch=%v finally=%v end=%v", pp, arg, region.Catch, region.Finally, region.End)
++					if region.Filter != nil {
++						_, _ = fmt.Fprintf(w, " filter=%q", *region.Filter)
++					}
++					_, _ = fmt.Fprintln(w)
++					break
++				}
++			}
++			argument("OpTry")
++
++		case OpTryEnd:
++			code("OpTryEnd")
++
++		case OpFinallyEnd:
++			code("OpFinallyEnd")
++
++		case OpRetry:
++			code("OpRetry")
++
+ 		case OpEnd:
+ 			code("OpEnd")
+ 
+diff --git a/vm/runtime/errors.go b/vm/runtime/errors.go
+new file mode 100644
+index 0000000..e54ae74
+--- /dev/null
++++ b/vm/runtime/errors.go
+@@ -0,0 +1,9 @@
++package runtime
++
++// ClassifiedError preserves the category and message of an expression runtime failure.
++type ClassifiedError struct {
++	Kind    string
++	Message string
++}
++
++func (e ClassifiedError) Error() string { return e.Message }
+diff --git a/vm/runtime/runtime.go b/vm/runtime/runtime.go
+index bc6f2b4..1472e64 100644
+--- a/vm/runtime/runtime.go
++++ b/vm/runtime/runtime.go
+@@ -21,7 +21,7 @@ type fieldCacheKey struct {
+ func Fetch(from, i any) any {
+ 	v := reflect.ValueOf(from)
+ 	if v.Kind() == reflect.Invalid {
+-		panic(fmt.Sprintf("cannot fetch %v from %T", i, from))
++		panic(ClassifiedError{Kind: "nil", Message: fmt.Sprintf("cannot fetch %v from %T", i, from)})
+ 	}
+ 
+ 	// Methods can be defined on any type.
+@@ -39,6 +39,9 @@ func Fetch(from, i any) any {
+ 	// copy them to a value.
+ 	// De-reference everything if necessary (interface and pointers)
+ 	v = deref.Value(v)
++	if v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
++		panic(ClassifiedError{Kind: "nil", Message: fmt.Sprintf("cannot fetch %v from %T", i, from)})
++	}
+ 
+ 	switch v.Kind() {
+ 	case reflect.Array, reflect.Slice, reflect.String:
+@@ -48,7 +51,7 @@ func Fetch(from, i any) any {
+ 			index = l + index
+ 		}
+ 		if index < 0 || index >= l {
+-			panic(fmt.Sprintf("index out of range: %v (array length is %v)", index, l))
++			panic(ClassifiedError{Kind: "index", Message: fmt.Sprintf("index out of range: %v (array length is %v)", index, l)})
+ 		}
+ 		value := v.Index(index)
+ 		if value.IsValid() {
+@@ -122,7 +125,7 @@ func FetchField(from any, field *Field) any {
+ 			return value.Interface()
+ 		}
+ 	}
+-	panic(fmt.Sprintf("cannot get %v from %T", field.Path[0], from))
++	panic(ClassifiedError{Kind: "nil", Message: fmt.Sprintf("cannot get %v from %T", field.Path[0], from)})
+ }
+ 
+ func fieldByIndex(v reflect.Value, field *Field) reflect.Value {
+@@ -133,7 +136,7 @@ func fieldByIndex(v reflect.Value, field *Field) reflect.Value {
+ 		if i > 0 {
+ 			if v.Kind() == reflect.Ptr {
+ 				if v.IsNil() {
+-					panic(fmt.Sprintf("cannot get %v from %v", field.Path[i], field.Path[i-1]))
++					panic(ClassifiedError{Kind: "nil", Message: fmt.Sprintf("cannot get %v from %v", field.Path[i], field.Path[i-1])})
+ 				}
+ 				v = v.Elem()
+ 			}
+@@ -158,7 +161,7 @@ func FetchMethod(from any, method *Method) any {
+ 			return method.Interface()
+ 		}
+ 	}
+-	panic(fmt.Sprintf("cannot fetch %v from %T", method.Name, from))
++	panic(ClassifiedError{Kind: "nil", Message: fmt.Sprintf("cannot fetch %v from %T", method.Name, from)})
+ }
+ 
+ func Slice(array, from, to any) any {
+@@ -203,7 +206,11 @@ func Slice(array, from, to any) any {
+ 		}
+ 
+ 	}
+-	panic(fmt.Sprintf("cannot slice %v", from))
++	kind := "type"
++	if array == nil || v.Kind() == reflect.Ptr && v.IsNil() {
++		kind = "nil"
++	}
++	panic(ClassifiedError{Kind: kind, Message: fmt.Sprintf("cannot slice %v", from)})
+ }
+ 
+ func In(needle any, array any) bool {
+@@ -347,7 +354,7 @@ func ToInt(a any) int {
+ 	case uint64:
+ 		return int(x)
+ 	default:
+-		panic(fmt.Sprintf("invalid operation: int(%T)", x))
++		panic(ClassifiedError{Kind: "conversion", Message: fmt.Sprintf("invalid operation: int(%T)", x)})
+ 	}
+ }
+ 
+@@ -378,7 +385,7 @@ func ToInt64(a any) int64 {
+ 	case uint64:
+ 		return int64(x)
+ 	default:
+-		panic(fmt.Sprintf("invalid operation: int64(%T)", x))
++		panic(ClassifiedError{Kind: "conversion", Message: fmt.Sprintf("invalid operation: int64(%T)", x)})
+ 	}
+ }
+ 
+@@ -409,7 +416,7 @@ func ToFloat64(a any) float64 {
+ 	case uint64:
+ 		return float64(x)
+ 	default:
+-		panic(fmt.Sprintf("invalid operation: float(%T)", x))
++		panic(ClassifiedError{Kind: "conversion", Message: fmt.Sprintf("invalid operation: float(%T)", x)})
+ 	}
+ }
+ 
+diff --git a/vm/try.go b/vm/try.go
+new file mode 100644
+index 0000000..dd33683
+--- /dev/null
++++ b/vm/try.go
+@@ -0,0 +1,108 @@
++package vm
++
++import (
++	"fmt"
++	"strings"
++
++	"github.com/expr-lang/expr/builtin"
++)
++
++// TryRegion describes the absolute instruction offsets of an OpTry region.
++// Catch and Finally are -1 when the corresponding clause is absent.
++type TryRegion struct {
++	Catch, Finally, End int
++	Filter              *string
++}
++
++type tryPhase uint8
++
++const (
++	tryBody tryPhase = iota
++	tryCatch
++	tryFinally
++)
++
++type tryFrame struct {
++	region     TryRegion
++	body       int
++	stackDepth int
++	scopeDepth int
++	scopePool  int
++	phase      tryPhase
++	retries    int
++	result     any
++	pending    *tryTransfer
++}
++
++// A nonnegative retryTarget identifies the active catch to restart. Otherwise
++// cause is the original panic value, and ip preserves its source location
++// even when the error passes through one or more finally blocks.
++type tryTransfer struct {
++	cause       any
++	ip          int
++	retryTarget int
++}
++
++func popTryFrame(frames *[]tryFrame) tryFrame {
++	i := len(*frames) - 1
++	frame := (*frames)[i]
++	(*frames)[i] = tryFrame{}
++	*frames = (*frames)[:i]
++	return frame
++}
++
++func (vm *VM) restoreTryFrame(frame *tryFrame) {
++	clearSlice(vm.Stack[frame.stackDepth:])
++	vm.Stack = vm.Stack[:frame.stackDepth]
++	clearSlice(vm.Scopes[frame.scopeDepth:])
++	vm.Scopes = vm.Scopes[:frame.scopeDepth]
++	vm.scopePoolIdx = frame.scopePool
++	vm.currScope = nil
++	if frame.scopeDepth > 0 {
++		vm.currScope = vm.Scopes[frame.scopeDepth-1]
++	}
++}
++
++// routeTransfer unwinds the innermost regions first. Catch clauses only
++// handle errors from their own try body, never errors from catch or cleanup.
++func (vm *VM) routeTransfer(frames *[]tryFrame, transfer *tryTransfer) bool {
++	for len(*frames) != 0 {
++		i := len(*frames) - 1
++		frame := &(*frames)[i]
++		vm.restoreTryFrame(frame)
++
++		if transfer.retryTarget == i {
++			if frame.retries < 3 {
++				frame.retries++
++				frame.phase = tryBody
++				vm.ip = frame.body
++				return true
++			}
++			// Replace the retry with an error that can reach outer regions.
++			transfer.cause = builtin.RetryError{}
++			transfer.retryTarget = -1
++		}
++
++		if transfer.retryTarget < 0 && frame.phase == tryBody && frame.region.Catch >= 0 {
++			err, ok := transfer.cause.(error)
++			if !ok {
++				err = fmt.Errorf("%v", transfer.cause)
++			}
++			if frame.region.Filter == nil || strings.Contains(fmt.Sprintf("%v", err), *frame.region.Filter) {
++				frame.phase = tryCatch
++				vm.push(err)
++				vm.ip = frame.region.Catch
++				return true
++			}
++		}
++
++		if frame.phase != tryFinally && frame.region.Finally >= 0 {
++			frame.phase = tryFinally
++			frame.pending = transfer
++			vm.ip = frame.region.Finally
++			return true
++		}
++		popTryFrame(frames)
++	}
++	return false
++}
+diff --git a/vm/try_test.go b/vm/try_test.go
+new file mode 100644
+index 0000000..059ead3
+--- /dev/null
++++ b/vm/try_test.go
+@@ -0,0 +1,60 @@
++package vm_test
++
++import (
++	"errors"
++	"reflect"
++	"testing"
++
++	"github.com/expr-lang/expr"
++	"github.com/expr-lang/expr/builtin"
++	"github.com/expr-lang/expr/file"
++)
++
++func TestRetryUnwindsNestedFinally(t *testing.T) {
++	var events []string
++	attempts := 0
++	env := map[string]any{
++		"attempt": func() (int, error) {
++			events = append(events, "attempt")
++			attempts++
++			if attempts == 1 {
++				return 0, errors.New("transient")
++			}
++			return 42, nil
++		},
++		"mark": func(label string) string {
++			events = append(events, label)
++			return label
++		},
++	}
++	program, err := expr.Compile(`try { attempt() } catch {
++		try { retry } catch { mark("inner catch") } finally { mark("inner finally") }
++	} finally { mark("outer finally") }`, expr.Env(env))
++	if err != nil {
++		t.Fatal(err)
++	}
++	got, err := expr.Run(program, env)
++	if err != nil || got != 42 {
++		t.Fatalf("got (%v, %v), want (42, nil)", got, err)
++	}
++	wantEvents := []string{"attempt", "inner finally", "attempt", "outer finally"}
++	if !reflect.DeepEqual(events, wantEvents) {
++		t.Fatalf("got events %v, want %v", events, wantEvents)
++	}
++}
++
++func TestRetryExhaustionPreservesCauseAndLocation(t *testing.T) {
++	program, err := expr.Compile("try { throw(\"body\") } catch {\n  retry\n} finally {\n  0\n}")
++	if err != nil {
++		t.Fatal(err)
++	}
++	_, err = expr.Run(program, nil)
++	var exhaustion builtin.RetryError
++	if !errors.As(err, &exhaustion) {
++		t.Fatalf("got %v, want retry exhaustion", err)
++	}
++	var located *file.Error
++	if !errors.As(err, &located) || located.Line != 2 || located.Column != 2 {
++		t.Fatalf("got %v, want error located at retry", err)
++	}
++}
+diff --git a/vm/vm.go b/vm/vm.go
+index ba3b538..631d5be 100644
+--- a/vm/vm.go
++++ b/vm/vm.go
+@@ -55,7 +55,7 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 	defer func() {
+ 		if r := recover(); r != nil {
+ 			var location file.Location
+-			if vm.ip-1 < len(program.locations) {
++			if vm.ip > 0 && vm.ip-1 < len(program.locations) {
+ 				location = program.locations[vm.ip-1]
+ 			}
+ 			f := &file.Error{
+@@ -90,8 +90,52 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 	vm.memory = 0
+ 	vm.ip = 0
+ 
++	if debug && vm.debug {
++		defer close(vm.curr)
++		defer close(vm.step)
++	}
++
++	var frames []tryFrame
+ 	var fnArgsBuf []any
++	for {
++		transfer := vm.runInstructions(program, env, &frames, &fnArgsBuf)
++		if transfer == nil {
++			break
++		}
++		if !vm.routeTransfer(&frames, transfer) {
++			vm.ip = transfer.ip
++			panic(transfer.cause)
++		}
++		if debug && vm.debug {
++			vm.curr <- vm.ip
++		}
++	}
+ 
++	if len(vm.Stack) > 0 {
++		return vm.pop(), nil
++	}
++	return nil, nil
++}
++
++// Recover once per uninterrupted run, not once per instruction. After a
++// panic, Run either dispatches to a catch/finally or reports the error.
++func (vm *VM) runInstructions(program *Program, env any, frames *[]tryFrame, argsBuf *[]any) (transfer *tryTransfer) {
++	completed := false
++	defer func() {
++		if !completed {
++			cause := recover()
++			if cause == nil {
++				cause = "panic(nil)"
++			}
++			transfer = &tryTransfer{cause: cause, ip: vm.ip, retryTarget: -1}
++		}
++	}()
++	transfer = vm.execute(program, env, frames, argsBuf)
++	completed = true
++	return transfer
++}
++
++func (vm *VM) execute(program *Program, env any, frames *[]tryFrame, argsBuf *[]any) *tryTransfer {
+ 	for vm.ip < len(program.Bytecode) {
+ 		if debug && vm.debug {
+ 			<-vm.step
+@@ -417,7 +461,7 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 
+ 		case OpCall1:
+ 			var args []any
+-			args, fnArgsBuf = vm.getArgsForFunc(fnArgsBuf, program, 1)
++			args, *argsBuf = vm.getArgsForFunc(*argsBuf, program, 1)
+ 			out, err := program.functions[arg](args...)
+ 			if err != nil {
+ 				panic(err)
+@@ -426,7 +470,7 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 
+ 		case OpCall2:
+ 			var args []any
+-			args, fnArgsBuf = vm.getArgsForFunc(fnArgsBuf, program, 2)
++			args, *argsBuf = vm.getArgsForFunc(*argsBuf, program, 2)
+ 			out, err := program.functions[arg](args...)
+ 			if err != nil {
+ 				panic(err)
+@@ -435,7 +479,7 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 
+ 		case OpCall3:
+ 			var args []any
+-			args, fnArgsBuf = vm.getArgsForFunc(fnArgsBuf, program, 3)
++			args, *argsBuf = vm.getArgsForFunc(*argsBuf, program, 3)
+ 			out, err := program.functions[arg](args...)
+ 			if err != nil {
+ 				panic(err)
+@@ -445,7 +489,7 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 		case OpCallN:
+ 			fn := vm.pop().(Function)
+ 			var args []any
+-			args, fnArgsBuf = vm.getArgsForFunc(fnArgsBuf, program, arg)
++			args, *argsBuf = vm.getArgsForFunc(*argsBuf, program, arg)
+ 			out, err := fn(args...)
+ 			if err != nil {
+ 				panic(err)
+@@ -455,13 +499,13 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 		case OpCallFast:
+ 			fn := vm.pop().(func(...any) any)
+ 			var args []any
+-			args, fnArgsBuf = vm.getArgsForFunc(fnArgsBuf, program, arg)
++			args, *argsBuf = vm.getArgsForFunc(*argsBuf, program, arg)
+ 			vm.push(fn(args...))
+ 
+ 		case OpCallSafe:
+ 			fn := vm.pop().(SafeFunction)
+ 			var args []any
+-			args, fnArgsBuf = vm.getArgsForFunc(fnArgsBuf, program, arg)
++			args, *argsBuf = vm.getArgsForFunc(*argsBuf, program, arg)
+ 			out, mem, err := fn(args...)
+ 			if err != nil {
+ 				panic(err)
+@@ -638,6 +682,44 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 			b := vm.pop()
+ 			vm.push(a.(bool) || b.(bool))
+ 
++		case OpTry:
++			*frames = append(*frames, tryFrame{
++				region:     program.Constants[arg].(TryRegion),
++				body:       vm.ip,
++				stackDepth: len(vm.Stack),
++				scopeDepth: len(vm.Scopes),
++				scopePool:  vm.scopePoolIdx,
++			})
++
++		case OpTryEnd:
++			i := len(*frames) - 1
++			frame := &(*frames)[i]
++			if frame.region.Finally >= 0 {
++				frame.result = vm.pop()
++				frame.phase = tryFinally
++				vm.ip = frame.region.Finally
++			} else {
++				vm.ip = frame.region.End
++				popTryFrame(frames)
++			}
++
++		case OpFinallyEnd:
++			vm.pop() // A successful cleanup never changes the result.
++			frame := popTryFrame(frames)
++			if frame.pending != nil {
++				return frame.pending
++			}
++			vm.push(frame.result)
++			vm.ip = frame.region.End
++
++		case OpRetry:
++			for i := len(*frames) - 1; i >= 0; i-- {
++				if (*frames)[i].phase == tryCatch {
++					return &tryTransfer{ip: vm.ip, retryTarget: i}
++				}
++			}
++			panic("retry outside a catch block")
++
+ 		case OpEnd:
+ 			vm.Scopes = vm.Scopes[:len(vm.Scopes)-1]
+ 			if len(vm.Scopes) > 0 {
+@@ -655,16 +737,7 @@ func (vm *VM) Run(program *Program, env any) (_ any, err error) {
+ 		}
+ 	}
+ 
+-	if debug && vm.debug {
+-		close(vm.curr)
+-		close(vm.step)
+-	}
+-
+-	if len(vm.Stack) > 0 {
+-		return vm.pop(), nil
+-	}
+-
+-	return nil, nil
++	return nil
+ }
+ 
+ func (vm *VM) push(value any) {

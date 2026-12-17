@@ -1,0 +1,296 @@
+diff --git a/.harness/settings.json b/.harness/settings.json
+new file mode 100644
+index 0000000..0967ef4
+--- /dev/null
++++ b/.harness/settings.json
+@@ -0,0 +1 @@
++{}
+diff --git a/src/errors.ts b/src/errors.ts
+index 9b33146..05aed72 100644
+--- a/src/errors.ts
++++ b/src/errors.ts
+@@ -62,6 +62,11 @@ export const enum Errors {
+   InvalidAssignmentTarget,
+   InvalidRestTrailing,
+   DeclarationMissingInitializer,
++  UsingGlobalScope,
++  AwaitUsingContext,
++  UsingMissingInitializer,
++  UsingForIn,
++  UsingDestructuring,
+   ForInOfLoopInitializer,
+   ForInOfLoopMultiBindings,
+   InvalidShorthandPropInit,
+@@ -253,6 +258,11 @@ const errorMessages: {
+   [Errors.InvalidAssignmentTarget]: '`=>` is an invalid assignment target',
+   [Errors.InvalidRestTrailing]: 'Rest element may not have a trailing comma',
+   [Errors.DeclarationMissingInitializer]: 'Missing initializer in %0 declaration',
++  [Errors.UsingGlobalScope]: 'Using declarations are not allowed in the global scope',
++  [Errors.AwaitUsingContext]: 'Await using declarations are only allowed inside async contexts or at module top level',
++  [Errors.UsingMissingInitializer]: 'A %0 declaration must have an initializer',
++  [Errors.UsingForIn]: 'A %0 declaration is not allowed in for-in loops',
++  [Errors.UsingDestructuring]: 'A %0 declaration cannot have destructuring bindings',
+   [Errors.ForInOfLoopInitializer]: "'for-%0' loop head declarations can not have an initializer",
+   [Errors.ForInOfLoopMultiBindings]: 'Invalid left-hand side in for-%0 loop: Must have a single binding',
+   [Errors.InvalidShorthandPropInit]: 'Invalid shorthand property initializer',
+diff --git a/src/estree.ts b/src/estree.ts
+index 8cec3b2..4196fdc 100644
+--- a/src/estree.ts
++++ b/src/estree.ts
+@@ -814,7 +814,7 @@ export interface UnaryExpression extends _Node {
+ export interface VariableDeclaration extends _Node {
+   type: 'VariableDeclaration';
+   declarations: VariableDeclarator[];
+-  kind: 'let' | 'const' | 'var';
++  kind: 'let' | 'const' | 'var' | 'using' | 'await using';
+ }
+ 
+ export interface VariableDeclarator extends _Node {
+diff --git a/src/parser.ts b/src/parser.ts
+index 5cf2726..2a765c7 100644
+--- a/src/parser.ts
++++ b/src/parser.ts
+@@ -232,6 +232,8 @@ function parseStatementListItem(
+   // LexicalDeclaration[In, Yield] :
+   //   LetOrConst BindingList[?In, ?Yield] ;
+   const start = parser.tokenStart;
++  const usingKind = getUsingDeclarationKind(parser, context, false);
++  if (usingKind) return parseUsingDeclaration(parser, context, scope, privateScope, usingKind, origin);
+ 
+   switch (parser.getToken()) {
+     //   HoistableDeclaration[?Yield, ~Default]
+@@ -1733,6 +1735,79 @@ function parseVariableStatement(
+   );
+ }
+ 
++type UsingKind = 'using' | 'await using';
++
++function getUsingDeclarationKind(parser: Parser, context: Context, inFor: boolean): UsingKind | undefined {
++  if (!parser.options.next) return;
++
++  const isUsing = (state: Parser) =>
++    state.getToken() === Token.Identifier && state.tokenValue === 'using' && state.index - state.tokenIndex === 5;
++  const isAwait = parser.getToken() === Token.AwaitKeyword;
++  if (!isAwait && !isUsing(parser)) return;
++
++  // Probe without invoking the real parser's token or comment callbacks.
++  const lookahead = new Parser(parser.source);
++  lookahead.index = parser.index;
++  lookahead.currentChar = parser.currentChar;
++  lookahead.line = parser.line;
++  lookahead.column = parser.column;
++  nextToken(lookahead, context);
++  if (isAwait) {
++    if (lookahead.flags & Flags.NewLine || !isUsing(lookahead)) return;
++    nextToken(lookahead, context);
++  }
++  if (lookahead.flags & Flags.NewLine) return;
++  const token = lookahead.getToken();
++  if (inFor && !isAwait && token === Token.OfKeyword) {
++    nextToken(lookahead, context);
++    if (
++      lookahead.getToken() !== Token.OfKeyword &&
++      lookahead.getToken() !== Token.InKeyword &&
++      lookahead.getToken() !== Token.Assign
++    )
++      return;
++  } else if (token === Token.LeftBracket) {
++    // A nonempty bracket can be an ordinary computed member expression.
++    nextToken(lookahead, context | Context.AllowRegExp);
++    if (lookahead.getToken() !== Token.RightBracket) return;
++  } else if (!(token & Token.IsIdentifier) && token !== Token.LeftBrace) {
++    return;
++  }
++  return isAwait ? 'await using' : 'using';
++}
++
++function parseUsingDeclaration(
++  parser: Parser,
++  context: Context,
++  scope: Scope | undefined,
++  privateScope: PrivateScope | undefined,
++  kind: UsingKind,
++  origin: Origin,
++): ESTree.VariableDeclaration {
++  const start = parser.tokenStart;
++  const inFor = (origin & Origin.ForStatement) !== 0;
++  if (kind === 'await using') {
++    if (!(context & Context.InAwaitContext || (context & Context.Module && context & Context.InGlobal))) {
++      parser.report(Errors.AwaitUsingContext);
++    }
++    nextToken(parser, context);
++  } else if (!inFor && origin & Origin.TopLevel && context & Context.InGlobal && !(context & Context.Module)) {
++    parser.report(Errors.UsingGlobalScope);
++  }
++  nextToken(parser, context);
++  const declarations = parseVariableDeclarationList(
++    parser,
++    context,
++    scope,
++    privateScope,
++    BindingKind.Const,
++    origin,
++    kind,
++  );
++  if (!inFor) matchOrInsertSemicolon(parser, context | Context.AllowRegExp);
++  return parser.finishNode<ESTree.VariableDeclaration>({ type: 'VariableDeclaration', kind, declarations }, start);
++}
++
+ /**
+  * Parses variable declaration list
+  *
+@@ -1750,14 +1825,15 @@ function parseVariableDeclarationList(
+   privateScope: PrivateScope | undefined,
+   kind: BindingKind,
+   origin: Origin,
++  usingKind?: UsingKind,
+ ): ESTree.VariableDeclarator[] {
+   let bindingCount = 1;
+   const list: ESTree.VariableDeclarator[] = [
+-    parseVariableDeclaration(parser, context, scope, privateScope, kind, origin),
++    parseVariableDeclaration(parser, context, scope, privateScope, kind, origin, usingKind),
+   ];
+   while (consumeOpt(parser, context, Token.Comma)) {
+     bindingCount++;
+-    list.push(parseVariableDeclaration(parser, context, scope, privateScope, kind, origin));
++    list.push(parseVariableDeclaration(parser, context, scope, privateScope, kind, origin, usingKind));
+   }
+ 
+   if (bindingCount > 1 && origin & Origin.ForStatement && parser.getToken() & Token.IsInOrOf) {
+@@ -1781,6 +1857,7 @@ function parseVariableDeclaration(
+   privateScope: PrivateScope | undefined,
+   kind: BindingKind,
+   origin: Origin,
++  usingKind?: UsingKind,
+ ): ESTree.VariableDeclarator {
+   // VariableDeclaration :
+   //   BindingIdentifier Initializer opt
+@@ -1795,11 +1872,15 @@ function parseVariableDeclaration(
+ 
+   let init: ESTree.Expression | ESTree.BindingPattern | ESTree.Identifier | null = null;
+ 
++  if (usingKind && token & Token.IsPatternStart) parser.report(Errors.UsingDestructuring, usingKind);
+   const id = parseBindingPattern(parser, context, scope, privateScope, kind, origin);
+ 
++  const inFor = (origin & Origin.ForStatement) !== 0;
++  if (usingKind && inFor && parser.getToken() === Token.InKeyword) parser.report(Errors.UsingForIn, usingKind);
+   if (parser.getToken() === Token.Assign) {
+     nextToken(parser, context | Context.AllowRegExp);
+     init = parseExpression(parser, context, privateScope, 1, 0, parser.tokenStart);
++    if (usingKind && inFor && parser.getToken() === Token.InKeyword) parser.report(Errors.UsingForIn, usingKind);
+     if (origin & Origin.ForStatement || (token & Token.IsPatternStart) === 0) {
+       // Lexical declarations in for-in / for-of loops can't be initialized
+ 
+@@ -1817,6 +1898,8 @@ function parseVariableDeclaration(
+       }
+     }
+     // Normal const declarations, and const declarations in for(;;) heads, must be initialized.
++  } else if (usingKind) {
++    if (!inFor || parser.getToken() !== Token.OfKeyword) parser.report(Errors.UsingMissingInitializer, usingKind);
+   } else if (
+     (kind & BindingKind.Const || (token & Token.IsPatternStart) > 0) &&
+     (parser.getToken() & Token.IsInOrOf) !== Token.IsInOrOf
+@@ -1867,7 +1950,9 @@ function parseForStatement(
+   let update: ESTree.Expression | null = null;
+   let destructible: AssignmentKind | DestructuringKind = 0;
+   let init = null;
++  const usingKind = getUsingDeclarationKind(parser, context, true);
+   let isVarDecl =
++    usingKind !== undefined ||
+     parser.getToken() === Token.VarKeyword ||
+     parser.getToken() === Token.LetKeyword ||
+     parser.getToken() === Token.ConstKeyword;
+@@ -1876,7 +1961,17 @@ function parseForStatement(
+   const { tokenStart } = parser;
+   const token = parser.getToken();
+ 
+-  if (isVarDecl) {
++  if (usingKind) {
++    init = parseUsingDeclaration(
++      parser,
++      context | Context.DisallowIn,
++      scope,
++      privateScope,
++      usingKind,
++      Origin.ForStatement,
++    );
++    parser.assignable = AssignmentKind.Assignable;
++  } else if (isVarDecl) {
+     if (token === Token.LetKeyword) {
+       init = parseIdentifier(parser, context);
+       if (parser.getToken() & (Token.IsIdentifier | Token.IsPatternStart)) {
+diff --git a/test/parser/miscellaneous/__snapshots__/commonjs.ts.snap b/test/parser/miscellaneous/__snapshots__/commonjs.ts.snap
+index 31cde15..97a12da 100644
+--- a/test/parser/miscellaneous/__snapshots__/commonjs.ts.snap
++++ b/test/parser/miscellaneous/__snapshots__/commonjs.ts.snap
+@@ -19,9 +19,9 @@ exports[`Statements - Return > Commonjs (fail) > return 1`] = `
+ `;
+ 
+ exports[`Statements - Return > Commonjs (fail) > using foo = null 1`] = `
+-"SyntaxError [1:6-1:9]: Unexpected token: 'identifier'
++"SyntaxError [1:0-1:5]: Using declarations are not allowed in the global scope
+ > 1 | using foo = null
+-    |       ^^^ Unexpected token: 'identifier'"
++    | ^^^^^ Using declarations are not allowed in the global scope"
+ `;
+ 
+ exports[`Statements - Return > Commonjs (pass) > new.target 1`] = `
+diff --git a/test/parser/next/using.ts b/test/parser/next/using.ts
+new file mode 100644
+index 0000000..f5f6800
+--- /dev/null
++++ b/test/parser/next/using.ts
+@@ -0,0 +1,53 @@
++import { describe, expect, it, vi } from 'vitest';
++import { parse } from '../../../src/meriyah';
++
++const next = { next: true };
++const moduleOptions = { next: true, sourceType: 'module' } as const;
++
++describe('resource declarations', () => {
++  it('produces lexical declarations with the appropriate kind', () => {
++    expect(parse('using a = open(), b = open(); await using c = open();', moduleOptions).body).toMatchObject([
++      { type: 'VariableDeclaration', kind: 'using', declarations: [{ id: { name: 'a' } }, { id: { name: 'b' } }] },
++      { type: 'VariableDeclaration', kind: 'await using', declarations: [{ id: { name: 'c' } }] },
++    ]);
++    expect(() => parse('{ using a = open(); }', next)).not.toThrow();
++    expect(() => parse('async function f() { await using a = open(); }', next)).not.toThrow();
++  });
++
++  it('accepts resource bindings in both kinds of for-of loop', () => {
++    expect(parse('for (using x of xs);', next).body[0]).toMatchObject({
++      type: 'ForOfStatement',
++      await: false,
++      left: { type: 'VariableDeclaration', kind: 'using', declarations: [{ id: { name: 'x' }, init: null }] },
++    });
++    for (const modifier of ['', 'await ']) {
++      for (const kind of ['using', 'await using']) {
++        expect(parse(`for ${modifier}(${kind} x of xs);`, moduleOptions).body[0]).toMatchObject({
++          type: 'ForOfStatement',
++          await: Boolean(modifier),
++          left: { type: 'VariableDeclaration', kind },
++        });
++      }
++    }
++  });
++
++  it('keeps contextual uses as expressions and does not duplicate lexer callbacks', () => {
++    expect(parse('using\nfoo = null; using/*\n*/bar = null; using[x] = null;', next).body).toHaveLength(5);
++    expect(parse('for (using of xs);', next).body[0]).toMatchObject({ left: { type: 'Identifier', name: 'using' } });
++    const onComment = vi.fn();
++    const onToken = vi.fn();
++    parse('{ using /* comment */ x = open(); }', { ...next, onComment, onToken });
++    expect(onComment).toHaveBeenCalledTimes(1);
++    expect(onToken).toHaveBeenCalledTimes(9);
++  });
++
++  it('reports resource-specific errors and gates the syntax behind next', () => {
++    expect(() => parse('using x = null;', next)).toThrow('not allowed in the global scope');
++    expect(() => parse('await using x = null;', next)).toThrow('only allowed inside async');
++    expect(() => parse('for (await using x of xs);', next)).toThrow('only allowed inside async');
++    expect(() => parse('{ using x; }', next)).toThrow('must have an initializer');
++    expect(() => parse('for (using x in xs);', next)).toThrow('not allowed in for-in');
++    expect(() => parse('{ using {x} = obj; }', next)).toThrow('cannot have destructuring');
++    expect(() => parse('{ using x = null; }')).toThrow('Unexpected token');
++  });
++});

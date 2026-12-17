@@ -1,0 +1,26 @@
+{
+  "task": "expr-try-catch-errors",
+  "model": "branch-solo",
+  "label": "branch-solo",
+  "patch_bytes": 31926,
+  "patch_sha256": "10f0fe65b521f8c89f19ccabe61c64d758c475eeb59258b087a5731397611ec1",
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh71gkadwafw4ry4r6g37era0182qpms-v1.1",
+  "prepare_tail": "[verifier] model.patch applied (31926 bytes)\n[verifier] Resetting files touched by test.patch\n[verifier] Applying test.patch",
+  "verify_rc": 0,
+  "verify_tail": "pr/test/trycatch\\t0.071s\\n\"}\n{\"Time\":\"2026-12-02T05:24:26.149277412Z\",\"Action\":\"pass\",\"Package\":\"github.com/expr-lang/expr/test/trycatch\",\"Elapsed\":0.074}\n===== grade =====\nP2P 66265/66265 pass 0 fail; F2P 79/79 pass 0 fail; PARTIAL 1.0; BINARY 1\n[verifier] reward.json={\"reward\": 1, \"f2p_total\": 79, \"f2p_passed\": 79, \"p2p_total\": 66265, \"p2p_passed\": 66265, \"f2p\": 1.0, \"p2p\": 1.0, \"partial\": 1.0}\n",
+  "reward": {
+    "reward": 1,
+    "f2p_total": 79,
+    "f2p_passed": 79,
+    "p2p_total": 66265,
+    "p2p_passed": 66265,
+    "f2p": 1.0,
+    "p2p": 1.0,
+    "partial": 1.0
+  },
+  "pass_": true,
+  "f2p": 1.0,
+  "p2p": 1.0,
+  "partial": 1.0,
+  "apply_failed": false
+}
