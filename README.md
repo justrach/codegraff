@@ -85,6 +85,30 @@ such as Zed can run graff as an external agent. Recipe:
 
 </details>
 
+## Bundled Fire tools
+
+The Apple Silicon stable and beta builds include native [Fire tools](https://github.com/justrach/firelang/tree/v0.0.3.10/examples/tools)
+for macOS 15 or newer. No separate compiler or runtime download is required.
+Older macOS versions, Intel Macs, Linux and Windows keep the host commands.
+Graff only bundles targets with a verified native Fire release.
+
+When the kit is active, simple literal counts such as `grep -Fc TODO notes.txt`
+use `fgrep -F` in Graff's shell. Other standard commands keep their host meanings.
+Start a command with `ffd`, `fdu`, `fjq` or `fawk` to use the corresponding
+bundled tool. Use `"$GRAFF_FIRE_TOOLS/fgrep" -F TODO notes.txt` for an explicit
+literal search. This doesn't modify `PATH` or replace programs on disk.
+
+Set `GRAFF_FIRE_TOOLS=0` before launching Graff to disable the bundle.
+An existing value is left alone for explicit use. Normal `zig build` stays
+offline and unbundled. To include the pinned kit on Apple Silicon:
+
+```sh
+bundle=$(python3 scripts/release_fire.py aarch64-macos) && zig build -Dfire-bundle="$bundle"
+```
+
+For offline testing with a trusted local native archive, see the
+[Fire benchmarks](benchmarks/README.md#firelang-shell-tools-offline).
+
 ## What it does
 
 Describe a task in plain English. graff reads and edits files, runs commands,

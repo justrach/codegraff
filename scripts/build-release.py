@@ -11,8 +11,9 @@ import shutil
 import subprocess
 import sys
 
-TARGETS = ("aarch64-macos", "x86_64-macos", "x86_64-linux", "aarch64-linux",
-           "x86_64-windows", "aarch64-windows")
+import release_fire
+
+TARGETS = release_fire.TARGETS
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -63,7 +64,9 @@ def fetch_dependencies(zig, env):
     return False
 
 
-def contract(target, version, zig, telemetry=None, portable_host=False):
+def contract(target, version, zig, telemetry=None, portable_host=False, *, fire_bundle=None):
+    if fire_bundle is not None and Path(fire_bundle) != release_fire.bundle_path(target):
+        raise ValueError(f"Expected the pinned Fire tools bundle for {target}")
     # A fixed version avoids an undeclared dependency on git describe / .git.
     output = ROOT / "zig-out" / target / "bin" / ("graff.exe" if target.endswith("windows") else "graff")
     command = [str(zig), "build", "graff", "-Doptimize=ReleaseSafe", "-Dlearn=false",
@@ -78,6 +81,11 @@ def contract(target, version, zig, telemetry=None, portable_host=False):
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
     inputs = {str(ROOT / p) for p in tracked if p and (ROOT / p).is_file()}
     inputs.add(str(Path(__file__).resolve()))
+    inputs.add(str(Path(release_fire.__file__).resolve()))
+    if fire_bundle is not None:
+        path = Path(fire_bundle).as_posix()
+        inputs.add(path)
+        command.append("-Dfire-bundle=" + path)
     # Zig 0.17 fetches its pinned package tree here. Include content, not just
     # the dependency lock: local package edits must invalidate a task restore.
     inputs.update(files(ROOT / "zig-pkg"))
@@ -122,8 +130,13 @@ def main():
     zig = Path(shutil.which("zig") or "zig").resolve()
     cache = Path(os.environ.get("NANOCOMPILE_DIR", ROOT / ".nanocompile-cache")).resolve()
     env = environment(cache)
+    try:
+        fire_bundle = release_fire.prepare_bundle(ROOT, args.target)
+    except (OSError, RuntimeError) as err:
+        parser.exit(1, f"Could not prepare the pinned Fire tools bundle: {err}\n")
     fetch_dependencies(zig, env)
-    spec, output = contract(args.target, args.version, zig, args.telemetry_endpoint, args.portable_host)
+    spec, output = contract(args.target, args.version, zig, args.telemetry_endpoint, args.portable_host,
+                            fire_bundle=fire_bundle)
     if not args.nanocompile:
         if args.verify_restore:
             parser.error("--verify-restore requires --nanocompile or NANOCOMPILE_EXE")

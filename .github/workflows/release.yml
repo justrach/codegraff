@@ -73,6 +73,11 @@ jobs:
           cp README.md LICENSE "$name/"
           tar -czf "$name.tar.gz" "$name"
 
+      - name: Verify native Fire packaging and shell selection
+        if: matrix.target == 'x86_64-linux' && runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          python3 scripts/test-release-fire.py
+          python3 scripts/test-bundled-fire.py zig-out/x86_64-linux/bin/graff --release-target x86_64-linux
       - uses: actions/upload-artifact@v7
         with:
           name: cli-tarballs-${{ matrix.target }}
@@ -268,6 +273,9 @@ jobs:
           # Computed once, from the exact bytes being uploaded.
           sha256sum graff-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
+
+      - name: Validate stable release tag before publishing
+        run: python3 scripts/check-release-tag.py "$GITHUB_REF_NAME"
 
       - name: Create GitHub release
         env:

@@ -20,10 +20,7 @@ pub fn build(b: *std.Build) void {
         if (described.len == 0) break :blk "0.1.0-dev";
         // No tags yet → describe is a bare commit hash (no dot); make it
         // read as a version.
-        break :blk if (std.mem.indexOfScalar(u8, described, '.') != null)
-            described
-        else
-            b.fmt("0.1.0-dev+{s}", .{described});
+        break :blk if (std.mem.indexOfScalar(u8, described, '.') != null) described else b.fmt("0.1.0-dev+{s}", .{described});
     };
     // Baked-in default OTLP telemetry endpoint: the harness phones
     // usage/evolution telemetry here unless the user overrides with
@@ -44,7 +41,9 @@ pub fn build(b: *std.Build) void {
     const serve = b.option(bool, "serve", "include `graff serve`, `remote-control`, `remote`, `sandboxes`, and `cube` (default true unless -Dminimal)") orelse !minimal;
     const acp = b.option(bool, "acp", "include `graff acp` Agent Client Protocol server (default true unless -Dminimal)") orelse !minimal;
     const extras = b.option(bool, "extras", "include optional CLI/REPL extras (adopt, doctor, computer, schedule, update, peer, vault, plugins, html_view, imagegen; default true unless -Dminimal)") orelse !minimal;
+    const fire_bundle = b.option(std.Build.LazyPath, "fire-bundle", "verified Fire kit from scripts/release_fire.py for this target");
     const opts = b.addOptions();
+    opts.addOption(bool, "bundled_fire", fire_bundle != null);
     opts.addOption([]const u8, "version", version);
     opts.addOption([]const u8, "telemetry_endpoint", telemetry_endpoint);
     opts.addOption(bool, "minimal", minimal);
@@ -167,6 +166,8 @@ pub fn build(b: *std.Build) void {
         unit_tests.root_module.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
     }
     unit_tests.root_module.addOptions("build_options", opts);
+    if (fire_bundle) |path| for ([_]*std.Build.Module{ app_mod, unit_tests.root_module }) |mod|
+        mod.addAnonymousImport("graff_fire_bundle", .{ .root_source_file = path });
     unit_tests.root_module.addImport("accord", testModule(accord_mod, sanitize_thread));
     unit_tests.root_module.addImport("http_zig", testModule(http_zig_mod, sanitize_thread));
     unit_tests.root_module.addImport("models_rank", testModule(models_rank_mod, sanitize_thread));
