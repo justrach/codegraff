@@ -51,12 +51,16 @@ pub fn parse(value: std.json.Value) !Config {
     return .{ .client_id = client_id, .issuer = issuer, .token_endpoint = token_endpoint, .client_secret_env = secret_env, .redirect_uri = redirect, .scope = scope };
 }
 
-pub fn validateMetadata(config: Config, issuer: []const u8, token_endpoint: []const u8, methods: ?std.json.Value) !void {
-    if (!std.mem.eql(u8, config.issuer, issuer)) return error.AuthorizationServerMismatch;
-    if (!std.mem.eql(u8, config.token_endpoint, token_endpoint)) return error.OAuthTokenEndpointMismatch;
+/// Dynamic registration requests a public client (`none`). Only a pinned,
+/// pre-registered client with a secret can use `client_secret_post`.
+pub fn validateMetadata(config: ?Config, issuer: []const u8, token_endpoint: []const u8, methods: ?std.json.Value) !void {
+    if (config) |client| {
+        if (!std.mem.eql(u8, client.issuer, issuer)) return error.AuthorizationServerMismatch;
+        if (!std.mem.eql(u8, client.token_endpoint, token_endpoint)) return error.OAuthTokenEndpointMismatch;
+    }
     const advertised = methods orelse return;
     if (advertised != .array) return error.BadOAuthResponse;
-    const expected = if (config.client_secret_env != null) "client_secret_post" else "none";
+    const expected = if (config != null and config.?.client_secret_env != null) "client_secret_post" else "none";
     var found = false;
     for (advertised.array.items) |method| {
         if (method != .string) return error.BadOAuthResponse;
@@ -116,6 +120,20 @@ test "MCP OAuth client pins must match discovered issuer and token endpoint" {
     try std.testing.expectError(error.UnsupportedTokenAuthenticationMethod, validateMetadata(config, config.issuer, config.token_endpoint, methods));
     const accepted = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), "[\"client_secret_post\"]", .{});
     try validateMetadata(config, config.issuer, config.token_endpoint, accepted);
+}
+
+test "MCP OAuth dynamic registration respects explicit public-client support" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const confidential = try std.json.parseFromSliceLeaky(std.json.Value, arena, "[\"client_secret_post\",\"client_secret_basic\"]", .{});
+    const mixed = try std.json.parseFromSliceLeaky(std.json.Value, arena, "[\"client_secret_post\",\"none\"]", .{});
+    const issuer = "https://id.example";
+    const endpoint = issuer ++ "/token";
+    try std.testing.expectError(error.UnsupportedTokenAuthenticationMethod, validateMetadata(null, issuer, endpoint, confidential));
+    try validateMetadata(null, issuer, endpoint, mixed);
+    try validateMetadata(null, issuer, endpoint, null);
+    try validateMetadata(.{ .issuer = issuer, .token_endpoint = endpoint, .client_id = "id", .client_secret_env = "SECRET" }, issuer, endpoint, confidential);
 }
 
 test "MCP OAuth client chooses configured registration only when DCR is absent" {

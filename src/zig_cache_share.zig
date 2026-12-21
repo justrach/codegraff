@@ -1,22 +1,17 @@
 //! ADR 0401: new worktrees of a Zig repository share one local cache.
 //!
 //! When graff creates a worktree whose root has a `build.zig`, where
-//! `.zig-cache` is git-ignored and absent, `<tree>/.zig-cache` becomes a
-//! symlink to `<main checkout>/.graff/zig-cache-shared`. Zig's local cache is
-//! content-addressed and lock-protected, so trees can share it; `zig-out`
-//! stays per tree. Existing trees are not converted, Windows is skipped, and
+//! `.zig-cache` is git-ignored and absent, only its reusable artifact dirs
+//! link to `<main checkout>/.graff/zig-cache-shared`. The cache root stays
+//! real so std.testing.tmpDir's `.zig-cache/tmp` is inside the worktree
+//! (#2049). Existing trees are not converted, Windows is skipped, and
 //! `GRAFF_SHARED_ZIG_CACHE=off` (or `GRAFF_CACHE_SWEEP=off`) turns it off.
 //!
 //! The shared directory has its own bound (`bound`), applied by the cache
 //! sweep: its contents are deleted when every worktree linking to it is idle
 //! (no live owner, nothing modified within the window) and nothing in it
-//! changed within the window either. The directory itself stays, so links
-//! never dangle.
-//!
-//! The link is made only when `git check-ignore` says the path `.zig-cache`
-//! is ignored while it does not exist, i.e. as a non-directory: a
-//! `.zig-cache/` pattern (trailing slash) does not ignore a symlink, and the
-//! link would show up as untracked.
+//! changed within the window either. The linked directories themselves
+//! stay, so links never dangle.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -27,6 +22,15 @@ const process_runner = @import("process_runner.zig");
 const walk = @import("worktree_cache_walk.zig");
 
 pub const shared_rel = ".graff/zig-cache-shared";
+
+// Share only known reusable entries. Zig 0.17's cached build runner also
+// needs its configuration (c/); sharing h/o/z without it breaks cache hits.
+const artifact_dirs = [_][]const u8{ "c", "h", "o", "z" };
+
+fn isArtifactDir(name: []const u8) bool {
+    for (artifact_dirs) |d| if (std.mem.eql(u8, d, name)) return true;
+    return false;
+}
 
 /// Unit tests never link unless they opt in: a test creating a worktree of
 /// this very repository must not write into its real main checkout.
@@ -74,7 +78,17 @@ pub fn ensureShared(io: Io, arena: Allocator, main_root: []const u8) ?[]const u8
     _ = stateDir(io, arena, main_root) orelse return null;
     const shared = sharedPath(arena, main_root) orelse return null;
     if (lkind(io, shared) == null) Io.Dir.cwd().createDir(io, shared, .default_dir) catch {};
-    return if (lkind(io, shared) == .directory) shared else null;
+    var dir = Io.Dir.cwd().openDir(io, shared, .{ .follow_symlinks = false }) catch return null;
+    defer dir.close(io);
+    for (artifact_dirs) |name| {
+        dir.createDir(io, name, .default_dir) catch |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => return null,
+        };
+        const st = dir.statFile(io, name, .{ .follow_symlinks = false }) catch return null;
+        if (st.kind != .directory) return null;
+    }
+    return shared;
 }
 
 pub const Link = enum { linked, disabled, no_build_zig, exists, not_ignored, no_main, failed };
@@ -97,17 +111,43 @@ fn cacheIgnored(gpa: Allocator, io: Io, wt: []const u8) bool {
     return process_runner.ranOk(r); // exit 0: ignored and not tracked
 }
 
-/// `<tree>/.zig-cache` is a symlink whose target is `shared`.
+fn targets(io: Io, dir: Io.Dir, path: []const u8, target: []const u8) bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = dir.readLink(io, path, &buf) catch return false;
+    return std.mem.eql(u8, std.mem.trimEnd(u8, buf[0..n], "/"), target);
+}
+
+/// Any remaining artifact link holds the cache open, as does a legacy
+/// whole-cache link. Never look through an unrelated symlink at the root.
 pub fn linksTo(io: Io, arena: Allocator, tree: []const u8, shared: []const u8) bool {
     if (shared.len == 0) return false;
     const cache = std.fs.path.join(arena, &.{ tree, ".zig-cache" }) catch return false;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const n = Io.Dir.cwd().readLink(io, cache, &buf) catch return false;
-    return std.mem.eql(u8, std.mem.trimEnd(u8, buf[0..n], "/"), shared);
+    var dir = Io.Dir.cwd().openDir(io, cache, .{ .follow_symlinks = false }) catch
+        return targets(io, .cwd(), cache, shared);
+    defer dir.close(io);
+    for (artifact_dirs) |name| {
+        const dest = std.fs.path.join(arena, &.{ shared, name }) catch return true;
+        if (targets(io, dir, name, dest)) return true;
+    }
+    return false;
 }
 
-/// Link a freshly created worktree's `.zig-cache` to the repo's shared
-/// cache when the rule allows it. Never fails the caller.
+fn installLinks(io: Io, arena: Allocator, cache: []const u8, shared: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    try cwd.createDir(io, cache, .default_dir); // exclusive: never adopt an existing cache
+    errdefer cwd.deleteDir(io, cache) catch {}; // only if still empty
+    var dir = try cwd.openDir(io, cache, .{ .follow_symlinks = false });
+    defer dir.close(io);
+    var linked: usize = 0;
+    errdefer for (artifact_dirs[0..linked]) |name| dir.deleteFile(io, name) catch {};
+    for (artifact_dirs) |name| {
+        const dest = try std.fs.path.join(arena, &.{ shared, name });
+        try dir.symLink(io, dest, name, .{ .is_directory = true });
+        linked += 1;
+    }
+}
+
+/// Link a fresh worktree's reusable artifacts. Never fails the caller.
 pub fn linkNew(gpa: Allocator, io: Io, arena: Allocator, wt: []const u8) Link {
     if (!enabled()) return .disabled;
     var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -124,21 +164,28 @@ pub fn linkNew(gpa: Allocator, io: Io, arena: Allocator, wt: []const u8) Link {
     if (verdict != .linked) return verdict;
     if (std.mem.eql(u8, main_root, tree)) return .no_main; // never the main checkout itself
     const shared = ensureShared(io, arena, main_root) orelse return .failed;
-    Io.Dir.cwd().symLink(io, shared, cache, .{ .is_directory = true }) catch return .failed;
+    installLinks(io, arena, cache, shared) catch return .failed;
     return .linked;
 }
 
-/// Newest mtime of the shared dir, its entries and theirs (Zig's `h/`, `o/`,
-/// `z/`, `tmp/` and the artifact dirs under them). Null if unreadable.
-pub fn newestMs(io: Io, path: []const u8) ?i64 {
+const Inspection = struct { newest_ms: i64, retained_bytes: u64 };
+
+/// Check two levels of mtimes, discounting the directory entries we keep
+/// from the size to reclaim. An empty set of link targets is not a removal.
+fn inspect(io: Io, path: []const u8) ?Inspection {
     const st = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return null;
     var newest = walk.mtimeMs(st);
+    var retained: u64 = 0;
     var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch return null;
     defer dir.close(io);
     var it = dir.iterate();
     while (it.next(io) catch return null) |e| {
-        const est = dir.statFile(io, e.name, .{ .follow_symlinks = false }) catch continue;
+        const est = dir.statFile(io, e.name, .{ .follow_symlinks = false }) catch return null;
         newest = @max(newest, walk.mtimeMs(est));
+        if (isArtifactDir(e.name)) {
+            if (est.kind != .directory) return null;
+            retained +|= est.size;
+        }
         if (est.kind != .directory) continue;
         var sub = dir.openDir(io, e.name, .{ .iterate = true, .follow_symlinks = false }) catch return null;
         defer sub.close(io);
@@ -147,11 +194,11 @@ pub fn newestMs(io: Io, path: []const u8) ?i64 {
         while (sit.next(io) catch return null) |s| {
             n += 1;
             if (n > 200_000) return null;
-            const sst = sub.statFile(io, s.name, .{ .follow_symlinks = false }) catch continue;
+            const sst = sub.statFile(io, s.name, .{ .follow_symlinks = false }) catch return null;
             newest = @max(newest, walk.mtimeMs(sst));
         }
     }
-    return newest;
+    return .{ .newest_ms = newest, .retained_bytes = retained };
 }
 
 pub const Action = enum { absent, kept, removed, would_remove };
@@ -183,38 +230,42 @@ pub fn boundVerdict(o: BoundOpts, cache_newest_ms: i64) ?[]const u8 {
 /// Apply the shared cache's bound for the repo at `main_root`.
 pub fn bound(io: Io, arena: Allocator, main_root: []const u8, o: BoundOpts) Bound {
     const shared = sharedPath(arena, main_root) orelse return .{};
+    const state = std.fs.path.dirname(shared) orelse return .{};
+    if (lkind(io, state) != .directory) return .{};
     const kind = lkind(io, shared) orelse return .{};
     if (kind != .directory) return .{ .action = .kept, .why = "not a plain directory" };
-    const newest = newestMs(io, shared) orelse return .{ .action = .kept, .why = "could not read it" };
-    const bytes = walk.bytesUnder(io, arena, shared) orelse return .{ .action = .kept, .why = "could not measure it" };
-    const why = boundVerdict(o, newest) orelse return .{
+    const info = inspect(io, shared) orelse return .{ .action = .kept, .why = "could not read it" };
+    const total = walk.bytesUnder(io, arena, shared) orelse return .{ .action = .kept, .why = "could not measure it" };
+    const bytes = total -| info.retained_bytes;
+    const why = boundVerdict(o, info.newest_ms) orelse return .{
         .action = .kept,
         .why = if (o.live_tree) "a worktree using it may be live" else "in use within the idle window",
         .bytes = bytes,
     };
     if (bytes == 0) return .{ .action = .kept, .why = "already empty" };
     if (o.dry_run) return .{ .action = .would_remove, .why = why, .bytes = bytes };
-    if (!emptyContents(io, shared)) return .{ .action = .kept, .why = "could not empty it", .bytes = bytes };
+    if (!emptyContents(io, arena, .cwd(), shared, true)) return .{ .action = .kept, .why = "could not empty it", .bytes = bytes };
     return .{ .action = .removed, .why = why, .bytes = bytes };
 }
 
-/// Delete everything inside `shared`, keeping the directory itself so every
-/// `.zig-cache` link stays valid. Links inside are removed, never followed.
-fn emptyContents(io: Io, shared: []const u8) bool {
-    var dir = Io.Dir.cwd().openDir(io, shared, .{ .iterate = true, .follow_symlinks = false }) catch return false;
+/// Keep the link targets themselves. Other entries (including legacy tmp/)
+/// are disposable. Never follow symlinks, even at an artifact directory.
+fn emptyContents(io: Io, arena: Allocator, parent: Io.Dir, path: []const u8, keep_targets: bool) bool {
+    var dir = parent.openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch return false;
     defer dir.close(io);
-    var ok = true;
-    while (true) {
-        var it = dir.iterate();
-        const e = (it.next(io) catch return false) orelse return ok;
-        var name_buf: [Io.Dir.max_name_bytes]u8 = undefined;
-        if (e.name.len > name_buf.len) return false;
-        @memcpy(name_buf[0..e.name.len], e.name);
-        dir.deleteTree(io, name_buf[0..e.name.len]) catch {
-            ok = false;
-            return ok;
-        };
+    // Snapshot names before deleting: avoid restarting a large artifact
+    // directory's iterator after every removal.
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (it.next(io) catch return false) |e| {
+        if (keep_targets and isArtifactDir(e.name)) {
+            if (!emptyContents(io, arena, dir, e.name, false)) return false;
+        } else {
+            names.append(arena, arena.dupe(u8, e.name) catch return false) catch return false;
+        }
     }
+    for (names.items) |name| dir.deleteTree(io, name) catch return false;
+    return true;
 }
 
 test "linkVerdict: a link only for a Zig root whose ignored cache is absent" {

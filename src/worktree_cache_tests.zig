@@ -201,6 +201,18 @@ test "cache sweep stamp: at most once a day per repository" {
     try std.testing.expect(!auto.claim(io, a, at(a, base, "missing"), t0));
 }
 
+fn expectSplitCache(io: Io, a: Allocator, cache: []const u8, shared: []const u8) !void {
+    const st = try Io.Dir.cwd().statFile(io, cache, .{ .follow_symlinks = false });
+    try std.testing.expectEqual(Io.File.Kind.directory, st.kind);
+    for ([_][]const u8{ "c", "h", "o", "z" }) |name| {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const target = buf[0..try Io.Dir.cwd().readLink(io, at(a, cache, name), &buf)];
+        try std.testing.expectEqualStrings(at(a, shared, name), target);
+        const dest = try Io.Dir.cwd().statFile(io, target, .{ .follow_symlinks = false });
+        try std.testing.expectEqual(Io.File.Kind.directory, dest.kind);
+    }
+}
+
 test "shared zig cache: linked only for an ignored, absent .zig-cache under build.zig" {
     if (!supported()) return error.SkipZigTest;
     const io = std.testing.io;
@@ -218,23 +230,24 @@ test "shared zig cache: linked only for an ignored, absent .zig-cache under buil
     const linked = try zig.tree(io, a, "task-zig");
     try std.testing.expectEqual(share.Link.linked, share.linkNew(gpa, io, a, linked));
     const cache = at(a, linked, ".zig-cache");
-    const st = try Io.Dir.cwd().statFile(io, cache, .{ .follow_symlinks = false });
-    try std.testing.expectEqual(Io.File.Kind.sym_link, st.kind);
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const target = buf[0..try Io.Dir.cwd().readLink(io, cache, &buf)];
-    try std.testing.expect(std.mem.endsWith(u8, target, share.shared_rel));
-    // The link is ignored: the tree stays clean.
+    const shared = at(a, zig.root, share.shared_rel);
+    try expectSplitCache(io, a, cache, shared);
+    // The links are ignored: the tree stays clean.
     try std.testing.expectEqualStrings("", @import("worktree_base.zig").text(gpa, io, a, &.{ "git", "-C", linked, "status", "--porcelain" }));
-    // An existing .zig-cache (here the link itself) is never replaced.
+    // An existing .zig-cache is never replaced.
     try std.testing.expectEqual(share.Link.exists, share.linkNew(gpa, io, a, linked));
     // Not the main checkout itself.
     try std.testing.expectEqual(share.Link.no_main, share.linkNew(gpa, io, a, zig.root));
     try std.testing.expect(!exists(io, at(a, zig.root, ".zig-cache")));
 
-    // Deleting the link (what agent worktree cleanup does) keeps the cache.
-    try write(io, a, at(a, zig.root, share.shared_rel), "h/manifest.txt", "cached\n");
+    // Removing the local directory during agent cleanup keeps shared files.
+    try write(io, a, shared, "h/manifest.txt", "cached\n");
     try Io.Dir.cwd().deleteTree(io, cache);
-    try std.testing.expect(exists(io, at(a, zig.root, share.shared_rel ++ "/h/manifest.txt")));
+    try std.testing.expect(exists(io, at(a, shared, "h/manifest.txt")));
+    // Legacy whole-cache links still protect live users; never replace them.
+    try Io.Dir.cwd().symLink(io, shared, cache, .{ .is_directory = true });
+    try std.testing.expectEqual(share.Link.exists, share.linkNew(gpa, io, a, linked));
+    try std.testing.expect(share.linksTo(io, a, linked, shared));
 
     // No build.zig at the root: no link.
     const plain = try Fixture.init(io, a, ".zig-cache\n", &.{});
@@ -247,7 +260,7 @@ test "shared zig cache: linked only for an ignored, absent .zig-cache under buil
     const u_tree = try unignored.tree(io, a, "task-unignored");
     try std.testing.expectEqual(share.Link.not_ignored, share.linkNew(gpa, io, a, u_tree));
     try std.testing.expect(!exists(io, at(a, u_tree, ".zig-cache")));
-    // `.zig-cache/` (trailing slash) ignores a directory, not a symlink: no link.
+    // Keep the original conservative ignore check on the absent path.
     const slash = try Fixture.init(io, a, ".zig-cache/\n", &.{"build.zig"});
     defer Io.Dir.cwd().deleteTree(io, slash.base) catch {};
     const s_tree = try slash.tree(io, a, "task-slash");
@@ -257,6 +270,39 @@ test "shared zig cache: linked only for an ignored, absent .zig-cache under buil
     share.test_enable = false;
     const off_tree = try zig.tree(io, a, "task-off");
     try std.testing.expectEqual(share.Link.disabled, share.linkNew(gpa, io, a, off_tree));
+    try std.testing.expect(!exists(io, at(a, off_tree, ".zig-cache")));
+}
+
+test "shared zig cache #2049: test scratch stays confined to each worktree, artifacts are reused" {
+    if (!supported()) return error.SkipZigTest;
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const saved = fx.hermetic();
+    defer git_dirs.user_configs_for_test = saved;
+    share.test_enable = true;
+    defer share.test_enable = false;
+    const f = try Fixture.init(io, a, ".zig-cache\n", &.{"build.zig"});
+    defer Io.Dir.cwd().deleteTree(io, f.base) catch {};
+    const first = try f.tree(io, a, "task-first");
+    const second = try f.tree(io, a, "task-second");
+    for ([_][]const u8{ first, second }) |wt|
+        try std.testing.expectEqual(share.Link.linked, share.linkNew(gpa, io, a, wt));
+
+    // std.testing.tmpDir uses this cwd-relative path. Exercise the same in-root
+    // dependency link as #1748 without changing the test process's cwd.
+    const scratch = ".zig-cache/tmp/test/checkout/node_modules/";
+    try write(io, a, first, scratch ++ ".store/pkg/guide.md", "guide\n");
+    try Io.Dir.cwd().symLink(io, ".store/pkg", at(a, first, scratch ++ "pkg"), .{ .is_directory = true });
+    const policy = @import("harness_policy.zig");
+    try std.testing.expect(policy.noSymlinkEscape(io, scratch ++ "pkg/guide.md", first));
+    try std.testing.expect(!exists(io, at(a, second, scratch ++ "pkg/guide.md")));
+    try std.testing.expect(!exists(io, at(a, f.root, share.shared_rel ++ "/tmp")));
+    try write(io, a, first, ".zig-cache/o/abc/artifact.o", "object\n");
+    try std.testing.expect(exists(io, at(a, second, ".zig-cache/o/abc/artifact.o")));
+    try std.testing.expect(!policy.noSymlinkEscape(io, ".zig-cache/o/abc/artifact.o", first));
 }
 
 test "cache sweep and the shared zig cache: never through the link; bounded on its own" {
@@ -277,6 +323,12 @@ test "cache sweep and the shared zig cache: never through the link; bounded on i
     const shared = at(a, f.root, share.shared_rel);
     try write(io, a, shared, "o/abc/artifact.o", "object\n");
     try write(io, a, wt, "zig-out/bin/app", "binary\n");
+    const scratch = at(a, wt, ".zig-cache/tmp");
+    try write(io, a, scratch, "test/fixture", "local\n");
+    const outside = at(a, f.base, "outside");
+    try write(io, a, outside, "keep", "outside\n");
+    try Io.Dir.cwd().symLink(io, outside, at(a, shared, "h/foreign"), .{ .is_directory = true });
+    try Io.Dir.cwd().symLink(io, outside, at(a, scratch, "foreign"), .{ .is_directory = true });
     const now = @import("util.zig").unixMs(io);
 
     // A live tree keeps the shared cache however old and large.
@@ -286,21 +338,34 @@ test "cache sweep and the shared zig cache: never through the link; bounded on i
     try std.testing.expectEqual(share.Action.kept, live.shared.action);
     try std.testing.expect(exists(io, at(a, shared, "o/abc/artifact.o")));
 
-    // Idle everywhere: zig-out goes, the link stays, the cache is emptied in place.
+    // Idle everywhere: local tmp and zig-out go, shared targets empty in place.
     o.here = f.root;
     o.dry_run = true;
     const dry = sweep_mod.sweep(gpa, io, a, o);
     try std.testing.expectEqual(share.Action.would_remove, dry.shared.action);
+    try std.testing.expectEqual(@as(usize, 2), dry.dirs);
+    try std.testing.expect(exists(io, at(a, scratch, "test/fixture")));
     try std.testing.expect(exists(io, at(a, shared, "o/abc/artifact.o")));
     o.dry_run = false;
     const r = sweep_mod.sweep(gpa, io, a, o);
-    try std.testing.expectEqual(@as(usize, 1), r.dirs);
+    try std.testing.expectEqual(@as(usize, 2), r.dirs);
     try std.testing.expect(!exists(io, at(a, wt, "zig-out")));
-    try std.testing.expect(exists(io, at(a, wt, ".zig-cache")));
+    try std.testing.expect(!exists(io, scratch));
     try std.testing.expectEqual(share.Action.removed, r.shared.action);
-    try std.testing.expect(!exists(io, at(a, shared, "o")));
-    const sst = try Io.Dir.cwd().statFile(io, shared, .{ .follow_symlinks = false });
-    try std.testing.expectEqual(Io.File.Kind.directory, sst.kind); // recreated: the link never dangles
+    try std.testing.expect(!exists(io, at(a, shared, "o/abc")));
+    try std.testing.expect(!exists(io, at(a, shared, "h/foreign")));
+    try std.testing.expect(exists(io, at(a, outside, "keep")));
+    try expectSplitCache(io, a, at(a, wt, ".zig-cache"), shared);
+
+    // A substituted tmp symlink is not a directory to sweep. Empty shared
+    // targets alone should not be reported as newly reclaimed bytes.
+    try Io.Dir.cwd().symLink(io, outside, scratch, .{ .is_directory = true });
+    const again = sweep_mod.sweep(gpa, io, a, o);
+    try std.testing.expectEqual(@as(usize, 0), again.dirs);
+    try std.testing.expectEqual(share.Action.kept, again.shared.action);
+    try std.testing.expectEqual(@as(u64, 0), again.bytes);
+    try std.testing.expect(exists(io, scratch));
+    try std.testing.expect(exists(io, at(a, outside, "keep")));
 
     // Recently used and small: kept.
     try write(io, a, shared, "h/m.txt", "manifest\n");
@@ -308,6 +373,19 @@ test "cache sweep and the shared zig cache: never through the link; bounded on i
     const kept = sweep_mod.sweep(gpa, io, a, fresh);
     try std.testing.expectEqual(share.Action.kept, kept.shared.action);
     try std.testing.expect(exists(io, at(a, shared, "h/m.txt")));
+
+    // A foreign symlink substituted for an artifact target prevents both
+    // new links and reclamation. Nothing outside or in other targets goes.
+    const objects = at(a, shared, "o");
+    try Io.Dir.cwd().deleteDir(io, objects);
+    try Io.Dir.cwd().symLink(io, outside, objects, .{ .is_directory = true });
+    const other = try f.tree(io, a, "task-other");
+    try std.testing.expectEqual(share.Link.failed, share.linkNew(gpa, io, a, other));
+    try std.testing.expect(!exists(io, at(a, other, ".zig-cache")));
+    const unsafe_cache = sweep_mod.sweep(gpa, io, a, o);
+    try std.testing.expectEqual(share.Action.kept, unsafe_cache.shared.action);
+    try std.testing.expect(exists(io, at(a, shared, "h/m.txt")));
+    try std.testing.expect(exists(io, at(a, outside, "keep")));
 }
 
 fn touchOld(io: Io, path: []const u8) !void {

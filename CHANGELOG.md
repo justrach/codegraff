@@ -10,6 +10,14 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.113
+
+### Native Fire tools, clearer login errors and local test scratch
+
+- Graff bundles Fire v0.0.3.11 on macOS, Linux and Windows for x64 and ARM64. Simple single-file literal counts can use the bundled `fgrep`. Call `ffd`, `fdu`, `fjq` or `fawk` directly in Graff’s shell. The tools require macOS 13 or newer on Mac. Set `GRAFF_FIRE_TOOLS=0` to opt out. System commands and `PATH` stay unchanged.
+- `graff mcp login` reports the failed OAuth phase and HTTP status without printing response bodies or credentials. It explains when a pre-registered client is needed (#2048).
+- New worktrees share reusable Zig build artifacts while keeping test scratch inside the checkout. Path confinement stays in effect (#2049).
+
 ## v0.302.74.112
 
 ### Clearer credit usage and spending controls

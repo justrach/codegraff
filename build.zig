@@ -36,13 +36,12 @@ pub fn build(b: *std.Build) void {
     const acp = b.option(bool, "acp", "include `graff acp` Agent Client Protocol server (default true unless -Dminimal)") orelse !minimal;
     const extras = b.option(bool, "extras", "include optional CLI/REPL extras (adopt, doctor, computer, schedule, update, peer, vault, plugins, html_view, imagegen; default true unless -Dminimal)") orelse !minimal;
     const tui_bundle = switch (target.result.os.tag) {
-        .macos, .linux => switch (target.result.cpu.arch) {
-            .aarch64, .x86_64 => b.option(std.Build.LazyPath, "tui-bundle", "path to the original graff-tui release tar.gz"),
-            else => null,
-        },
+        .macos, .linux => if (target.result.cpu.arch == .aarch64 or target.result.cpu.arch == .x86_64) b.option(std.Build.LazyPath, "tui-bundle", "path to the original graff-tui release tar.gz") else null,
         else => null,
     };
+    const fire_bundle = b.option(std.Build.LazyPath, "fire-bundle", "verified Fire kit from scripts/release_fire.py for this target");
     const opts = b.addOptions();
+    opts.addOption(bool, "bundled_fire", fire_bundle != null);
     opts.addOption(bool, "bundled_tui", tui_bundle != null);
     opts.addOption([]const u8, "version", version);
     opts.addOption([]const u8, "telemetry_endpoint", telemetry_endpoint);
@@ -167,6 +166,7 @@ pub fn build(b: *std.Build) void {
     for ([_]*std.Build.Module{ app_mod, unit_tests.root_module }) |mod| {
         mod.addOptions("build_options", opts);
         if (tui_bundle) |path| mod.addAnonymousImport("graff_tui_bundle", .{ .root_source_file = path });
+        if (fire_bundle) |path| mod.addAnonymousImport("graff_fire_bundle", .{ .root_source_file = path });
     }
     unit_tests.root_module.addImport("accord", testModule(accord_mod, sanitize_thread));
     unit_tests.root_module.addImport("http_zig", testModule(http_zig_mod, sanitize_thread));

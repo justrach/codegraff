@@ -14,7 +14,7 @@ pub const ClientConfig = configured_client.Config;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
-const max_response = 1024 * 1024;
+const Http = @import("mcp_oauth_http.zig");
 const redirect_uri = "http://127.0.0.1:1456/callback";
 const smolify_resource = "https://app.smol.ly/mcp";
 const smolify_read_scopes = "profile email offline_access projects:read docs:read";
@@ -64,12 +64,6 @@ pub fn formEncode(arena: Allocator, fields: []const struct { []const u8, []const
     return aw.writer.buffered();
 }
 
-fn jsonObject(body: []const u8, arena: Allocator) !std.json.ObjectMap {
-    const v = try std.json.parseFromSliceLeaky(Value, arena, body, .{ .allocate = .alloc_always });
-    if (v != .object) return error.BadOAuthResponse;
-    return v.object;
-}
-
 fn stringField(obj: std.json.ObjectMap, name: []const u8) ?[]const u8 {
     const v = obj.get(name) orelse return null;
     return if (v == .string) v.string else null;
@@ -92,49 +86,8 @@ pub fn supportedScopes(arena: Allocator, metadata: std.json.ObjectMap) ![]const 
     return aw.writer.buffered();
 }
 
-fn fetchJson(io: Io, gpa: Allocator, arena: Allocator, url: []const u8) !std.json.ObjectMap {
-    try requireHttps(url);
-    var client: std.http.Client = .{ .allocator = gpa, .io = io };
-    defer client.deinit();
-    const storage = try arena.alloc(u8, max_response);
-    var writer: Io.Writer = .fixed(storage);
-    const headers = [_]std.http.Header{.{ .name = "Accept", .value = "application/json" }};
-    const res = try client.fetch(.{
-        .location = .{ .url = url },
-        .method = .GET,
-        .response_writer = &writer,
-        .redirect_behavior = .not_allowed,
-        .extra_headers = &headers,
-    });
-    if (@backingInt(res.status) < 200 or @backingInt(res.status) >= 300) return error.OAuthHttpFailure;
-    return jsonObject(writer.buffered(), arena);
-}
-
-fn postWithType(io: Io, gpa: Allocator, arena: Allocator, url: []const u8, content_type: []const u8, payload: []const u8) !std.json.ObjectMap {
-    try requireHttps(url);
-    const headers = [_]std.http.Header{.{ .name = "Accept", .value = "application/json" }};
-    const res = try oauth_lock.fetchPostBounded(io, gpa, arena, .{
-        .url = url,
-        .payload = payload,
-        .content_type = content_type,
-        .extra_headers = &headers,
-        .disallow_redirects = true,
-        .max_bytes = max_response,
-    });
-    if (@backingInt(res.status) < 200 or @backingInt(res.status) >= 300) return error.OAuthHttpFailure;
-    return jsonObject(res.body, arena);
-}
-
-fn postJson(io: Io, gpa: Allocator, arena: Allocator, url: []const u8, payload: []const u8) !std.json.ObjectMap {
-    return postWithType(io, gpa, arena, url, "application/json", payload);
-}
-
-fn postForm(io: Io, gpa: Allocator, arena: Allocator, url: []const u8, payload: []const u8) !std.json.ObjectMap {
-    return postWithType(io, gpa, arena, url, "application/x-www-form-urlencoded", payload);
-}
-
-fn authorizationEndpoints(io: Io, gpa: Allocator, arena: Allocator, issuer: []const u8, metadata_url: []const u8, config: ?configured_client.Config) !EndpointSet {
-    const metadata = try fetchJson(io, gpa, arena, metadata_url);
+fn authorizationEndpoints(http: *Http, issuer: []const u8, metadata_url: []const u8, config: ?configured_client.Config) !EndpointSet {
+    const metadata = try http.fetchJson(.@"authorization metadata", metadata_url);
     const advertised_issuer = stringField(metadata, "issuer") orelse return error.AuthorizationServerMismatch;
     if (!std.mem.eql(u8, advertised_issuer, issuer)) return error.AuthorizationServerMismatch;
     if (!discovery.supportsS256(metadata)) return error.PkceS256Unsupported;
@@ -145,32 +98,36 @@ fn authorizationEndpoints(io: Io, gpa: Allocator, arena: Allocator, issuer: []co
     try requireHttps(authorization);
     try requireHttps(token);
     if (registration.len != 0) try requireHttps(registration);
-    if (config) |client| try configured_client.validateMetadata(client, issuer, token, metadata.get("token_endpoint_auth_methods_supported"));
+    if (config != null or registration.len != 0)
+        try configured_client.validateMetadata(config, issuer, token, metadata.get("token_endpoint_auth_methods_supported"));
     return .{
         .issuer = issuer,
         .authorization = authorization,
         .token = token,
         .registration = registration,
-        .scope = try supportedScopes(arena, metadata),
+        .scope = try supportedScopes(http.arena, metadata),
     };
 }
 
-fn isClientPinFailure(err: anyerror) bool {
+fn isTerminalMetadataError(err: anyerror, configured: bool) bool {
     return switch (err) {
-        error.AuthorizationServerMismatch, error.OAuthTokenEndpointMismatch, error.UnsupportedTokenAuthenticationMethod => true,
+        error.AuthorizationServerMismatch, error.OAuthTokenEndpointMismatch => configured,
+        // Do not let an OIDC fallback hide an explicit refusal of public clients.
+        error.UnsupportedTokenAuthenticationMethod => true,
         else => false,
     };
 }
 
-fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8, config: ?configured_client.Config) !EndpointSet {
+fn discover(http: *Http, resource_url: []const u8, config: ?configured_client.Config) !EndpointSet {
+    const arena = http.arena;
     // RFC 9728 challenges are authoritative hints and must be obtained before
     // attempting either protected-resource well-known location.
-    const challenge = try discovery.probe(io, gpa, arena, resource_url);
+    const challenge = try discovery.probe(http.io, http.gpa, arena, resource_url);
     const resource_metadata = if (challenge.resource_metadata) |url|
-        try fetchJson(io, gpa, arena, url)
+        try http.fetchJson(.@"resource metadata", url)
     else
-        fetchJson(io, gpa, arena, try discovery.protectedMetadataUrl(arena, resource_url)) catch
-            try fetchJson(io, gpa, arena, try discovery.rootProtectedMetadataUrl(arena, resource_url));
+        http.fetchJson(.@"resource metadata", try discovery.protectedMetadataUrl(arena, resource_url)) catch
+            try http.fetchJson(.@"resource metadata", try discovery.rootProtectedMetadataUrl(arena, resource_url));
     const audience = try discovery.boundResource(stringField(resource_metadata, "resource"), resource_url);
 
     const servers = resource_metadata.get("authorization_servers") orelse return error.MissingAuthorizationServer;
@@ -189,11 +146,11 @@ fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8, 
 
     // A document that was read and has no registration endpoint is the answer;
     // the other locations would only replace it with their own fetch error.
-    var endpoints = authorizationEndpoints(io, gpa, arena, selected, try discovery.authorizationMetadataUrl(arena, selected), config) catch |first| fallback: {
-        if (config != null and isClientPinFailure(first)) return first;
-        break :fallback authorizationEndpoints(io, gpa, arena, selected, try discovery.oidcInsertedMetadataUrl(arena, selected), config) catch |second| {
-            if (config != null and isClientPinFailure(second)) return second;
-            break :fallback try authorizationEndpoints(io, gpa, arena, selected, try discovery.oidcAppendedMetadataUrl(arena, selected), config);
+    var endpoints = authorizationEndpoints(http, selected, try discovery.authorizationMetadataUrl(arena, selected), config) catch |first| fallback: {
+        if (isTerminalMetadataError(first, config != null)) return first;
+        break :fallback authorizationEndpoints(http, selected, try discovery.oidcInsertedMetadataUrl(arena, selected), config) catch |second| {
+            if (isTerminalMetadataError(second, config != null)) return second;
+            break :fallback try authorizationEndpoints(http, selected, try discovery.oidcAppendedMetadataUrl(arena, selected), config);
         };
     };
     var scope = discovery.preferredScope(
@@ -225,7 +182,8 @@ fn discover(io: Io, gpa: Allocator, arena: Allocator, resource_url: []const u8, 
     return endpoints;
 }
 
-fn registerClient(io: Io, gpa: Allocator, arena: Allocator, endpoint: []const u8, server_name: []const u8) !ClientInfo {
+fn registerClient(http: *Http, endpoint: []const u8, server_name: []const u8) !ClientInfo {
+    const arena = http.arena;
     var obj: std.json.ObjectMap = .empty;
     try obj.put(arena, "client_name", .{ .string = server_name });
     try obj.put(arena, "token_endpoint_auth_method", .{ .string = "none" });
@@ -242,7 +200,7 @@ fn registerClient(io: Io, gpa: Allocator, arena: Allocator, endpoint: []const u8
     var aw: Io.Writer.Allocating = .init(arena);
     var stringify: std.json.Stringify = .{ .writer = &aw.writer };
     try stringify.write(Value{ .object = obj });
-    const response = try postJson(io, gpa, arena, endpoint, aw.writer.buffered());
+    const response = try http.post(.@"client registration", endpoint, aw.writer.buffered());
     return .{
         .id = stringField(response, "client_id") orelse return error.BadOAuthResponse,
         .secret = stringField(response, "client_secret") orelse "",
@@ -265,7 +223,7 @@ pub fn browserEnvironment(gpa: Allocator, source: *const std.process.Environ.Map
     return sanitized;
 }
 
-fn openBrowser(io: Io, gpa: Allocator, url: []const u8, environ_map: ?*const std.process.Environ.Map, secret_env: ?[]const u8) void {
+fn openBrowser(io: Io, gpa: Allocator, url: []const u8, environ_map: ?*const std.process.Environ.Map, secret_env: ?[]const u8) bool {
     const argv: []const []const u8 = if (builtin.os.tag == .macos)
         &.{ "open", url }
     else if (builtin.os.tag == .windows)
@@ -274,16 +232,18 @@ fn openBrowser(io: Io, gpa: Allocator, url: []const u8, environ_map: ?*const std
         &.{ "rundll32.exe", "url.dll,FileProtocolHandler", url }
     else
         &.{ "xdg-open", url };
-    if (environ_map) |source| {
-        var sanitized = browserEnvironment(gpa, source, secret_env) catch return;
-        defer sanitized.deinit();
-        var child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .environ_map = &sanitized }) catch return;
-        _ = child.wait(io) catch {};
-        return;
-    }
-    if (secret_env != null) return;
-    var child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
-    _ = child.wait(io) catch {};
+    if (secret_env != null and environ_map == null) return false;
+    var sanitized: ?std.process.Environ.Map = if (environ_map) |source| browserEnvironment(gpa, source, secret_env) catch return false else null;
+    defer if (sanitized) |*env| env.deinit();
+    var child = std.process.spawn(io, .{
+        .argv = argv,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .environ_map = if (sanitized) |*env| env else null,
+    }) catch return false;
+    const term = child.wait(io) catch return false;
+    return term == .exited and term.exited == 0;
 }
 
 fn hexNibble(c: u8) ?u8 {
@@ -415,20 +375,22 @@ pub fn writeCredentials(io: Io, arena: Allocator, home: []const u8, resource_url
         try Io.Dir.cwd().setFilePermissions(io, path, user_only, .{});
 }
 
-fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server_name: []const u8, resource_url: []const u8, out: *Io.Writer, config: ?configured_client.Config, client_secret: []const u8, environ_map: ?*const std.process.Environ.Map) !void {
+fn loginInner(http: *Http, home: []const u8, server_name: []const u8, resource_url: []const u8, out: *Io.Writer, config: ?configured_client.Config, client_secret: []const u8, environ_map: ?*const std.process.Environ.Map) !void {
+    const io = http.io;
+    const arena = http.arena;
     try requireHttps(resource_url);
-    try out.print("Discovering OAuth configuration for {s}…\n", .{resource_url});
+    try out.writeAll("Discovering OAuth configuration…\n");
     try out.flush();
-    var endpoints = try discover(io, gpa, arena, resource_url, config);
+    var endpoints = try discover(http, resource_url, config);
     const client = if (config) |configured| blk: {
         if (configured.client_secret_env != null and client_secret.len == 0) return error.OAuthClientSecretUnavailable;
         if (configured.client_secret_env == null and client_secret.len != 0) return error.InvalidOAuthClientConfig;
         break :blk ClientInfo{ .id = configured.client_id, .secret = client_secret };
     } else blk: {
         if (try configured_client.useDynamicRegistration(false, endpoints.registration)) {
-            try out.print("Registering {s} with {s}…\n", .{ server_name, endpoints.issuer });
+            try out.writeAll("Registering OAuth client…\n");
             try out.flush();
-            break :blk try registerClient(io, gpa, arena, endpoints.registration, server_name);
+            break :blk try registerClient(http, endpoints.registration, server_name);
         }
         unreachable;
     };
@@ -465,10 +427,12 @@ fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server
 
     var listener = try callback.listen(io, 1456);
     defer listener.deinit(io);
-    try out.print("\nOpen this URL to authorize (the browser should open automatically):\n\n{s}\n\nWaiting for the callback on {s} …\n", .{ authorization_url, configured_redirect });
+    // Only hand off the consent URL when the user or a GRAFF_NO_BROWSER
+    // client (the fullscreen TUI) needs to open it. Never echo it on failure.
+    if (@import("main.zig").g_no_browser or !openBrowser(io, http.gpa, authorization_url, environ_map, if (config) |configured| configured.client_secret_env else null))
+        try out.print("\nOpen this URL to authorize:\n\n{s}\n\n", .{authorization_url});
+    try out.writeAll("Waiting for the callback …\n");
     try out.flush();
-    // GRAFF_NO_BROWSER: a client (the fullscreen TUI) opens the printed URL itself.
-    if (!@import("main.zig").g_no_browser) openBrowser(io, gpa, authorization_url, environ_map, if (config) |configured| configured.client_secret_env else null);
 
     // Only this attempt's redirect (its state) ends the wait.
     var read_buffer: [16 * 1024]u8 = undefined;
@@ -476,10 +440,6 @@ fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server
     defer cb.stream.close(io);
     const code = try queryParam(arena, cb.line, "code") orelse {
         callback.answer(io, cb.stream, "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nOAuth authorization failed. Return to the CLI.\n");
-        const description = try queryParam(arena, cb.line, "error_description") orelse
-            try queryParam(arena, cb.line, "error") orelse "authorization server returned no code";
-        try out.print("OAuth authorization failed: {s}\n", .{description});
-        try out.flush();
         return error.AuthorizationDenied;
     };
     callback.answer(io, cb.stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nMCP authorization complete. You can close this tab.\n");
@@ -494,7 +454,7 @@ fn loginInner(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, server
         .{ "client_secret", client.secret },
     };
     const field_count: usize = if (client.secret.len == 0) fields.len - 1 else fields.len;
-    const response = try postForm(io, gpa, arena, endpoints.token, try formEncode(arena, fields[0..field_count]));
+    const response = try http.post(.@"token exchange", endpoints.token, try formEncode(arena, fields[0..field_count]));
     const tokens = try tokenFromResponse(response, io);
     try writeCredentials(io, arena, home, resource_url, endpoints, client, tokens);
     try out.print("✓ {s} authorized; credentials saved to {s}\n", .{ server_name, try credentialPath(arena, home, resource_url) });
@@ -510,9 +470,9 @@ pub fn loginWithClient(io: Io, gpa: Allocator, arena: Allocator, home: []const u
     if (home.len == 0) return error.HomeDirectoryUnavailable;
     var buffer: [4096]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &buffer);
-    loginInner(io, gpa, arena, home, server_name, resource_url, &stdout.interface, config, client_secret, environ_map) catch |err| {
-        const hint = if (err == error.DynamicRegistrationUnsupported) "This server has no dynamic registration; configure a pre-registered OAuth client in the user-level MCP config." else if (err == error.OAuthClientSecretUnavailable) "Set the configured client-secret environment variable, then retry." else "Check the server URL, OAuth client pins, and authorization-server metadata, then try again.";
-        try stdout.interface.print("✗ MCP OAuth login failed: {t}. {s}\n", .{ err, hint });
+    var http: Http = .{ .io = io, .gpa = gpa, .arena = arena };
+    loginInner(&http, home, server_name, resource_url, &stdout.interface, config, client_secret, environ_map) catch |err| {
+        try http.printFailure(&stdout.interface, err, config != null and config.?.client_secret_env != null);
         try stdout.interface.flush();
         return err;
     };
@@ -523,8 +483,8 @@ var refresh_mutex: Io.Mutex = .init;
 const Stored = struct { endpoints: EndpointSet, client: ClientInfo, tokens: TokenSet };
 
 fn readStored(io: Io, arena: Allocator, path: []const u8, resource_url: []const u8) ?Stored {
-    const data = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_response)) catch return null;
-    const obj = jsonObject(data, arena) catch return null;
+    const data = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(Http.max_response)) catch return null;
+    const obj = Http.jsonObject(data, arena) catch return null;
     const stored_resource = stringField(obj, "resource") orelse return null;
     if (!std.mem.eql(u8, stored_resource, resource_url)) return null;
     const access = stringField(obj, "access_token") orelse return null;
@@ -546,6 +506,11 @@ fn readStored(io: Io, arena: Allocator, path: []const u8, resource_url: []const 
         },
         .tokens = .{ .access = access, .refresh = refresh, .expires_at_ms = expires_at },
     };
+}
+
+fn postForm(io: Io, gpa: Allocator, arena: Allocator, url: []const u8, payload: []const u8) !std.json.ObjectMap {
+    var http: Http = .{ .io = io, .gpa = gpa, .arena = arena };
+    return http.post(.@"token exchange", url, payload);
 }
 
 /// Load a resource's persisted access token.  Tokens within one minute of

@@ -2,11 +2,11 @@
 """Offline end-to-end check of ADR 0401 with the built graff.
 
 Builds a throwaway repository with a build.zig, creates a task workspace with
-`graff worktree create` (its .zig-cache must become a link to the shared
-cache), fills it with build output, ages every file, then runs
+`graff worktree create` (local .zig-cache/tmp, shared artifact directories),
+fills it with build output, ages every file, then runs
 `graff worktree prune --caches --dry-run` (nothing may change) and the real
-sweep (only ignored, untracked build output goes; source, edits, the link
-and the link's target stay). No network, no model, nothing outside the
+sweep (only ignored, untracked build output goes; source, edits, the links
+and their targets stay). No network, no model, nothing outside the
 scratch directory.
 
   scripts/test-worktree-cache-sweep.py [graff] [--root <scratch dir>]
@@ -69,11 +69,17 @@ def main():
         out = run([graff, "worktree", "create", "task-a"], repo, env).stdout
         tree = os.path.join(repo, ".graff/worktrees/task-a")
         assert os.path.isdir(tree), out
-        link = os.path.join(tree, ".zig-cache")
+        cache = os.path.join(tree, ".zig-cache")
         shared = os.path.join(repo, ".graff/zig-cache-shared")
-        assert os.path.islink(link), f".zig-cache is not a link to the shared cache:\n{out}"
-        assert os.path.realpath(link) == os.path.realpath(shared), os.readlink(link)
-        assert run(["git", "status", "--porcelain"], tree, env).stdout == "", "the link must be ignored"
+        assert os.path.isdir(cache) and not os.path.islink(cache), out
+        links = [os.path.join(cache, name) for name in ("c", "h", "o", "z")]
+        for link in links:
+            assert os.path.islink(link) and os.path.isdir(link), link
+            assert os.path.realpath(link) == os.path.join(shared, os.path.basename(link)), link
+        scratch = os.path.join(cache, "tmp/test/fixture")
+        write(scratch, "local\n")
+        assert os.path.realpath(scratch) == scratch, "test scratch escapes the worktree"
+        assert run(["git", "status", "--porcelain"], tree, env).stdout == "", "cache must be ignored"
 
         off_env = dict(env, GRAFF_SHARED_ZIG_CACHE="off")
         run([graff, "worktree", "create", "task-b"], repo, off_env)
@@ -96,13 +102,15 @@ def main():
         assert "would remove" in dry.stdout and "dry run" in dry.stdout, dry.stdout
         assert os.path.exists(os.path.join(tree, "node_modules/pkg/index.js")), "dry run deleted"
         assert os.path.exists(os.path.join(shared, "o/abc/artifact.o")), "dry run emptied the shared cache"
+        assert os.path.exists(scratch), "dry run deleted local test scratch"
 
         real = run([graff, "worktree", "prune", "--caches"], repo, env)
         assert "reclaimed" in real.stdout, real.stdout
         assert not os.path.exists(os.path.join(tree, "node_modules")), real.stdout
         assert not os.path.exists(os.path.join(tree, "zig-out")), real.stdout
-        assert os.path.islink(link) and os.path.isdir(shared), "link or shared dir lost"
-        assert not os.path.exists(os.path.join(shared, "o")), "idle shared cache kept"
+        assert not os.path.exists(scratch), "idle local test scratch kept"
+        assert all(os.path.islink(link) and os.path.isdir(link) for link in links), "link or target lost"
+        assert not os.path.exists(os.path.join(shared, "o/abc")), "idle shared cache kept"
         with open(os.path.join(tree, "src/main.zig"), encoding="utf-8") as fh:
             assert "_ = 1" in fh.read(), "uncommitted edit lost"
         assert os.path.exists(os.path.join(tree, "notes.txt")), "untracked user file lost"

@@ -34,6 +34,59 @@ and what both mean for an engineering budget is
 - macOS for `memory.py` (it uses BSD `/usr/bin/time -l`).
 - Python 3.
 
+## Firelang shell tools (offline)
+
+Use a trusted **native** [Fire tools kit](https://github.com/justrach/firelang/tree/main/examples/tools)
+for macOS or Linux. Use v0.0.3.11 or newer for native kits on all six targets. After building or verifying the kit, run from this repository with `grep`,
+`rg`, `fd`, `du`, `jq` and `awk` installed:
+
+```sh
+kit=./tools
+zig build -Doptimize=ReleaseFast
+python3 benchmarks/fire_graff.py "$kit" --rounds 12
+GRAFF_FIRE_TOOLS="$kit" ./zig-out/bin/graff
+```
+
+`fire_graff.py` uses a loopback scripted model and `graff --json --yolo` in a
+temporary workspace. Each session runs a pair of fixed calls in alternating
+order against copies of tracked Zig sources and the behavior eval JSONL.
+Use `--graff PATH` to select a different build. The suite checks results and
+error status against a separate host run, including the expected grep miss.
+Only recursive and filename results ignore line order. Native `read_file` is
+a control on LF-terminated text, with its own line-number formatting.
+
+Time is Graff's `tool_call_finished.ms` (whole milliseconds), not session
+startup or model latency. Speedup divides the host median by the Fire median
+after two warmup pairs. Wins count strictly faster pairs. To measure just
+`/bin/sh -c` with larger output sets, run `python3 benchmarks/fire_tools.py
+"$kit"`. Neither suite tests ignore rules or a live model's tool selection.
+
+Run `python3 benchmarks/fire_tokens.py "$kit"` with `tiktoken` and a cached
+`cl100k_base` encoding to compare broad and focused calls through the same
+loopback model. It counts command arguments and returned text in the next
+request, not billing, hidden reasoning or the fixed prompt. Both host and
+Fire tools can reduce output: use `-F -c` for a literal count, a selective filename
+glob for a subset, or `-r .id` for IDs. Only narrow the output when those
+values answer the question; a faster binary alone does not reduce tokens.
+
+### Test a local native bundle
+
+For a trusted local archive, `--local-archive` works offline for all six release
+targets. It checks the kit layout and checksums, not provenance, and writes to
+a separate test cache. It never changes the pins used by `build-release.py`.
+For example, on x86-64 Linux:
+
+```sh
+bundle=$(python3 scripts/release_fire.py x86_64-linux --local-archive /path/to/kit.tar.gz) &&
+  zig build -Dtarget=x86_64-linux -Dfire-bundle="$bundle" &&
+  python3 scripts/test-bundled-fire.py zig-out/bin/graff
+```
+
+Use a `.tar.gz` (`.zip` on Windows) containing `fire-tools-VERSION-OS-CPU/`
+with `fgrep`, `ffd`, `fdu`, `fjq`, `fawk` (add `.exe` on Windows), `LICENSE`,
+`VERSION` and `SHA256SUMS`. CPU is `arm64` or `x64`. The loopback smoke test
+runs on macOS and Linux with a matching host binary.
+
 ## What each script measures
 
 | Script | Measures | Result we got |

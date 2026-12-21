@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 
+import release_fire
 import release_tui
 
 TARGETS = release_tui.TARGETS
@@ -64,13 +65,17 @@ def fetch_dependencies(zig, env):
     return False
 
 
-def contract(target, version, zig, telemetry=None, portable_host=False, *, tui_bundle=None):
-    """Plan a task without fetching; tui_bundle is the verified path from prepare_bundle."""
+def contract(target, version, zig, telemetry=None, portable_host=False, *, tui_bundle=None, fire_bundle=None):
+    """Plan without fetching; release builds supply the verified paths from prepare_bundle."""
     expected_bundle = release_tui.bundle_path(target)
     if tui_bundle is not None:
         tui_bundle = Path(tui_bundle)
         if tui_bundle != expected_bundle:
             raise ValueError(f"Expected the pinned graff-tui release archive for {target}")
+    if fire_bundle is not None:
+        fire_bundle = Path(fire_bundle)
+        if fire_bundle != release_fire.bundle_path(target):
+            raise ValueError(f"Expected the pinned Fire tools bundle for {target}")
     # A fixed version avoids an undeclared dependency on git describe / .git.
     output = ROOT / "zig-out" / target / "bin" / ("graff.exe" if target.endswith("windows") else "graff")
     command = [str(zig), "build", "graff", "-Doptimize=ReleaseSafe", "-Dlearn=false",
@@ -84,13 +89,13 @@ def contract(target, version, zig, telemetry=None, portable_host=False, *, tui_b
         command.append("-Dtelemetry-endpoint=" + telemetry)
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
     inputs = {str(ROOT / p) for p in tracked if p and (ROOT / p).is_file()}
-    inputs.update((str(Path(__file__).resolve()), str(Path(release_tui.__file__).resolve())))
-    if tui_bundle is not None:
-        # Nano hashes the exact compressed bytes. Keep the path relative to the
-        # task's cwd, including inside the joined -D option, for portable keys.
-        bundle_input = tui_bundle.as_posix()
-        inputs.add(bundle_input)
-        command.append("-Dtui-bundle=" + bundle_input)
+    inputs.update(str(Path(path).resolve()) for path in (__file__, release_tui.__file__, release_fire.__file__))
+    # Nano hashes the exact compressed bytes. Keep paths relative to the
+    # task's cwd, including inside the joined -D options, for portable keys.
+    for option, bundle in (("-Dtui-bundle=", tui_bundle), ("-Dfire-bundle=", fire_bundle)):
+        if bundle is not None:
+            inputs.add(bundle.as_posix())
+            command.append(option + bundle.as_posix())
     # Zig 0.17 fetches its pinned package tree here. Include content, not just
     # the dependency lock: local package edits must invalidate a task restore.
     inputs.update(files(ROOT / "zig-pkg"))
@@ -141,9 +146,13 @@ def main():
         tui_bundle = release_tui.prepare_bundle(ROOT, args.target)
     except (OSError, RuntimeError) as err:
         parser.exit(1, f"Could not prepare the pinned graff-tui archive: {err}\n")
+    try:
+        fire_bundle = release_fire.prepare_bundle(ROOT, args.target)
+    except (OSError, RuntimeError) as err:
+        parser.exit(1, f"Could not prepare the pinned Fire tools bundle: {err}\n")
     fetch_dependencies(zig, env)
     spec, output = contract(args.target, args.version, zig, args.telemetry_endpoint,
-                            args.portable_host, tui_bundle=tui_bundle)
+                            args.portable_host, tui_bundle=tui_bundle, fire_bundle=fire_bundle)
     if not args.nanocompile:
         return subprocess.call(spec["tasks"][0]["command"], cwd=ROOT, env=env)
     binary = str(Path(args.nanocompile).resolve())

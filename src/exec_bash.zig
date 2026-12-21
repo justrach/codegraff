@@ -458,9 +458,13 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
     const ro = @import("readonly_sandbox.zig");
     // #2009: a plan-phase command the read-only list does not know runs under the sandbox.
     const plan_sandboxed = !ctx.from_sub and ro.planAdmits(input);
+    // Keep approval, audit, job and sandbox identities on the requested command.
+    const fire = if (ctx.read_only_shell or plan_sandboxed) null else @import("fire_tools.zig").select(gpa, io, ctx.agent_cwd, cmd);
+    defer if (fire) |s| gpa.free(s);
     if (bg or (!ctx.from_sub and !plan_sandboxed)) {
         var live = exec_bash_stream.Ctx{ .io = io };
         const job = jobs.spawnJobOpts(gpa, io, cmd, .{
+            .invocation = fire,
             .cwd = ctx.agent_cwd,
             .stream = if (!ctx.from_sub and !bg) exec_bash_stream.emit else null,
             .stream_ctx = if (!ctx.from_sub and !bg) &live else null,
@@ -511,7 +515,7 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
             },
         };
     }
-    var prep = @import("windows_shell.zig").prepare(gpa, io, cmd);
+    var prep = @import("windows_shell.zig").prepare(gpa, io, fire orelse cmd);
     defer prep.cleanup(gpa, io);
     const sh = prep.argv();
     // ADR 0232: a read-only child's command runs under the sandbox; with none, only the allowlist runs.

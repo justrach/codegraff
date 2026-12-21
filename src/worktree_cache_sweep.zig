@@ -177,19 +177,23 @@ fn trashDir(io: Io, arena: Allocator, main_root: []const u8) ?[]const u8 {
 fn removeOne(io: Io, arena: Allocator, tree: []const u8, rel: []const u8, trash: ?[]const u8) bool {
     if (insideTree(currentPath(io, arena), tree)) return false;
     const abs = std.fs.path.join(arena, &.{ tree, rel }) catch return false;
-    const st = Io.Dir.cwd().statFile(io, abs, .{ .follow_symlinks = false }) catch return false;
+    // In particular, never reach tmp/ through a replaced .zig-cache link.
+    var parent = Io.Dir.cwd().openDir(io, std.fs.path.dirname(abs) orelse return false, .{ .follow_symlinks = false }) catch return false;
+    defer parent.close(io);
+    const name = std.fs.path.basename(abs);
+    const st = parent.statFile(io, name, .{ .follow_symlinks = false }) catch return false;
     if (st.kind != .directory) return false;
     if (trash) |t| {
         var raw: [6]u8 = undefined;
         io.random(&raw);
         const hex = std.fmt.bytesToHex(raw, .lower);
-        const dest = std.fmt.allocPrint(arena, "{s}/{s}-{s}", .{ t, hex, std.fs.path.basename(rel) }) catch return false;
-        if (Io.Dir.renameAbsolute(abs, dest, io)) |_| {
+        const dest = std.fmt.allocPrint(arena, "{s}/{s}-{s}", .{ t, hex, name }) catch return false;
+        if (parent.rename(name, .cwd(), dest, io)) |_| {
             Io.Dir.cwd().deleteTree(io, dest) catch {}; // a leftover is cleared by the next sweep
             return true;
         } else |_| {}
     }
-    Io.Dir.cwd().deleteTree(io, abs) catch return false; // never follows links
+    parent.deleteTree(io, name) catch return false; // never follows links
     return true;
 }
 
@@ -255,9 +259,12 @@ pub fn sweep(gpa: Allocator, io: Io, arena: Allocator, o: Opts) Report {
         };
         if (verified.len == 0) continue;
         var removed: std.ArrayList(Removed) = .empty;
-        for (verified) |rel| {
+        for (verified) |candidate| {
+            // The root passed git's ignored/untracked checks. In a split Zig
+            // cache, reclaim only local scratch; keep the artifact links.
+            const rel = if (uses_shared and std.mem.eql(u8, candidate, ".zig-cache")) ".zig-cache/tmp" else candidate;
             const abs = std.fs.path.join(arena, &.{ e.path, rel }) catch continue;
-            const bytes = walk.bytesUnder(io, arena, abs) orelse 0;
+            const bytes = walk.bytesUnder(io, arena, abs) orelse continue;
             if (!o.dry_run and !removeOne(io, arena, e.path, rel, trash)) continue;
             removed.append(arena, .{ .rel = rel, .bytes = bytes }) catch break;
             report.bytes +|= bytes;

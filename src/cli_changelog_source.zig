@@ -2,6 +2,8 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.113
+    \\  • Use bundled Fire utilities across six platforms. See HTTP status and phase on failed MCP logins.
     \\0.302.74.112
     \\  • See credit usage in /cost, set --credit-budget USD and confirm metered fallback after a credit limit.
     \\0.302.74.111
@@ -588,13 +590,11 @@ pub const changelog_text =
     \\  • ACP subagents stream their work onto the parent tool call
     \\  • ACP v2 draft preview (GRAFF_ACP_V2=1)
     \\  • graff peer: message other agents on this device; graff keys: sync logins
-    \\
     \\0.0.302.5
     \\  • WebSocket turns stream live, with automatic HTTPS fallback
     \\  • ACP sessions use the client's folder and report their worktree
     \\  • openai/codex models and ACP image blocks accept images
     \\  • the old browser companion is retired; webfetch uses built-in HTTP
-    \\
     \\Full release history: https://github.com/justrach/codegraff/releases
     \\
 ;

@@ -36,7 +36,7 @@ class _ReleaseRedirect(urllib.request.HTTPRedirectHandler):
         if (url.scheme != "https" or url.hostname not in (
                 "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
         ) or url.port not in (None, 443) or url.username is not None or url.password is not None):
-            raise RuntimeError("graff-tui release download redirected outside GitHub release HTTPS endpoints")
+            raise RuntimeError("Release download redirected outside GitHub release HTTPS endpoints")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -46,7 +46,7 @@ def _open_download(url):
     return opener.open(request, timeout=30)
 
 
-def _verify(source, filename, expected, output=None):
+def _verify(source, filename, expected, *outputs):
     digest = hashlib.sha256()
     size = 0
     while chunk := source.read1(min(1024 * 1024, MAX_ARCHIVE_BYTES - size + 1)):
@@ -54,19 +54,14 @@ def _verify(source, filename, expected, output=None):
         if size > MAX_ARCHIVE_BYTES:
             raise RuntimeError(f"{filename} exceeds the release archive size limit")
         digest.update(chunk)
-        if output is not None:
+        for output in outputs:
             output.write(chunk)
     if digest.hexdigest() != expected:
         raise RuntimeError(f"{filename} failed SHA-256 verification")
 
 
-def prepare_bundle(root, target):
-    """Verify the local cache or fetch and publish a verified archive atomically."""
-    relative = bundle_path(target)
-    if relative is None:
-        return None
-    archive = root / relative
-    expected = SHA256[target]
+def acquire_archive(archive, release_url, expected, *outputs):
+    """Verify or atomically fetch a pinned archive. Use any copies only on success."""
     try:
         metadata = archive.lstat()
     except FileNotFoundError:
@@ -75,18 +70,24 @@ def prepare_bundle(root, target):
         if not stat.S_ISREG(metadata.st_mode):
             raise RuntimeError(f"{archive.name} cache entry is not a regular file")
         with archive.open("rb") as source:
-            _verify(source, archive.name, expected)
-        return relative
+            _verify(source, archive.name, expected, *outputs)
+        return
 
     archive.parent.mkdir(parents=True, exist_ok=True)
     pending = None
     try:
         with tempfile.NamedTemporaryFile(dir=archive.parent, suffix=".download", delete=False) as output:
             pending = Path(output.name)
-            with _open_download(RELEASE_URL + archive.name) as source:
-                _verify(source, archive.name, expected, output)
+            with _open_download(release_url + archive.name) as source:
+                _verify(source, archive.name, expected, output, *outputs)
         pending.replace(archive)
     finally:
         if pending is not None:
             pending.unlink(missing_ok=True)
+
+
+def prepare_bundle(root, target):
+    relative = bundle_path(target)
+    if relative is not None:
+        acquire_archive(root / relative, RELEASE_URL, SHA256[target])
     return relative

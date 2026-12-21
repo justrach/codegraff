@@ -105,6 +105,11 @@ pub fn init(arena: Allocator, parent: *const Map) void {
     g_map = build(arena, parent) catch null;
 }
 
+pub fn initSession(io: std.Io, gpa: Allocator, arena: Allocator, parent: *const Map) void {
+    init(arena, parent);
+    if (g_map) |*env| @import("fire_tools.zig").configure(io, gpa, arena, env);
+}
+
 pub fn build(gpa: Allocator, parent: *const Map) Allocator.Error!Map {
     var m = try parent.clone(gpa);
     errdefer m.deinit();
