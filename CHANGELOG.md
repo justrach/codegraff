@@ -10,6 +10,13 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.114
+
+### Call bundled Fire tools by name
+
+- Graff now lists `fgrep`, `ffd`, `fdu`, `fjq` and `fawk` in the default tool catalog when the bundled kit verifies. Each takes an array of literal arguments, so a call like `fawk` with `{"args":["{print $1}","rows.txt"]}` needs no shell quoting.
+- Direct calls follow shell approvals, policies and hooks. Lean mode omits these tools. Set `GRAFF_FIRE_TOOLS=0` to disable the bundled kit.
+
 ## v0.302.74.113
 
 ### Native Fire tools, clearer login errors and local test scratch

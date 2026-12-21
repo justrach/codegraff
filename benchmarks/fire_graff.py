@@ -68,8 +68,8 @@ def check_prompts(binary, work, env, model):
         child = dict(env, GRAFF_NO_REPO_MAP='1', **overrides)
         kit = child.pop('GRAFF_FIRE_TOOLS')
         prefixes = []
-        for enabled in (False, True):
-            if enabled:
+        for override in (False, True):
+            if override:
                 child['GRAFF_FIRE_TOOLS'] = kit
             list(trial(binary, work, child, model, []))
             request = model.requests[0]
@@ -77,10 +77,16 @@ def check_prompts(binary, work, env, model):
             prefix = json.dumps([system, request.get('tools')], ensure_ascii=False)
             if not system or not request.get('tools') or 'GRAFF_FIRE_TOOLS' in prefix or kit in prefix:
                 raise ValueError(f'{mode}: missing prompt/catalog or leaked kit instructions')
-            prefixes.append(prefix)
+            # Only the verified built-in kit can add direct tools. A user
+            # override is for explicit shell calls and must never be trusted.
+            fire = {'fgrep', 'ffd', 'fdu', 'fjq', 'fawk'}
+            other = [t for t in request['tools'] if t['function']['name'] not in fire]
+            if (override or mode == 'lean') and other != request['tools']:
+                raise ValueError(f'{mode}: unexpected direct Fire schemas')
+            prefixes.append((system, other))
         if prefixes[0] != prefixes[1]:
-            raise ValueError(f'{mode}: enabling the kit changed the system prompt or tool catalog')
-    print('Full and lean: identical system messages and tool schemas with and without the kit')
+            raise ValueError(f'{mode}: kit changed the system prompt or unrelated tools')
+    print('Full and lean: stable system messages and non-Fire schemas; no kit path leaked')
 
 
 def compare(binary, work, env, model, case, rounds):

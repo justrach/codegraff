@@ -230,7 +230,12 @@ test "a declined call never suggests delegating the declined work (ADR 0372)" {
     try std.testing.expect(std.mem.indexOf(u8, declined_text, "through another tool or a subagent") != null);
 }
 
-pub fn gateTool(self: *Agent, call: ToolCall) !?ExecResult {
+pub fn gateTool(self: *Agent, requested: ToolCall) !?ExecResult {
+    const fire = @import("fire_call.zig");
+    const call = if (fire.isTool(requested.name)) blk: {
+        if (fire.refusal(requested, self.sub or self.read_only)) |reason| return .{ .text = reason, .is_error = true };
+        break :blk try fire.forPolicy(self.scratchAlloc(), requested);
+    } else requested;
     if (try gateHarnessPolicyWrite(self, call)) |blocked| return blocked; // #366: before the sub branch — children are exactly who must not widen approvals
     if (self.sub) {
         if (std.mem.eql(u8, call.name, "learn_candidate")) return .{

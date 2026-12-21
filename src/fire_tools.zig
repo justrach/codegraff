@@ -1,4 +1,4 @@
-//! The kit is scoped to Graff's shell, never shadowing tools on PATH. A
+//! The kit is scoped to Graff, never shadowing tools on PATH. A
 //! user-supplied GRAFF_FIRE_TOOLS is for explicit calls, not automatic trust.
 const std = @import("std");
 const builtin = @import("builtin");
@@ -7,11 +7,15 @@ const Io = std.Io;
 const eq = std.mem.eql;
 const windows = builtin.os.tag == .windows;
 pub const variable = "GRAFF_FIRE_TOOLS";
-var active = false;
+var verified_dir: ?[]const u8 = null;
+
+pub fn directory() ?[]const u8 {
+    return verified_dir;
+}
 
 /// Run before the sanitized child environment becomes shared and immutable.
 pub fn configure(io: Io, gpa: Allocator, arena: Allocator, env: *std.process.Environ.Map) void {
-    active = false;
+    verified_dir = null;
     if (comptime !@import("build_options").bundled_fire) return;
     if (env.get(variable) != null) return;
     if (builtin.os.tag == .macos) {
@@ -24,7 +28,7 @@ pub fn configure(io: Io, gpa: Allocator, arena: Allocator, env: *std.process.Env
     const home = @import("keys_cli.zig").homeEnv(env) orelse return;
     const kit = @import("fire_install.zig").materialize(io, gpa, arena, home, @embedFile("graff_fire_bundle")) catch return;
     env.put(variable, kit) catch return;
-    active = true;
+    verified_dir = kit;
 }
 
 // Native fgrep defaults to a regex. Pass -F for every literal count.
@@ -59,7 +63,7 @@ fn literalCount(cmd: []const u8) ?Count {
 /// Select only after the normal approval and sandbox gates. Never parse a
 /// pipeline or a script as a plain grep, and never retry a command on error.
 pub fn select(gpa: Allocator, io: Io, cwd: ?[]const u8, cmd: []const u8) ?[]u8 {
-    if (!active) return null;
+    if (verified_dir == null) return null;
     const use_cmd = windows and !@import("windows_shell.zig").isGitBash();
     const prefix = if (use_cmd) "\"%GRAFF_FIRE_TOOLS%\\" else "\"$GRAFF_FIRE_TOOLS/";
     const suffix = if (windows) ".exe\"" else "\"";

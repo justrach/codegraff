@@ -19,6 +19,14 @@ def check(binary, work, server, env, bundled):
             raise ValueError(f'{command}: {text[:200]}')
         return text.strip()
 
+    def advertised():
+        return {t['function']['name'] for t in server.requests[0]['tools']} & set(release_fire.TOOLS)
+
+    def direct(name, *args, **extra):
+        call = {'tool': name, 'arguments': {'args': list(args)}}
+        [(text, failed, _)] = trial(binary, work, dict(env, **extra), server, [call])
+        return text.strip(), failed
+
     # A PATH sentinel distinguishes automatic selection from accidental success
     # using the host. Don't rely on having any Fire or system utilities installed.
     command = 'grep -Fc apple rows.txt'
@@ -31,13 +39,41 @@ def check(binary, work, server, env, bundled):
     host.write_text('#!/bin/sh\necho host\n')
     host.chmod(0o700)
     assert run(command, GRAFF_FIRE_TOOLS='0') == 'host'
+    assert not advertised()
+    assert direct('fawk', 'BEGIN {print 42}', GRAFF_FIRE_TOOLS='0')[1]
     assert not (work / '.harness/fire-tools').exists()
     if not bundled:
         assert run(command) == 'host'
+        assert not advertised()
         assert not (work / '.harness/fire-tools').exists()
         print('Fire: release without a native pin kept the host command')
         return
     assert run(command) == '2', 'literal count was not routed to the bundled kit'
+    assert advertised() == set(release_fire.TOOLS), 'missing direct Fire tools'
+    assert direct('fawk', '{print $1}', 'rows.txt') == ('apple\npear\napple', False)
+    assert direct('fjq', '-r', '.name', 'data.json') == ('apple', False)
+    assert direct('ffd', 'rows', 'fruit') == ('fruit/rows.txt', False)
+    size, failed = direct('fdu', 'fruit')
+    assert not failed and 'fruit' in size
+    literal = "it's $(echo literal); *.txt"
+    (work / 'file with spaces').write_text(literal + '\n')
+    assert direct('fgrep', '-F', literal, 'file with spaces') == (literal, False)
+    assert direct('fgrep', '-c', 'missing', 'rows.txt')[1]
+    assert direct('fawk', 1)[1]
+    assert direct('fawk', 'BEGIN {print 42}', GRAFF_NO_LOCAL_TOOLS='1')[1]
+    assert not advertised()
+    settings = work / '.harness/settings.json'
+    settings.write_text(json.dumps({'hooks': {'pre_tool': [{
+        'match': 'shell', 'command': 'echo fire-denied >&2; exit 2',
+    }]}}))
+    denied, failed = direct('fawk', 'BEGIN {print 42}')
+    assert failed and 'fire-denied' in denied
+    settings.write_text(json.dumps({'policies': [{
+        'action': 'tool.use', 'resource': 'shell', 'effect': 'deny',
+    }]}))
+    list(trial(binary, work, env, server, []))
+    assert not advertised()
+    settings.unlink()
     (work / 'dots.txt').write_text('a.b\naxb\n')
     assert run('grep -Fc a.b dots.txt') == '1', 'native fgrep requires -F for literal counts'
     [kit] = (work / '.harness/fire-tools').iterdir()
@@ -55,8 +91,10 @@ def check(binary, work, server, env, bundled):
     bad.write_text('#!/bin/sh\necho unexpected\n')
     bad.chmod(0o700)
     assert run(command) == 'host'
+    assert not advertised()
+    assert direct('fgrep', 'apple', 'rows.txt')[1]
     assert 'unexpected' in bad.read_text()
-    print('Fire: install, reuse, dispatch, host fallback, overrides and tamper rejection passed')
+    print('Fire: direct calls, shell selection, permissions, fallback and tamper rejection passed')
 
 
 def main():

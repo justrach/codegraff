@@ -2,6 +2,8 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.114
+    \\  • Call fgrep, ffd, fdu, fjq and fawk directly with literal arguments and the usual shell approvals.
     \\0.302.74.113
     \\  • Use bundled Fire utilities across six platforms. See HTTP status and phase on failed MCP logins.
     \\0.302.74.112
@@ -578,13 +580,11 @@ pub const changelog_text =
     \\  • PR review budget fits small edits in large files; finite jobs stay awaitable
     \\  • MCP client: pagination, list_changed, progress, cancellation, MRTR
     \\  • graff mcp add infers, checks and hot-joins a server; desktop computer use removed
-    \\
     \\0.0.302.7
     \\  • tool shells: provider keys stay out, git and NUL-byte commands are safer
     \\  • tool calls left as <tool_call> markup in a reply now run
     \\  • ACP: diffs and locations on tool calls, richer approvals, faster session/new offline
     \\  • graff mcp serve speaks MCP 2026-07-28
-    \\
     \\0.0.302.6
     \\  • ask_user over ACP uses standard elicitation and never freezes a client
     \\  • ACP subagents stream their work onto the parent tool call

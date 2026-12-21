@@ -107,7 +107,13 @@ Stable and beta builds include native [Fire tools](https://github.com/justrach/f
 for Linux, Windows and macOS on x64 and ARM64. On macOS the tools require
 version 13 or newer. No separate compiler or runtime download is required.
 
-When the kit is active, simple literal counts such as `grep -Fc TODO notes.txt`
+With a verified kit, Graff offers `fgrep`, `ffd`, `fdu`, `fjq` and `fawk` as
+direct tools in the normal root session. Each takes literal arguments, e.g.
+`fawk` with `{"args":["{print $1}","rows.txt"]}`. They use the same approvals
+as shell commands but start the executable directly. Fire `fgrep` treats its
+pattern as a regex unless you pass `-F`. Lean mode omits these extra schemas.
+
+In shell commands, simple literal counts such as `grep -Fc TODO notes.txt`
 use `fgrep -F` in Graff's shell. Other standard commands keep their host meanings.
 Start a command with `ffd`, `fdu`, `fjq` or `fawk` to use the corresponding
 bundled tool. Use `"$GRAFF_FIRE_TOOLS/fgrep" -F TODO notes.txt` for an explicit

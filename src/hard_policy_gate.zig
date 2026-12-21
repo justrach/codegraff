@@ -25,7 +25,7 @@ pub fn denialAgent(agent: anytype, arena: std.mem.Allocator, call: tools.ToolCal
 pub fn callDenial(doc: policy.Document, a: std.mem.Allocator, name: []const u8, registry: ?*@import("mcp.zig").Registry) ?[]const u8 {
     if (doc.denial(a, "tool.use", name)) |reason| return reason;
     // Legacy/RLM spellings are not a second shell capability.
-    if (shell.isFamily(name)) {
+    if (shell.isFamily(name) or @import("fire_call.zig").isTool(name)) {
         for ([_][]const u8{ "shell", "bash", "bash_output", "bash_kill" }) |alias| {
             if (doc.denial(a, "tool.use", alias)) |reason| return reason;
         }

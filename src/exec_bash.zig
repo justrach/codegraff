@@ -340,7 +340,7 @@ test "persistent start text parks the server and forbids polling" {
     try std.testing.expect(std.mem.indexOf(u8, text, "omit wait_ms") == null);
 }
 
-fn formatCapped(gpa: Allocator, cmd: []const u8, run: jobs.CappedRun) !ToolOutput {
+pub fn formatCapped(gpa: Allocator, cmd: []const u8, run: jobs.CappedRun) !ToolOutput {
     const exit_code: ?u8 = switch (run.term) {
         .exited => |code| code,
         else => null,
@@ -357,7 +357,7 @@ fn formatCapped(gpa: Allocator, cmd: []const u8, run: jobs.CappedRun) !ToolOutpu
         try w.writeAll("\n[cancelled by user; local process group killed]\n");
         try w.writeAll(cancel_hint);
     } else if (run.timed_out) {
-        try w.print("\n[timed out after {d}s and was killed — too long for a subagent. Don't retry as-is: scope it to specific paths or globs instead of scanning the whole directory, or report back what you need run.]", .{subagent_deadline_ms / 1000});
+        try w.print("\n[timed out after {d}s and was killed. Don't retry as-is: scope it to specific paths or globs instead of scanning the whole directory, or report back what you need run.]", .{subagent_deadline_ms / 1000});
     } else if (exit_code) |code| {
         if (code != 0) {
             if (run.stdout_truncated or run.stderr_truncated) {

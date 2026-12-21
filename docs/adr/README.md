@@ -437,6 +437,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0416](0416-turn-presentation.md) | Share observed turn progress between the line terminal and ACP without inferring verification or replaying work. |
 | [0417](0417-credit-usage.md) | Separate credit spend from account balance, stop on an optional local budget, and confirm metered fallback after credit limits. |
 | [0418](0418-bundled-fire-tools.md) | Bundle verified Fire utilities in release builds, with narrow shell routing and no global PATH changes. |
+| [0419](0419-direct-fire-tools.md) | Advertise verified Fire tools in the normal root catalog; apply shell policy but execute literal arguments. |
 
 ## When to write one
 
