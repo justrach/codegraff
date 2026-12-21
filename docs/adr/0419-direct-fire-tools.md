@@ -25,5 +25,9 @@ calls in plan mode or from workers, which have separate sandbox rules.
 ## Consequences
 
 The full catalog costs five small schemas; lean mode still omits them.
-There is no extra prompt section or schema-loading round trip. Direct calls
-use bounded foreground execution; pipelines and job control stay with shell.
+When the verified search tools are available, the built-in full root prompt
+prefers direct `ffd` and `fgrep` for unindexed searches. This brief hint costs
+some input tokens but avoids relying on name discovery alone. It is not a
+command rewrite or a forced extra call. Indexed navigation, pipelines and
+unsupported flags keep their existing paths. No schema-loading round trip is
+needed. Direct calls use bounded foreground execution; job control stays with shell.

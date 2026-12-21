@@ -1,5 +1,8 @@
 # Benchmarks
 
+[DeepSWE live pilot](deepswe/README.md): compare coding agents on two pinned tasks,
+grade committed patches in fresh containers and measure direct Fire tool use.
+
 Reproducible head-to-head of **graff** vs **Claude Code** vs **Codex**, behind the
 numbers in the main README's [same-model table](../README.md#same-model-fewer-tokens).
 

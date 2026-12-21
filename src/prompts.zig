@@ -228,7 +228,11 @@ pub fn composeBase(arena: Allocator, caps: Caps) ![]const u8 {
 /// startup.buildSystemPrompt's entry point: the built-in base, gated on what
 /// this process can actually do.
 pub fn baseForSession(arena: Allocator) ![]const u8 {
-    return composeBase(arena, detectCaps());
+    const base = try composeBase(arena, detectCaps());
+    // Only the unrestricted, full root catalog can dispatch direct Fire calls.
+    if (no_local_tools.lean or !@import("fire_call.zig").available() or
+        !toolAdvertised("fgrep") or !toolAdvertised("ffd")) return base;
+    return std.mem.concat(arena, u8, &.{ base, "\nFor unindexed searches, call Fire directly instead of shell: ffd for filenames, fgrep for text (args [\"-r\",\"-n\",\"-F\",\"literal\",\"dir\"]). Scope to relevant paths. Keep codedb for indexed navigation and shell for pipelines or unsupported flags." });
 }
 
 /// #410: the transcript line for THIS session, composed once by
