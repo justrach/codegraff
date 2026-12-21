@@ -28,6 +28,14 @@ pub fn available() bool {
     return fire.directory() != null and !@import("main.zig").plan_mode and !@import("unharnessed_mode.zig").enabled();
 }
 
+/// Only the unrestricted, full root catalog can dispatch direct Fire calls.
+pub fn withSearchHint(arena: std.mem.Allocator, base: []const u8, comptime advertised: fn ([]const u8) bool) ![]const u8 {
+    if (@import("no_local_tools.zig").lean or !available() or
+        !advertised("fgrep") or !advertised("ffd")) return base;
+    const hint = "\nFor unindexed searches, call Fire directly instead of shell: ffd for filenames, fgrep for text (args [\"-r\",\"-n\",\"-F\",\"literal\",\"dir\"]). Scope to relevant paths. Keep codedb for indexed navigation and shell for pipelines or unsupported flags.";
+    return std.mem.concat(arena, u8, &.{ base, hint });
+}
+
 pub fn refusal(call: tools.ToolCall, restricted: bool) ?[]const u8 {
     if (@import("no_local_tools.zig").enabled) return @import("no_local_tools.zig").refusal_text;
     if (!available() or restricted or !isTool(call.name)) return "Direct Fire tools require an enabled, verified bundle in an unrestricted root session.";
