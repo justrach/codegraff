@@ -3,6 +3,7 @@ install_egress:
   - github.com
   - codeload.github.com
   - pkg.machengine.org
+  - pkg.hexops.org
   - zigmirror.hryx.net
   - zig.linus.dev
 install_cmd: |
