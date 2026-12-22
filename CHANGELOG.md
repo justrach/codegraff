@@ -10,6 +10,14 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.115
+
+### Keep long sessions on task
+
+- Supported subscriptions now use a 500,000-token context window instead of the legacy 270,000-token cap. Automatic compaction starts at 400,000 tokens by default. Smaller advertised limits still apply.
+- Automatic compaction keeps the active request visible. Resetting the context meter no longer triggers another compaction before the next reply can report usage.
+- Restoring a checkpoint keeps loaded tools available without repeating overlapping definitions in the next request.
+
 ## v0.302.74.114
 
 ### Call bundled Fire tools by name

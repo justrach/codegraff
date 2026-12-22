@@ -2,6 +2,8 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.115
+    \\  • Use the full 500k window on supported subscriptions. Keep the active request and loaded tools across compaction without repeated retries.
     \\0.302.74.114
     \\  • Call fgrep, ffd, fdu, fjq and fawk directly with literal arguments and the usual shell approvals.
     \\0.302.74.113
