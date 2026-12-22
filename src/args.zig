@@ -498,7 +498,7 @@ test "literal print prompt: -p -- keeps flags and commands out of dispatch" {
     }
     inline for (.{ "--help", "-", "--", "--model=other", "login", "acp", "title", "update", "mcp", "keys", "---\nformat this\n" }) |task| {
         const argv: std.process.Args.Vector = if (@import("builtin").os.tag == .windows)
-            std.unicode.utf8ToUtf16LeStringLiteral("graff -p --safe --model=a/b -- \"" ++ task ++ "\"")
+            try std.unicode.utf8ToUtf16LeAlloc(arena.allocator(), "graff -p --safe --model=a/b -- \"" ++ task ++ "\"")
         else
             &.{ "graff", "-p", "--safe", "--model=a/b", "--", task };
         const flags = try parse(.{
