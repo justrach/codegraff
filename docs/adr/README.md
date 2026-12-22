@@ -440,6 +440,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0419](0419-direct-fire-tools.md) | Advertise verified Fire tools in the normal root catalog; apply shell policy but execute literal arguments. |
 | [0420](0420-server-compaction-step-boundary.md) | Adopt automatic server windows before the next request, keep the live task recoverable, hold retries across meter resets and deduplicate restored tool announcements on the wire. |
 | [0421](0421-benchmark-exports.md) | Pin router model limits at launch and opt into atomic ATIF snapshots of live steps, including worker turns. |
+| [0422](0422-runtime-ca-bundle.md) | Allow a launcher to supply additional CA roots for the shared HTTP/1.1 client and its replacement generations. |
 
 ## When to write one
 

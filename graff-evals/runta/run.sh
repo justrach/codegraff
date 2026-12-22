@@ -1,9 +1,9 @@
 #!/bin/sh
 # Runta copies the Gist as plain text. Use sh for both entry points.
 set -eu
-URL=https://github.com/justrach/codegraff/releases/download/runta-b78ba23ff/graff-x86_64-linux
-SHA256=93a757d000f519233f54397e55b74d00781bcbc78211f20bd0b54ecb519b16c1
-VERSION=v0.302.74.115-1-gb78ba23ff
+URL=https://github.com/justrach/codegraff/releases/download/runta-0.302.74.115-2/graff-x86_64-linux
+SHA256=a47f39222331d0955e6bc3f682390939ae7f92ae0b20aec9acdc06ce0115184c
+VERSION=v0.302.74.115-runta.2
 ROOT=$(dirname "$0")
 OUT=/tmp/codegraff-arena
 
@@ -108,6 +108,8 @@ esac
 case "$model" in *[!A-Za-z0-9./:_+-]*) setup_fail "Invalid model ID" ;; esac
 case $(lowercase "${model##*/}") in
     kimi-k3|glm-5.3-flash) ;;
+    deepseek-flash|deepseek-v4-flash|deepseek-v4-pro) ;;
+    deepseek-v4.1-flash-1017|deepseek-v4.1-flash-1214) ;;
     *) setup_fail "Unsupported model for this contract" ;;
 esac
 case "$effort" in low|high|max) ;; *) setup_fail "Invalid reasoning effort" ;; esac
@@ -131,6 +133,19 @@ export GRAFF_BEHAVIOR_UPLOAD=off GRAFF_BEHAVIOR_TRACE=off GRAFF_FLEET=off
 export GRAFF_HOSTED_COMPACT=0 GRAFF_LEARN_AUTO=off NO_COLOR=1
 unset GRAFF_TOOL_ENV_PASS
 
+# The sandbox may provide a CA bundle outside Zig's system search paths.
+# The warmed HTTP/1.1 client loads it on startup and after a client rotation.
+unset GRAFF_EXTRA_CA_CERTS
+case "${SSL_CERT_FILE:-}" in
+    /*)
+        [ -f "$SSL_CERT_FILE" ] && [ -s "$SSL_CERT_FILE" ] && [ -r "$SSL_CERT_FILE" ] ||
+            setup_fail "Runtime CA bundle is missing, empty or unreadable"
+        export GRAFF_EXTRA_CA_CERTS="$SSL_CERT_FILE" GRAFF_HTTP2=off
+        ;;
+    "") ;;
+    *) setup_fail "Runtime CA bundle must have an absolute path" ;;
+esac
+
 # Export fixed labels only, never provider text, paths, or command output.
 read_failure() {
     reason="transient failure"
@@ -147,7 +162,8 @@ read_failure() {
                     *rate_limit*|*RateLimited*|*"rate limited"*) reason="provider rate limited" ;;
                     *overloaded*|*"temporarily unavailable"*) reason="provider unavailable" ;;
                     *UnknownHostName*|*NameServer*|*HostNameResolution*) reason="DNS failure" ;;
-                    *Tls*|*Certificate*|*CaWarmFailed*) reason="TLS connection failed" ;;
+                    *CaWarmFailed*|*CertificateBundle*) reason="TLS CA bundle load failed" ;;
+                    *Tls*|*Certificate*) reason="TLS connection failed" ;;
                     *StreamStalled*|*"stream stalled"*) reason="stream stalled" ;;
                     *StreamDropped*|*StreamInterrupted*|*StreamReadFailed*|*"stream dropped"*) reason="stream dropped" ;;
                     *EmptyCompletion*|*"empty reply"*) reason="empty reply" ;;
@@ -224,6 +240,14 @@ if [ "$status" = 75 ]; then
         retry=", retried once after $reason"
         rm -f "$log" "$events"
         printf 'Initial exit 75, %s. Retrying before first reply.\n' "$reason" >"$OUT/recovery.txt"
+        case "$reason" in
+            TLS*)
+                trust="system roots"
+                if [ -n "${GRAFF_EXTRA_CA_CERTS:-}" ]; then trust="system roots plus runtime CA bundle"; fi
+                printf 'TLS retry: %s, HTTPS over HTTP/1.1\n' "$trust" >>"$OUT/recovery.txt"
+                export GRAFF_HTTP2=off
+                ;;
+        esac
         sleep "$delay"
         # Graff exclusively creates a new trajectory. Keep the old one separate.
         mv "$GRAFF_ATIF_PATH" "$OUT/first-trajectory.json"

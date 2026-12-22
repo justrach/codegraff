@@ -49,7 +49,7 @@ const learn_store = @import("learn_store.zig");
 const learn_eval = @import("learn_eval.zig");
 const learn_cli = @import("learn_cli.zig");
 test {
-    _ = .{ @import("http2_buffered.zig"), @import("clipboard_native.zig"), @import("clipboard_edge_tests.zig"), @import("clipboard_failure_tests.zig"), @import("process_runner_clipboard_tests.zig") };
+    _ = .{ @import("http_warm.zig"), @import("http2_buffered.zig"), @import("clipboard_native.zig"), @import("clipboard_edge_tests.zig"), @import("clipboard_failure_tests.zig"), @import("process_runner_clipboard_tests.zig") };
     _ = .{ @import("server_orphan.zig"), @import("term_sender.zig"), @import("linux_landlock.zig"), @import("console.zig"), @import("console_bytes.zig"), @import("console_tests.zig"), @import("console_cursor_tests.zig") };
     _ = .{ @import("atif.zig"), @import("repo_transaction.zig"), @import("compact_send_gate.zig"), @import("agent_request_budget.zig") };
     _ = .{ @import("pr_command.zig"), @import("pr_evidence.zig"), @import("artifact_repository.zig"), @import("artifact_claim_ledger.zig"), @import("artifact_claim_store.zig"), @import("artifact_claim_stale.zig"), @import("artifact_claim_unresolved.zig"), @import("artifact_claim_inventory.zig") };

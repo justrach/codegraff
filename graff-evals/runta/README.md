@@ -11,10 +11,24 @@ sets the context window to 1,048,576 and requests up to 131,072 output
 tokens. Use **max** effort for Arena. Start with **Smoke evaluation** and
 check the trajectory before spending credits on a full evaluation.
 
+## DeepSeek
+
+In Runta, add a **Compatible API** provider, choose **OpenAI Chat Completions**
+and enter the API key only in the provider form. For the
+[direct API](https://api-docs.deepseek.com/), use `https://api.deepseek.com`
+and `deepseek-flash`. For a gateway, use its own base URL, key and exact
+model ID. The launcher accepts `DeepSeek-V4.1-Flash-1017` and
+`DeepSeek-V4.1-Flash-1214` with or without a provider prefix.
+
+Choose the saved provider in **New evaluation** and use the **Custom**
+harness with the checked Gist. Check the [Arena rules](https://arena.frontierharness.org/participate/)
+and the provider's current Flash version before a leaderboard run.
+The launcher also accepts `deepseek-v4-pro` for separate experiments.
+
 ## Installation and artifacts
 
 During installation, the shell launcher downloads the pinned
-[Linux x86-64 build](https://github.com/justrach/codegraff/releases/tag/runta-b78ba23ff).
+[Linux x86-64 build](https://github.com/justrach/codegraff/releases/tag/runta-0.302.74.115-2).
 It checks the SHA-256 digest before executing the file, checks the version,
 then moves the binary into the bundle. The task image needs a POSIX shell,
 standard utilities and either `sha256sum` or `shasum`. Runta saves the
@@ -25,6 +39,12 @@ The installer checks Python's standard library separately from the HTTPS
 download tools. It uses apt or apk to add missing dependencies. On images
 without package installation privileges, provide Python 3, CA certificates
 and either curl or wget. The sandbox needs no Git or Zig.
+
+If the sandbox sets `SSL_CERT_FILE`, the launcher requires an absolute path
+to a readable, nonempty trust bundle. It passes this file to Graff as
+`GRAFF_EXTRA_CA_CERTS` and selects the HTTP/1.1 client that loads those
+roots. Certificate and hostname verification stay enabled. The launcher
+leaves the system trust store unchanged.
 
 For a new build, change the download URL, SHA-256 and version together.
 After updating the Gist, paste the new revision URL in Runta and run
@@ -47,7 +67,9 @@ when the first attempt reported no usage.
 
 Check the optional `recovery.txt` artifact for the initial failure category
 and retry status. For a terminal error, see the Exception tab. These reports
-use fixed labels. The launcher removes temporary stderr and event logs on exit.
+use fixed labels. TLS retries use HTTPS over HTTP/1.1 and report whether
+the runtime supplied an additional CA bundle. The launcher removes temporary
+stderr and event logs on exit.
 
 ## Offline check
 
@@ -56,6 +78,7 @@ Build the CLI and exercise the contract with scripted model replies.
 ```sh
 zig build graff
 uv run --python 3.12 graff-evals/runta/check.py
+python3 graff-evals/runta/check_tls.py --binary zig-out/bin/graff
 ```
 
 The check simulates a download with a local executable and rejects a
@@ -63,7 +86,8 @@ corrupt file. It checks interpreter installation, provider routing, reasoning
 replay, output limits and trajectory collection with a restricted PATH.
 Scripted failures cover recovery before the first reply, refusal to repeat
 tool work, persistent failures and authentication errors. No hosted evaluation
-or provider key is needed.
+or provider key is needed. The HTTPS check uses the OpenSSL CLI and a temporary
+CA to test trusted, untrusted and wrong-host connections on loopback.
 
 See the [Runta contract reference](https://runta.com/docs/evaluations/agent-contract/)
 and [Arena participation rules](https://arena.frontierharness.org/participate/).

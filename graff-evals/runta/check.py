@@ -172,6 +172,8 @@ def diagnostics(cfg):
         "status=429": "rate limited",
         "server error (5xx)": "server error",
         "network error: UnknownHostName": "DNS",
+        "network error: TlsRequestConstructionFailed": "TLS connection failed",
+        "network error: TlsRequestConstructionCaWarmFailed": "TLS CA bundle load failed",
         "StreamDropped": "stream dropped",
         "HungRequest": "timeout",
         "EmptyCompletion": "empty reply",
@@ -329,7 +331,9 @@ def trial(
             replies.insert(0, dict(http_status=401, raw_error_body=""))
         proxy = ScriptedModel(replies)
         port = proxy.start(0)
-        env["RUNTA_MODEL_BASE_URL"] = f"http://127.0.0.1:{port}/v1/"
+        # Direct DeepSeek serves Chat Completions at the origin, gateways under /v1.
+        prefix = "" if model.startswith("deepseek-") and "/" not in model else "/v1/"
+        env["RUNTA_MODEL_BASE_URL"] = f"http://127.0.0.1:{port}{prefix}"
         env["RUNTA_MODEL_API_FORMAT"] = api
         try:
             result = subprocess.run(
@@ -454,6 +458,15 @@ def main():
         trial(binary, cfg, "kimi-k3", effort)
     trial(binary, cfg, "moonshotai/Kimi-K3", "max")
     trial(binary, cfg, "zai-org/GLM-5.3-Flash", "max")
+    for model in (
+        "deepseek-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    ):
+        trial(binary, cfg, model, "max", "openai_chat_completions")
+    trial(binary, cfg, "deepseek-unknown", "max", reject=True)
     trial(binary, cfg, "kimi-k3", "invalid", reject=True)
     trial(binary, cfg, "kimi-k3", "max", "anthropic-messages", reject=True)
     print("PASS invalid effort and incompatible transport rejected before model calls")

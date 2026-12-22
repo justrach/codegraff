@@ -21,6 +21,23 @@ pub fn processCaLock() *Io.RwLock {
     return &process_ca_rw;
 }
 
+// A launcher may supply a runtime CA outside the files scanned by Zig.
+// Never resolve a trust anchor relative to an untrusted task directory.
+fn addExtraRoots(bundle: *std.crypto.Certificate.Bundle, gpa: std.mem.Allocator, io: Io, now: Io.Timestamp, path: []const u8) !void {
+    if (path.len == 0) return;
+    if (!std.fs.path.isAbsolute(path)) return error.RelativeCertificatePath;
+    try bundle.addCertsFromFilePathAbsolute(gpa, io, now, path);
+}
+
+test "extra HTTP roots never resolve inside the current directory" {
+    var bundle: std.crypto.Certificate.Bundle = .empty;
+    defer bundle.deinit(std.testing.allocator);
+    const now = Io.Clock.real.now(std.testing.io);
+    try addExtraRoots(&bundle, std.testing.allocator, std.testing.io, now, "");
+    try std.testing.expectError(error.RelativeCertificatePath, addExtraRoots(&bundle, std.testing.allocator, std.testing.io, now, "certs/ca.pem"));
+    try std.testing.expectEqual(@as(usize, 0), bundle.map.count());
+}
+
 /// Scan the host CA store once. Later WSS reconnects reuse the same bytes.
 pub fn ensureProcessCa(io: Io) !void {
     if (process_ca_ready.load(.acquire)) return;
@@ -39,6 +56,9 @@ pub fn ensureProcessCa(io: Io) !void {
 pub fn prewarmCaBundle(client: *std.http.Client, gpa: std.mem.Allocator, io: Io) !void {
     const now = Io.Clock.real.now(io);
     try client.ca_bundle.rescan(gpa, io, now);
+    if (std.c.getenv("GRAFF_EXTRA_CA_CERTS")) |path| {
+        try addExtraRoots(&client.ca_bundle, gpa, io, now, std.mem.span(path));
+    }
     client.now = now;
     ensureProcessCa(io) catch return;
 }
