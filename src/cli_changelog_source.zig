@@ -2,6 +2,8 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.116
+    \\  • Workers render and check the web pages they build, on Linux containers too. Add Opus 5.6 and Sonnet 5.6. Restore issue-reporting rules and retry notices.
     \\0.302.74.115
     \\  • Use the full 500k window on supported subscriptions. Keep the active request and loaded tools across compaction without repeated retries.
     \\0.302.74.114

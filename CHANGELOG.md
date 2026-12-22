@@ -10,6 +10,30 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.116
+
+### Workers look at the pages they build
+
+- A worker asked to build or restyle a web page can now render it with `web_qa` and is pointed at the design skill. Before, only the main agent could look at a page.
+- `web_qa` shows phone layouts as a phone would, captures long pages in readable parts, renders in light or dark, and can click or hover before the screenshot. A click needs the same approval as any other action.
+- The page report now names low contrast, missing fonts, clipped text, crowded tap targets and skipped heading levels.
+- The bundled design skill asks for a direction before markup, lists the defaults that make a page look generated, and ends in a render and fix loop.
+- `web_qa` works on Linux as root and in containers, where Chrome used to exit at once. Chrome still starts with its sandbox and goes without only when the machine gives it none; the report says when that happened. Browsers installed by newer Playwright versions are found too.
+
+### Models
+
+- Add `claude-opus-5-6` and `claude-sonnet-5-6`. The default is unchanged.
+- Correct the cached-input price of `claude-sonnet-5-5`.
+
+### Fixes
+
+- The main agent again keeps an issue report local when the duplicate search fails, never reopens a rejected, withdrawn or out-of-scope issue, asks for fresh evidence before reopening, and reports the final state it verified.
+- A plain `-p` run says on stderr that it is waiting to retry instead of printing nothing.
+
+### Checks
+
+- CI runs every scripted behavior case, and renders a page in a real browser as a user and as root.
+
 ## v0.302.74.115
 
 ### Keep long sessions on task
