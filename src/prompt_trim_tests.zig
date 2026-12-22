@@ -95,7 +95,8 @@ test "prompt trim (default): each section is sent compressed with its hard requi
     // The trimmed root counts as carrying the policy: no full notes appended.
     try testing.expect(text.withAuthority(a, base).ptr == base.ptr);
 
-    try testing.expect(trim.public_write_note.len + trim.claim_ownership_note.len <= 960);
+    // 960 + the ADR 0298 lifecycle rules the first trim left out.
+    try testing.expect(trim.public_write_note.len + trim.claim_ownership_note.len <= 1200);
     try testing.expect(trim.gui_stub.len * 2 <= gui_guidance.len);
     const publication = try flat(a, trim.public_write_note ++ trim.claim_ownership_note);
     for ([_][]const u8{
@@ -108,7 +109,10 @@ test "prompt trim (default): each section is sent compressed with its hard requi
         "never retry an unconfirmed create",                        "Never publish secrets, even with approval",
         "peer_message action=handoff transfers it",                 "Search open and closed issues first",
         "add new evidence to a match",                              "reopen its canonical issue for an unresolved recurrence",
-        "instead of filing a duplicate",
+        "instead of filing a duplicate",                            "a comment alone does not complete that",
+        "If the search fails, keep the report local",               "Never reopen a rejected, withdrawn or out-of-scope issue",
+        "or one without fresh evidence",                            "Verify the final state and report it as it is",
+        "a denied reopen stays closed and needs a maintainer",
     }) |clause| if (!contains(publication, clause)) {
         std.debug.print("missing publication clause: {s}\n", .{clause});
         return error.TestExpectedEqual;

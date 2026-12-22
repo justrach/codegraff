@@ -46,3 +46,16 @@ today. Pinning records what is, not that it is right; a pinned count is a
 place to look when the number moves.
 
 Evidence: `scripts/eval/test_tier2_outcomes.py`.
+
+## Addendum: workers, and the whole set in CI
+
+- Background workers call the model beside the root, so their requests arrive
+  in no fixed order, and a headless root that leaves them running is woken once
+  per group that happens to finish together. A case like that has no exact
+  count. A reply marked `{"worker": "<text from its brief>"}` is kept for that
+  worker, so the root can be scripted to collect them all with one
+  `agent_output` call. Such a script fails when a call got the filler reply,
+  even if the total matches. A range of allowed counts was rejected: it would
+  let an added model call through.
+- CI ran 4 of the cases, so cases went red across releases unseen. It now runs
+  every case, as one copy because they share the default local model port.

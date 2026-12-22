@@ -55,6 +55,11 @@ did nothing. A case that means to differ says so with {"request_count": N}:
 a trap reply that must never be requested, a run that dies early, a
 reconciliation call the script leaves to the filler.
 
+A case that starts background workers has no fixed request order, and a root
+that leaves them running is woken once per group that happens to finish
+together. Keep each worker's replies for it with {"worker": "<text from its
+brief>"}, and have the root collect them all with one agent_output call.
+
 When a case fails, the report also lists scripted tool calls that came back
 as errors and model calls that ran past the script, since either is usually
 the reason the assertions missed.
@@ -121,7 +126,8 @@ class Run:
     """One harness run: the events it emitted and the requests it sent."""
 
     def __init__(self, events: list[dict[str, Any]], requests: list[dict[str, Any]],
-                 stderr: str, exit_code: int | None, files=None, verification=None, stdout="", fixture_provider=None) -> None:
+                 stderr: str, exit_code: int | None, files=None, verification=None, stdout="", fixture_provider=None,
+                 fillers: int = 0) -> None:
         self.events = events
         self.requests = requests
         self.stderr = stderr
@@ -130,6 +136,7 @@ class Run:
         self.files = files or {}
         self.verification = verification
         self.fixture_provider = fixture_provider
+        self.fillers = fillers
 
     def final_text(self) -> str:
         for event in reversed(self.events):
@@ -329,7 +336,7 @@ def execute(case: dict[str, Any], graff: str, port: int,
                     if source.exists():
                         shutil.copytree(source, destination / folder, dirs_exist_ok=True)
             return Run(events, list(scripted.requests), stderr, code, files,
-                       verification, stdout, fixture_provider)
+                       verification, stdout, fixture_provider, scripted.fillers)
     finally:
         if peer is not None:
             peer.kill()
@@ -433,6 +440,9 @@ def script_accounting(case: dict[str, Any], run: Run, live: bool) -> list[str]:
         return [f"the script holds {scripted} replies but the harness made only {made} model calls, "
                 "so the rest were never requested. Drop them, or pin the count with "
                 f'{{"request_count": {made}}} if a reply is a trap that must not be reached']
+    if run.fillers:  # only a script with "worker" replies can balance out like this
+        return [f"{run.fillers} model call(s) got the filler reply while as many scripted replies were "
+                "never requested: the root or a worker made more calls than the replies kept for it"]
     return []
 
 
