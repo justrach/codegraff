@@ -107,5 +107,7 @@ test {
         @import("python_repl_tests.zig"),
         @import("acp_tool_images.zig"),
         @import("web_qa.zig"),
+        @import("web_qa_report.zig"),
+        @import("worker_web_qa.zig"),
     };
 }
