@@ -2,7 +2,8 @@
 //!
 //! Inspects loopback dev servers (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`)
 //! or workspace-confined `.html`/`.htm` files across one or more viewports using
-//! a zero-dependency Python stdlib CDP driver (`web_qa_driver.py`). Captured
+//! a zero-dependency Python stdlib CDP driver (`web_qa_driver.py`) that runs the
+//! page audit (`web_qa_audit.js`); `web_qa_report.zig` words the result. Captured
 //! screenshots are staged through `read_image.stage` so both the vision model
 //! and ACP clients receive rendered pixels automatically.
 
@@ -32,11 +33,12 @@ pub const min_timeout_ms: u64 = 3_000;
 pub const max_timeout_ms: u64 = 60_000;
 const max_viewports: usize = 4;
 const max_selectors: usize = 16;
+const max_clicks: usize = 6;
 
-pub const desc = "Inspect a local dev server URL (localhost / 127.0.0.1 / [::1]) or workspace HTML file in headless Chromium: captures rendered screenshots for visual verification, reports console/page errors and failed HTTP requests, checks horizontal overflow, broken images, and accessibility gaps, and returns computed CSS styles and bounding boxes for requested selectors.";
+pub const desc = "Render a local dev server URL (localhost / 127.0.0.1 / [::1]) or workspace HTML file in headless Chromium and look at it: attaches screenshots, and reports console/page errors, failed requests, horizontal overflow, WCAG contrast failures, fonts that fell back, clipped text, crowded tap targets, heading order, broken images, unlabeled controls, and the type sizes, colors and radii in use. Narrow viewports emulate a phone.";
 
 pub const input_schema =
-    \\{"type":"object","properties":{"url":{"type":"string","description":"Local dev server URL (http://localhost:PORT, 127.0.0.1, [::1]) or workspace-relative .html/.htm file path."},"viewports":{"type":["array","null"],"items":{"type":"string"},"description":"Optional list of WxH viewports (up to 4), e.g. [\"1440x900\", \"390x844\"]. Defaults to [\"1440x900\"]."},"selectors":{"type":["array","null"],"items":{"type":"string"},"description":"Optional CSS selectors (up to 16) to inspect for visibility, bounding rect, and computed typography/color/layout styles."},"wait_ms":{"type":["integer","null"],"description":"Optional settle wait in milliseconds after load (0..15000, default 500)."},"full_page":{"type":["boolean","null"],"description":"Capture full scrollable height instead of viewport fold (default false)."},"screenshot":{"type":["boolean","null"],"description":"Capture and attach PNG screenshot(s) per viewport for vision inspection (default true)."},"label":{"type":["string","null"],"description":"Optional caption prefix for captured screenshots (e.g. \"Before: hero\" or \"After: hero\")."},"timeout_ms":{"type":["integer","null"],"description":"Optional timeout in milliseconds (3000..60000, default 20000)."}},"required":["url"],"additionalProperties":false}
+    \\{"type":"object","properties":{"url":{"type":"string","description":"Local dev server URL (http://localhost:PORT, 127.0.0.1, [::1]) or workspace-relative .html/.htm file path."},"viewports":{"type":["array","null"],"items":{"type":"string"},"description":"Optional list of WxH viewports (up to 4), e.g. [\"1440x900\", \"390x844\"]. Under 768 wide emulates a phone. Defaults to [\"1440x900\"]."},"full_page":{"type":["boolean","null"],"description":"Capture the whole page, scrolled through first so lazy and reveal-on-scroll content shows, in up to 4 readable parts per viewport (default false: the first screen)."},"color_scheme":{"type":["string","null"],"enum":["light","dark",null],"description":"prefers-color-scheme to render (default light, whatever the machine uses)."},"click":{"type":["array","null"],"items":{"type":"string"},"description":"Optional CSS selectors (up to 6) to click in order before capture, e.g. to open a menu, tab or dialog."},"hover":{"type":["string","null"],"description":"Optional CSS selector to hover before capture (desktop viewports only)."},"selectors":{"type":["array","null"],"items":{"type":"string"},"description":"Optional CSS selectors (up to 16) to report visibility, bounding rect, and computed typography/color/layout styles for."},"wait_ms":{"type":["integer","null"],"description":"Optional settle wait in milliseconds after load (0..15000, default 500)."},"screenshot":{"type":["boolean","null"],"description":"Attach PNG screenshots for vision inspection (default true)."},"label":{"type":["string","null"],"description":"Optional caption prefix for the screenshots (e.g. \"Before: hero\" or \"After: hero\")."},"timeout_ms":{"type":["integer","null"],"description":"Optional timeout in milliseconds (3000..60000, default 20000)."}},"required":["url"],"additionalProperties":false}
 ;
 
 pub const spec: schema.ToolSpec = .{
@@ -52,6 +54,7 @@ pub fn catalogExtras() []const schema.ToolSpec {
 }
 
 const driver_script = @embedFile("web_qa_driver.py");
+const audit_script = @embedFile("web_qa_audit.js");
 
 pub const Viewport = struct { w: u32, h: u32 };
 
@@ -167,14 +170,9 @@ pub fn execute(ctx: ToolCtx, input: Value) !ToolOutput {
     };
     if (vp_list.items.len == 0) try vp_list.append(a, .{ 1440, 900 });
 
-    var sel_list: std.ArrayList([]const u8) = .empty;
-    if (input.object.get("selectors")) |v| switch (v) {
-        .array => |arr| for (arr.items) |item| {
-            if (sel_list.items.len >= max_selectors) break;
-            if (item == .string and item.string.len > 0) try sel_list.append(a, item.string);
-        },
-        else => {},
-    };
+    const selectors = try stringList(a, input.object.get("selectors"), max_selectors);
+    const clicks = try stringList(a, input.object.get("click"), max_clicks);
+    const scheme = tools.strField(input, "color_scheme") orelse "light";
 
     const wait_ms: u64 = if (tools.intField(input, "wait_ms")) |raw_w| @intCast(std.math.clamp(raw_w, @as(i64, 0), @as(i64, 15_000))) else 500;
     const timeout_ms: u64 = if (tools.intField(input, "timeout_ms")) |raw_t| @intCast(std.math.clamp(raw_t, @as(i64, min_timeout_ms), @as(i64, max_timeout_ms))) else default_timeout_ms;
@@ -200,7 +198,11 @@ pub fn execute(ctx: ToolCtx, input: Value) !ToolOutput {
             .file => |f| f,
         },
         .viewports = vp_list.items,
-        .selectors = sel_list.items,
+        .selectors = selectors,
+        .click = clicks,
+        .hover = tools.strField(input, "hover") orelse "",
+        .color_scheme = if (std.mem.eql(u8, scheme, "dark")) "dark" else "light",
+        .audit_js = @as([]const u8, audit_script),
         .wait_ms = wait_ms,
         .full_page = full_page,
         .screenshot = take_shot,
@@ -248,6 +250,24 @@ pub fn execute(ctx: ToolCtx, input: Value) !ToolOutput {
     return formatAndStage(ctx, a, raw_url, label_prefix, parsed.object.get("viewports"));
 }
 
+/// Whether this call would act on the page, not only render it. The gate in
+/// agent_tool_gate.zig treats that like any other action (ADR 0422).
+pub fn actsOnPage(call: tools.ToolCall) bool {
+    if (!std.mem.eql(u8, call.name, tool_name) or call.input != .object) return false;
+    const v = call.input.object.get("click") orelse return false;
+    return v == .array and v.array.items.len > 0;
+}
+
+/// The non-empty strings of a JSON array argument, at most `max` of them.
+fn stringList(a: Allocator, value: ?Value, max: usize) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (value) |v| if (v == .array) for (v.array.items) |item| {
+        if (out.items.len >= max) break;
+        if (item == .string and item.string.len > 0) try out.append(a, item.string);
+    };
+    return out.items;
+}
+
 fn formatAndStage(ctx: ToolCtx, a: Allocator, raw_url: []const u8, label_prefix: []const u8, maybe_vps: ?Value) !ToolOutput {
     const vps = switch (maybe_vps orelse .null) {
         .array => |arr| arr.items,
@@ -256,90 +276,31 @@ fn formatAndStage(ctx: ToolCtx, a: Allocator, raw_url: []const u8, label_prefix:
     var aw: Io.Writer.Allocating = .init(ctx.gpa);
     errdefer aw.deinit();
     const w = &aw.writer;
-    try w.print("web_qa report for {s} ({d} viewport(s))\n", .{ raw_url, vps.len });
+    const scheme = if (vps.len > 0 and vps[0] == .object) tools.strField(vps[0], "colorScheme") orelse "light" else "light";
+    try w.print("web_qa report for {s} ({d} viewport(s), {s} color scheme)\n", .{ raw_url, vps.len, scheme });
 
+    var report: @import("web_qa_report.zig").Report = .{ .w = w, .arena = a };
     for (vps) |vp_val| {
         if (vp_val != .object) continue;
-        const vp_name = if (vp_val.object.get("viewport")) |v| (if (v == .string) v.string else "?") else "?";
-        try w.print("\n## Viewport {s}\n", .{vp_name});
-        if (vp_val.object.get("audit")) |aud| if (aud == .object) try formatAudit(w, aud.object);
-        try formatStringList(w, "Console errors", vp_val.object.get("consoleErrors"));
-        try formatStringList(w, "Uncaught page errors", vp_val.object.get("pageErrors"));
-        try formatStringList(w, "Failed requests", vp_val.object.get("failedRequests"));
-        try formatStringList(w, "Console warnings", vp_val.object.get("consoleWarnings"));
-        if (vp_val.object.get("screenshot")) |sp| if (sp == .string and sp.string.len > 0) {
-            const shot_label = if (label_prefix.len > 0)
-                (if (vps.len > 1) try std.fmt.allocPrint(a, "{s} ({s})", .{ label_prefix, vp_name }) else label_prefix)
+        try report.viewport(vp_val.object);
+        const vp_name = tools.strField(vp_val, "viewport") orelse "?";
+        const shots = try stringList(a, vp_val.object.get("screenshots"), 16);
+        for (shots, 1..) |path, part| {
+            const st = Io.Dir.cwd().statFile(ctx.io, path, .{}) catch continue;
+            const base = if (label_prefix.len == 0)
+                try std.fmt.allocPrint(a, "web_qa {s} {s}", .{ vp_name, raw_url })
+            else if (vps.len > 1)
+                try std.fmt.allocPrint(a, "{s} ({s})", .{ label_prefix, vp_name })
             else
-                try std.fmt.allocPrint(a, "web_qa {s} {s}", .{ vp_name, raw_url });
-            if (Io.Dir.cwd().statFile(ctx.io, sp.string, .{})) |st| {
-                if (try read_image.stage(ctx.gpa, ctx.io, ctx, sp.string, shot_label, st.size)) |staged| {
-                    defer ctx.gpa.free(staged.text);
-                    try w.print("Screenshot ({s}): {s}\n", .{ shot_label, staged.text });
-                }
-            } else |_| {}
-        };
+                label_prefix;
+            const label = if (shots.len > 1) try std.fmt.allocPrint(a, "{s}, part {d} of {d}", .{ base, part, shots.len }) else base;
+            if (try read_image.stage(ctx.gpa, ctx.io, ctx, path, label, st.size)) |staged| {
+                defer ctx.gpa.free(staged.text);
+                try w.print("Screenshot ({s}): {s}\n", .{ label, staged.text });
+            }
+        }
     }
     return .{ .text = try aw.toOwnedSlice() };
-}
-
-fn formatAudit(w: *Io.Writer, aud: std.json.ObjectMap) !void {
-    const title = if (aud.get("title")) |v| (if (v == .string) v.string else "") else "";
-    const iw = jsonInt(aud.get("innerWidth"));
-    const ih = jsonInt(aud.get("innerHeight"));
-    const sw = jsonInt(aud.get("scrollWidth"));
-    const sh = jsonInt(aud.get("scrollHeight"));
-    const ov = if (aud.get("overflowX")) |v| v == .bool and v.bool else false;
-    if (title.len > 0) try w.print("Title: {s}\n", .{title});
-    try w.print("Dimensions: viewport {d}x{d}, scroll {d}x{d}, horizontal_overflow={s}\n", .{ iw, ih, sw, sh, if (ov) "YES" else "no" });
-    if (aud.get("overflowOffenders")) |o| if (o == .array and o.array.items.len > 0) {
-        try w.writeAll("Overflow offenders:\n");
-        for (o.array.items) |it| if (it == .object) {
-            const sel = if (it.object.get("selector")) |s| (if (s == .string) s.string else "?") else "?";
-            try w.print("  - {s}: right={d}px (+{d}px overflow, width={d}px)\n", .{
-                sel, jsonInt(it.object.get("right")), jsonInt(it.object.get("overflowPx")), jsonInt(it.object.get("width")),
-            });
-        };
-    };
-    try formatStringList(w, "Broken images", aud.get("brokenImages"));
-    const missing_alt = jsonInt(aud.get("missingAlt"));
-    if (missing_alt > 0) try w.print("Images missing alt: {d}\n", .{missing_alt});
-    try formatStringList(w, "Unlabeled interactive controls", aud.get("unlabeledInteractive"));
-    if (aud.get("selectorStyles")) |ss| if (ss == .array and ss.array.items.len > 0) {
-        try w.writeAll("Selectors:\n");
-        for (ss.array.items) |item| if (item == .object) {
-            const sel = if (item.object.get("selector")) |s| (if (s == .string) s.string else "?") else "?";
-            const cnt = jsonInt(item.object.get("count"));
-            if (cnt == 0) {
-                try w.print("  - `{s}`: 0 matches\n", .{sel});
-                continue;
-            }
-            const vis = if (item.object.get("visible")) |v| v == .bool and v.bool else false;
-            const styles_json = if (item.object.get("styles")) |st| std.json.Stringify.valueAlloc(std.heap.page_allocator, st, .{}) catch "{}" else "{}";
-            defer if (item.object.get("styles") != null) std.heap.page_allocator.free(styles_json);
-            const rect_json = if (item.object.get("rect")) |rc| std.json.Stringify.valueAlloc(std.heap.page_allocator, rc, .{}) catch "{}" else "{}";
-            defer if (item.object.get("rect") != null) std.heap.page_allocator.free(rect_json);
-            try w.print("  - `{s}` ({d} match(es), visible={s}, rect={s}): {s}\n", .{ sel, cnt, if (vis) "true" else "false", rect_json, styles_json });
-        };
-    };
-}
-
-fn formatStringList(w: *Io.Writer, label: []const u8, maybe_arr: ?Value) !void {
-    const arr = switch (maybe_arr orelse .null) {
-        .array => |a| a.items,
-        else => return,
-    };
-    if (arr.len == 0) return;
-    try w.print("{s} ({d}):\n", .{ label, arr.len });
-    for (arr) |item| if (item == .string) try w.print("  - {s}\n", .{item.string});
-}
-
-fn jsonInt(v: ?Value) i64 {
-    return switch (v orelse .null) {
-        .integer => |i| i,
-        .float => |f| @intFromFloat(f),
-        else => 0,
-    };
 }
 
 const testing = std.testing;
@@ -399,9 +360,10 @@ test "web_qa: folded registration and live local HTML audit with overflow, conso
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const html =
-        \\<!doctype html><html><head><title>QA Fixture</title>
-        \\<style>body{margin:0;font-family:sans-serif}h1{font-size:32px;color:rgb(232,163,61)}.wide{width:900px;height:40px}</style>
-        \\</head><body><h1>Hero Title</h1><div class="wide">overflow</div>
+        \\<!doctype html><html><head><title>QA Fixture</title><meta name="viewport" content="width=device-width">
+        \\<style>body{margin:0;font-family:sans-serif}h1{font-size:32px;color:rgb(232,163,61)}h2{font-family:"Graff Missing Face",serif}.wide{width:900px;height:40px}</style>
+        \\</head><body><h1>Hero Title</h1><h2>Face</h2><div class="wide">overflow</div>
+        \\<button onclick="document.title='Clicked'">Go</button>
         \\<script>console.error("qa-boom");</script></body></html>
     ;
     try tmp.dir.writeFile(io, .{ .sub_path = "fixture.html", .data = html });
@@ -420,14 +382,18 @@ test "web_qa: folded registration and live local HTML audit with overflow, conso
     ctx.hard_policy = null;
     ctx.provider = .{ .id = "test", .kind = .responses, .auth = .bearer, .url = "", .api_key = "", .model = "gpt-5", .context = 100000 };
 
-    const input = try std.json.parseFromSliceLeaky(Value, a, "{\"url\":\"fixture.html\",\"viewports\":[\"390x600\"],\"selectors\":[\"h1\"],\"wait_ms\":100,\"label\":\"After: qa\"}", .{});
+    const input = try std.json.parseFromSliceLeaky(Value, a, "{\"url\":\"fixture.html\",\"viewports\":[\"390x600\"],\"selectors\":[\"h1\",\"a[[\"],\"click\":[\"button\"],\"wait_ms\":100,\"label\":\"After: qa\"}", .{});
     const out = try execute(ctx, input);
     defer testing.allocator.free(out.text);
     if (out.is_error and std.mem.indexOf(u8, out.text, "No Chromium/Chrome executable found") != null) {
         return error.SkipZigTest;
     }
     try testing.expect(!out.is_error);
-    try testing.expect(std.mem.indexOf(u8, out.text, "Title: QA Fixture") != null);
+    try testing.expect(std.mem.indexOf(u8, out.text, "Title: Clicked") != null); // the click ran before the audit
+    try testing.expect(std.mem.indexOf(u8, out.text, "light color scheme") != null);
+    try testing.expect(std.mem.indexOf(u8, out.text, "h1 \"Hero Title\" 2.") != null); // orange on white, large text
+    try testing.expect(std.mem.indexOf(u8, out.text, "h2 asks for \"Graff Missing Face\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out.text, "`a[[`: not a usable selector") != null);
     try testing.expect(std.mem.indexOf(u8, out.text, "horizontal_overflow=YES") != null);
     try testing.expect(std.mem.indexOf(u8, out.text, "qa-boom") != null);
     try testing.expect(std.mem.indexOf(u8, out.text, "32px") != null);
@@ -436,4 +402,36 @@ test "web_qa: folded registration and live local HTML audit with overflow, conso
     const imgs = sink.drainLocked(io, true, &buf);
     try testing.expectEqual(@as(usize, 1), imgs.len);
     try testing.expectEqualStrings("After: qa", imgs[0].label);
+}
+
+test "web_qa: a long page is captured in readable parts, a phone needs a viewport tag (ADR 0422)" {
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (python_repl.findPython(io, a) == null) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "long.html", .data = "<!doctype html><title>Long</title><body style='margin:0'><h1>Top</h1><div style='height:5200px'></div><p>End</p>" });
+    var reg = @import("mcp.zig").Registry.empty(testing.allocator, io);
+    defer reg.deinit();
+    var sink: @import("image_inbox.zig").Sink = .{};
+    var ctx: ToolCtx = undefined;
+    ctx.gpa = testing.allocator;
+    ctx.io = io;
+    ctx.agent_cwd = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    ctx.registry = &reg;
+    ctx.image_sink = &sink;
+    ctx.call_seq = 0;
+    ctx.hard_policy = null;
+    ctx.provider = .{ .id = "test", .kind = .responses, .auth = .bearer, .url = "", .api_key = "", .model = "gpt-5", .context = 100000 };
+    const input = try std.json.parseFromSliceLeaky(Value, a, "{\"url\":\"long.html\",\"viewports\":[\"1440x900\",\"390x844\"],\"full_page\":true,\"wait_ms\":0}", .{});
+    const out = try execute(ctx, input);
+    defer testing.allocator.free(out.text);
+    if (out.is_error and std.mem.indexOf(u8, out.text, "No Chromium/Chrome executable found") != null) return error.SkipZigTest;
+    try testing.expect(!out.is_error);
+    try testing.expect(std.mem.indexOf(u8, out.text, "part 1 of 3") != null);
+    try testing.expect(std.mem.indexOf(u8, out.text, "No <meta name=\"viewport\"") != null);
+    var buf: [@import("image_inbox.zig").cap]@import("vision.zig").PendingImage = undefined;
+    try testing.expect(sink.drainLocked(io, true, &buf).len >= 6);
 }

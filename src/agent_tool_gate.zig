@@ -22,6 +22,7 @@ const learning_privacy = @import("learning_privacy.zig");
 const presence = @import("presence.zig");
 const publish_gate = @import("publish_gate.zig");
 const plan_read_cmd = @import("plan_read_cmd.zig");
+const web_qa = @import("web_qa.zig");
 
 fn mcpReadOnly(registry: ?*mcp.Registry, call: ToolCall) bool {
     return companionReadOnly(call.name, call.input) or
@@ -176,6 +177,7 @@ fn gatePlaybookLedger(self: *Agent, call: ToolCall) !?ExecResult {
 fn readOnlyChildAllows(registry: ?*mcp.Registry, call: ToolCall) bool {
     for ([_][]const u8{ "write_file", "edit_file", "imagegen", "peer_message", "learn_candidate", "python_repl", "python" }) |name|
         if (std.mem.eql(u8, call.name, name)) return false;
+    if (web_qa.actsOnPage(call)) return false; // ADR 0422: rendering is a read, a click can submit a form
     if (mcp.Registry.isMcp(call.name)) return mcpReadOnly(registry, call);
     if (!shell_tool.runsCommand(call.name)) return true;
     const args = json_args.object(call.input) orelse return true;
@@ -200,6 +202,8 @@ test "a read-only child keeps reads and read-only shell, not writes (#1360)" {
     try std.testing.expect(readOnlyChildAllows(null, call(a, "bash", "{\"action\":\"output\",\"id\":3}")));
     try std.testing.expect(!readOnlyChildAllows(null, call(a, "write_file", "{\"path\":\"a\",\"content\":\"b\"}")));
     try std.testing.expect(!readOnlyChildAllows(null, call(a, "edit_file", "{}")));
+    try std.testing.expect(readOnlyChildAllows(null, call(a, "web_qa", "{\"url\":\"a.html\",\"click\":[]}")));
+    try std.testing.expect(!readOnlyChildAllows(null, call(a, "web_qa", "{\"url\":\"a.html\",\"click\":[\"#save\"]}")));
     // ADR 0232: on macOS a foreground command runs under the sandbox, which refuses the
     // write; in the background, or with no sandbox, only the allowlist runs.
     try std.testing.expectEqual(@import("readonly_sandbox.zig").isAvailable(), readOnlyChildAllows(null, call(a, "bash", "{\"command\":\"rm -rf build\"}")));
@@ -255,6 +259,10 @@ pub fn gateTool(self: *Agent, requested: ToolCall) !?ExecResult {
             .text = try self.arena.dupe(u8, "this subagent is read-only (an informational task) — read, search and run read-only commands, and report the change instead of making it"),
             .is_error = true,
         };
+        if (web_qa.actsOnPage(call)) if (self.approvals) |ap| if (!ap.allowedExact(self.io, call.name)) return .{
+            .text = try self.arena.dupe(u8, "a click can change state in the page's app and nobody here can approve it: render without `click`, and name the state you could not reach in your report"),
+            .is_error = true,
+        };
         return null;
     }
     if (try gateSmolifySecrets(self.arena, call)) |blocked| return blocked;
@@ -274,7 +282,7 @@ pub fn gateTool(self: *Agent, requested: ToolCall) !?ExecResult {
         }
         if (std.mem.eql(u8, call.name, "learn_candidate") or
             std.mem.eql(u8, call.name, "write_file") or std.mem.eql(u8, call.name, "edit_file") or
-            @import("python_repl.zig").isTool(call.name) or
+            @import("python_repl.zig").isTool(call.name) or web_qa.actsOnPage(call) or
             std.mem.eql(u8, call.name, "imagegen") or // #352: writes a file and spawns a workspace-write child
             std.mem.eql(u8, call.name, "peer_message")) // #469: appends to a peer's inbox — a side effect
         {
@@ -393,6 +401,10 @@ pub fn gateTool(self: *Agent, requested: ToolCall) !?ExecResult {
             std.fmt.bufPrint(&line_buf, "run python: {s}", .{snippet}) catch call.name
         else
             "run python REPL";
+    } else if (web_qa.actsOnPage(call)) {
+        if (approvals.allowedExact(self.io, call.name)) return null;
+        key = call.name;
+        prompt_line = try std.fmt.allocPrint(self.arena, "click {f} in the page at {s}", .{ std.json.fmt(call.input.object.get("click").?, .{}), tools_mod.strField(call.input, "url") orelse "?" });
     } else if (std.mem.eql(u8, call.name, "learn_candidate")) {
         if (!learning_privacy.allowsAggregate()) {
             const in = self.in orelse return .{

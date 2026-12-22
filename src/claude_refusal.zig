@@ -3,6 +3,9 @@
 //! out of history, as Anthropic advises for the turn that drew a refusal
 //! (dropping the end of history is not a prefix edit), and the turn never
 //! reads as an empty reply, which the retry path would send again (ADR 0219).
+//!
+//! Also here: `schema_enforcement_failed` (Opus and Sonnet 5.6, ADR 0422), a
+//! normal response whose text never matched the output schema.
 
 const std = @import("std");
 
@@ -12,6 +15,22 @@ pub fn category(root: std.json.ObjectMap) ?[]const u8 {
     if (d != .object) return null;
     const c = d.object.get("category") orelse return null;
     return if (c == .string and c.string.len > 0) c.string else null;
+}
+
+pub const schema_failed = "schema_enforcement_failed";
+
+/// Discard a reply that never matched the output schema: it stays out of
+/// history and none of its tool calls run. The turn asks again with the schema
+/// as the `structured_output` tool, whose arguments graff checks and the model
+/// can repair. That switch happens once, so this cannot loop.
+pub fn retrySchema(self: *@import("agent.zig").Agent) !?[]const u8 {
+    if (self.output_schema != null and !self.sox_json_object) {
+        self.sox_json_object = true;
+        if (self.tracer) |tr| tr.note("schema_enforcement", "reply discarded; asking again with the structured_output tool");
+        return null;
+    }
+    try self.sayApiError("api error: the model's reply never matched the output schema, so it was discarded", .{});
+    return error.ApiError;
 }
 
 /// What the turn ends with, for the user and for a parent agent.

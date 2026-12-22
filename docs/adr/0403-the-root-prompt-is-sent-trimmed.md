@@ -26,8 +26,9 @@ overall, so it was dropped.
   - the publishing rule and claim-ownership note are sent compressed with the
     same hard requirements (scope of outbound writes, what never goes out,
     disclosure approval, pre-write redaction, never secrets, searching for
-    and reopening an existing issue instead of filing a duplicate, handoff
-    as the only ownership transfer);
+    and reopening an existing issue instead of filing a duplicate, the
+    [0298](0298-recurrence-reports-update-issue-state.md) limits on doing so,
+    handoff as the only ownership transfer);
   - the GUI verification rules shrink to a stub that still states every hard
     safety rule: preserve the user's desktop, headless or hidden offscreen
     fixtures or an isolated session by default, never take focus, activate
@@ -64,6 +65,12 @@ recognisable as GUI work. The stub is what keeps those cases safe, so any
 hard GUI rule added to `gui_verification.guidance` must also be added to the
 stub. The same applies to the compressed publishing and ledger text: a new
 hard requirement goes into both versions.
+
+Amended 2026-12-22: the first trim dropped four ADR 0298 rules from the root:
+keep the report local when the search fails, never reopen a rejected,
+withdrawn or out-of-scope issue, require fresh evidence, and report the
+verified final state, including a denied reopen. They are back in compressed
+form, and each `issue-recurrence-*` Tier 2 case checks for the rule it needs.
 
 Revisit if a trimmed section is shown to change behavior, or if folding
 becomes cheaper than the round trips it adds.

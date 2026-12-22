@@ -446,3 +446,48 @@ test "plan_mode routes git -C <checkout> read queries to scoped external approva
     }
     try std.testing.expectEqual(@as(usize, 2), fixture.calls);
 }
+
+test "web_qa: rendering needs no approval, a click asks and is refused where nobody can answer (ADR 0422)" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Fixture = struct {
+        calls: usize = 0,
+        asked: []const u8 = "",
+        fn ask(ptr: *anyopaque, _: std.Io, req: @import("engine_permission.zig").Request) @import("engine_permission.zig").Decision {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.calls += 1;
+            self.asked = req.description;
+            return .deny;
+        }
+    };
+    const render: ToolCall = .{ .id = "r", .name = "web_qa", .input = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"url\":\"index.html\"}", .{}) };
+    const click: ToolCall = .{ .id = "c", .name = "web_qa", .input = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"url\":\"index.html\",\"click\":[\"#menu\",\"#save\"]}", .{}) };
+    var fixture: Fixture = .{};
+    var approvals: Approvals = .{};
+    var agent: Agent = .{ .gpa = gpa, .arena = a, .io = std.testing.io, .client = undefined, .provider = .{ .id = "fixture", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "fixture", .context = 1000 }, .messages = .init(a), .sub = false, .label = "root", .out = null, .approvals = &approvals, .permission = .{ .ctx = &fixture, .request = Fixture.ask } };
+    defer agent.tools_used.deinit(gpa);
+
+    try std.testing.expect(try gate.gateTool(&agent, render) == null);
+    try std.testing.expectEqual(@as(usize, 0), fixture.calls);
+    const denied = (try gate.gateTool(&agent, click)).?;
+    try std.testing.expect(denied.is_error);
+    try std.testing.expectEqual(@as(usize, 1), fixture.calls);
+    // Every click is named: approving "#menu" must not hide "#save".
+    try std.testing.expectEqualStrings("click [\"#menu\",\"#save\"] in the page at index.html", fixture.asked);
+
+    const saved_plan = main_mod.plan_mode;
+    defer main_mod.plan_mode = saved_plan;
+    main_mod.plan_mode = true;
+    try std.testing.expect(try gate.gateTool(&agent, render) == null);
+    try std.testing.expect(std.mem.indexOf(u8, (try gate.gateTool(&agent, click)).?.text, "read-only") != null);
+    main_mod.plan_mode = false;
+
+    agent.sub = true;
+    try std.testing.expect(try gate.gateTool(&agent, render) == null);
+    try std.testing.expect(std.mem.indexOf(u8, (try gate.gateTool(&agent, click)).?.text, "nobody here can approve it") != null);
+    try std.testing.expectEqual(@as(usize, 1), fixture.calls); // a worker never prompts
+    approvals.yolo = true;
+    try std.testing.expect(try gate.gateTool(&agent, click) == null);
+}

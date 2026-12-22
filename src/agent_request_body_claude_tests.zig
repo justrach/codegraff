@@ -350,3 +350,25 @@ test "ADR 0282: a Claude system prompt without per-repo blocks stays one block" 
     try std.testing.expectEqual(@as(usize, 1), blocks.len);
     try std.testing.expect(blocks[0].object.get("cache_control") != null);
 }
+
+test "schema_enforcement_failed discards the reply and asks again with the tool, once (ADR 0422)" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var agent = try claudeAgent(a, "claude-opus-5-6");
+    agent.output_schema = "{\"type\":\"object\"}";
+    const native = try agent.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(native);
+    try std.testing.expect(has(native, "\"format\":{\"type\":\"json_schema\""));
+    // The partial object and the call beside it must neither run nor be saved.
+    const reply = try std.json.parseFromSliceLeaky(Value, a,
+        \\{"stop_reason":"schema_enforcement_failed","content":[{"type":"text","text":"{\"n\":"},{"type":"tool_use","id":"t","name":"bash","input":{"command":"exit 1"}}]}
+    , .{});
+    try std.testing.expectEqual(@as(?[]const u8, null), try agent.stepAnthropic(reply.object));
+    try std.testing.expectEqual(@as(usize, 1), agent.messages.items.len);
+    const again = try agent.buildBody(null, false, false, false);
+    defer std.testing.allocator.free(again);
+    try std.testing.expect(has(again, "\"name\":\"structured_output\"") and !has(again, "json_schema"));
+    try std.testing.expect(!has(again, "tool_choice")); // a forced tool is a 400 on this model
+    try std.testing.expectError(error.ApiError, agent.stepAnthropic(reply.object));
+}

@@ -266,7 +266,10 @@ pub fn resolveExecutor(planner: Provider, reasoning: ReasoningEffort) ?Provider 
         if (pricing.modelAliasEquals(planner.model, "claude-opus-5-5") or
             pricing.modelAliasEquals(planner.model, "claude-fable-5-2"))
             return acceptCandidate(planner, "claude-sonnet-5-5");
-        if (pricing.modelAliasEquals(planner.model, "claude-sonnet-5-5"))
+        if (pricing.modelAliasEquals(planner.model, "claude-opus-5-6"))
+            return firstAccepted(planner, &.{ "claude-sonnet-5-6", "claude-sonnet-5-5" });
+        if (pricing.modelAliasEquals(planner.model, "claude-sonnet-5-5") or
+            pricing.modelAliasEquals(planner.model, "claude-sonnet-5-6"))
             return acceptCandidate(planner, "claude-haiku-5-5");
         return null;
     }

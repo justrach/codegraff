@@ -37,7 +37,9 @@ jobs:
         run: python3 scripts/eval/test_pty_cleanup.py
 
       - name: Behavioral outcome verifier integrity
-        run: python3 scripts/eval/test_tier2_outcomes.py
+        run: |
+          python3 scripts/eval/test_tier2_outcomes.py
+          python3 scripts/eval/test_mock_model.py
 
       - name: Model-shape benchmark integrity
         run: python3 benchmarks/test_model_shape.py
@@ -100,7 +102,6 @@ jobs:
           python3 scripts/test-server-retention.py --evidence "$RUNNER_TEMP/server-retention"
           python3 scripts/test-claim-repository.py
           python3 scripts/test-claim-lifecycle.py
-          python3 scripts/eval-tier2.py --only repository-scoped-claim-release
 
       - name: Title command result contract
         run: python3 scripts/test-title-result.py
@@ -113,8 +114,11 @@ jobs:
           python3 scripts/test-codedb-probe-deadline.py --nested --output "$RUNNER_TEMP/codedb-probe-nested"
           python3 scripts/test-codedb-probe-deadline.py --cancel --output "$RUNNER_TEMP/codedb-probe-cancel"
 
-      - name: Multi-turn clarification, editing and recovery workflows
-        run: python3 scripts/eval-tier2.py --only human-workflow-clarify-edit-recover-followup --only human-workflow-missing-config-clarify-followup --evidence-dir "$RUNNER_TEMP/interactive-workflows"
+      # Every scripted case, one copy: they share the default local model port.
+      # The --port 0 run above stays, as it covers the custom-port route.
+      - name: Behavioral suite (tier 2)
+        timeout-minutes: 30
+        run: python3 -u scripts/eval-tier2.py
 
       - name: Local learning lifecycle and security regression
         run: python3 tests/learn_e2e.py --graff zig-out/bin/graff

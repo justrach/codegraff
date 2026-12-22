@@ -209,6 +209,7 @@ pub fn stepAnthropic(self: *Agent, root: std.json.ObjectMap) !?[]const u8 {
         if (self.tracer) |tr| tr.note("refusal", cat orelse "unspecified");
         return line;
     }
+    if (std.mem.eql(u8, stop_reason, @import("claude_refusal.zig").schema_failed)) return @import("claude_refusal.zig").retrySchema(self);
 
     const msg_alloc = self.historyAlloc();
     const oauth = @import("anthropic_oauth_wire.zig");

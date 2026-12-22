@@ -61,6 +61,12 @@ fn atLeast(v: Version, major: u16, minor: u16) bool {
     return v.major > major or (v.major == major and v.minor >= minor);
 }
 
+/// Whether `v` is a later release of the same family as the model `than`.
+pub fn newerThan(v: Version, than: []const u8) bool {
+    const t = version(than) orelse return false;
+    return v.family == t.family and (v.major > t.major or (v.major == t.major and v.minor > t.minor));
+}
+
 /// The 5.5-era contract: no forced tool use, prefix-bound thinking.
 fn fiveFiveEra(model: []const u8) bool {
     const v = version(model) orelse return false;
@@ -141,10 +147,13 @@ pub fn thinksByDefault(model: []const u8) bool {
 /// about a quarter of Opus 5.5's agentic attempts and 43% of Fable 5.1's, at
 /// no saving per solved task; it recommends 64K for agentic work and the
 /// 128K maximum where a cut-off attempt is costly (the top efforts think
-/// longest). graff always streams, which responses this size need.
+/// longest). From Opus and Sonnet 5.6 it advises the maximum for agentic
+/// coding at every effort. graff always streams, which responses this size need.
 /// Models without a 128K ceiling keep graff's default.
 pub fn maxTokens(model: []const u8, effort: ReasoningEffort, default: u32) u32 {
     if (!thinksByDefault(model)) return default; // the 128K-output lineup
+    const v = version(model).?;
+    if ((v.family == .opus or v.family == .sonnet) and atLeast(v, 5, 6)) return 128_000;
     return switch (effort) {
         .xhigh, .max, .ultra => 128_000,
         else => @max(default, 64_000),
@@ -180,7 +189,7 @@ test "Claude model ids parse by family and version; dates are not minors" {
 
 test "5.5-era models are never forced to a tool and bind their thinking" {
     const t = std.testing;
-    for ([_][]const u8{ "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-6" }) |m| {
+    for ([_][]const u8{ "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-6" }) |m| {
         try t.expect(rejectsForcedTools(m));
         try t.expect(bindsThinking(m));
         try t.expect(std.mem.indexOf(u8, thinkingObject(m), "\"prefix_mismatch_behavior\":\"drop_block\"") != null);
@@ -210,6 +219,8 @@ test "effort goes on the wire only where it is taken; 5.5-era models get graff's
     // ADR 0220: medium is sent to the models whose default is not medium.
     try t.expectEqualStrings("medium", effortWire("claude-sonnet-5-5", .medium).?);
     try t.expectEqualStrings("medium", effortWire("claude-opus-5-5", .medium).?);
+    try t.expectEqualStrings("medium", effortWire("claude-opus-5-6", .medium).?);
+    try t.expectEqualStrings("medium", effortWire("claude-sonnet-5-6", .medium).?);
     try t.expect(effortWire("claude-opus-5", .medium) == null);
     try t.expect(effortWire("claude-opus-4-8", .medium) == null);
     try t.expectEqualStrings("high", effortWire("claude-opus-4-8", .high).?);
@@ -226,6 +237,8 @@ test "max_tokens leaves room for thinking on 128K-output models" {
     const t = std.testing;
     try t.expectEqual(@as(u32, 64_000), maxTokens("claude-opus-5-5", .medium, 16_000));
     try t.expectEqual(@as(u32, 128_000), maxTokens("claude-opus-5-5", .max, 16_000));
+    try t.expectEqual(@as(u32, 128_000), maxTokens("claude-opus-5-6", .medium, 16_000));
+    try t.expectEqual(@as(u32, 128_000), maxTokens("claude-sonnet-5-6", .low, 16_000));
     try t.expectEqual(@as(u32, 128_000), maxTokens("claude-fable-5-1", .xhigh, 16_000));
     try t.expectEqual(@as(u32, 128_000), maxTokens("claude-fable-5-2", .xhigh, 16_000));
     try t.expectEqualStrings("medium", effortWire("claude-fable-5-2", .medium).?);

@@ -31,99 +31,31 @@ _TYPES = {
     ".ttf": "font/ttf", ".otf": "font/otf",
 }
 
-_AUDIT_JS = r"""((selectors) => {
-  const selOf = (el) => {
-    if (!el || !el.tagName) return "";
-    let s = el.tagName.toLowerCase();
-    if (el.id) return s + "#" + el.id;
-    const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : [];
-    if (cls.length) s += "." + cls.join(".");
-    return s;
-  };
-  const iw = window.innerWidth || document.documentElement.clientWidth || 0;
-  const ih = window.innerHeight || document.documentElement.clientHeight || 0;
-  const sw = Math.max(document.documentElement.scrollWidth || 0, document.body ? document.body.scrollWidth : 0);
-  const sh = Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0);
-  const overflowOffenders = [];
-  if (sw > iw + 1) {
-    for (const el of document.querySelectorAll("body *")) {
-      const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0 && r.right > iw + 1) {
-        overflowOffenders.push({
-          selector: selOf(el),
-          right: Math.round(r.right),
-          width: Math.round(r.width),
-          overflowPx: Math.round(r.right - iw),
-        });
-        if (overflowOffenders.length >= 6) break;
-      }
-    }
+# Fonts loaded and one-shot entrance animations finished, or 1.5 s, so a shot
+# never catches a half-faded hero. Endless and paused animations are not waited on.
+_SETTLE_JS = """Promise.race([
+  Promise.all([document.fonts.ready, ...document.getAnimations()
+    .filter((a) => a.playState === "running" && a.effect && isFinite(a.effect.getComputedTiming().endTime))
+    .map((a) => a.finished.catch(() => 0))]),
+  new Promise((r) => setTimeout(r, 1500)),
+]).then(() => 0)"""
+
+# Walk the page once so lazy images load and reveal-on-scroll content shows.
+_SCROLL_JS = """(async () => {
+  const step = Math.max(200, Math.round(innerHeight * 0.7));
+  for (let y = 0, n = 0; y < document.documentElement.scrollHeight && n < 40; y += step, n++) {
+    scrollTo({ top: y, behavior: "instant" });
+    await new Promise((r) => setTimeout(r, 50));
   }
-  const brokenImages = [];
-  let missingAlt = 0;
-  for (const img of document.querySelectorAll("img")) {
-    if (img.complete && img.naturalWidth === 0) {
-      if (brokenImages.length < 10) brokenImages.push(img.getAttribute("src") || "(no src)");
-    }
-    if (!img.hasAttribute("alt")) missingAlt++;
-  }
-  const unlabeledInteractive = [];
-  for (const el of document.querySelectorAll("button, a[href], input:not([type=hidden]), select, textarea")) {
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 && r.height === 0) continue;
-    const label = (el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("placeholder") || el.innerText || "").trim();
-    if (!label && !el.getAttribute("aria-labelledby")) {
-      unlabeledInteractive.push(selOf(el));
-      if (unlabeledInteractive.length >= 10) break;
-    }
-  }
-  const headings = [];
-  for (const h of document.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
-    headings.push({ tag: h.tagName.toLowerCase(), text: (h.innerText || "").trim().slice(0, 60) });
-    if (headings.length >= 12) break;
-  }
-  const selectorStyles = [];
-  for (const q of (selectors || [])) {
-    try {
-      const matches = document.querySelectorAll(q);
-      if (!matches.length) {
-        selectorStyles.push({ selector: q, count: 0 });
-        continue;
-      }
-      const el = matches[0];
-      const cs = getComputedStyle(el);
-      const r = el.getBoundingClientRect();
-      selectorStyles.push({
-        selector: q,
-        count: matches.length,
-        tag: el.tagName.toLowerCase(),
-        text: (el.innerText || "").trim().replace(/\s+/g, " ").slice(0, 80),
-        visible: cs.display !== "none" && cs.visibility !== "hidden" && parseFloat(cs.opacity || "1") > 0 && r.width > 0 && r.height > 0,
-        rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
-        styles: {
-          display: cs.display, position: cs.position, fontFamily: cs.fontFamily,
-          fontSize: cs.fontSize, fontWeight: cs.fontWeight, lineHeight: cs.lineHeight,
-          color: cs.color, backgroundColor: cs.backgroundColor,
-          padding: cs.padding, margin: cs.margin, borderRadius: cs.borderRadius, opacity: cs.opacity,
-        },
-      });
-    } catch (err) {
-      selectorStyles.push({ selector: q, error: String(err) });
-    }
-  }
-  return {
-    title: document.title || "",
-    url: location.href,
-    innerWidth: iw, innerHeight: ih, scrollWidth: sw, scrollHeight: sh,
-    overflowX: sw > iw + 1,
-    overflowOffenders,
-    brokenImages,
-    missingAlt,
-    unlabeledInteractive,
-    headings,
-    selectorStyles,
-  };
-})"""
+  scrollTo({ top: 0, behavior: "instant" });
+  await new Promise((r) => setTimeout(r, 50));
+})()"""
+
+_FONT_PROBES = ("h1", "h2", "p", "button", "code")
+_SYSTEM_FONTS = {"system-ui", "-apple-system", "blinkmacsystemfont", "serif", "sans-serif", "monospace", "cursive", "fantasy", "math", "emoji", "inherit"}
+
+PHONE_MAX_WIDTH = 767
+MAX_PARTS = 4
 
 
 def find_chrome():
@@ -170,6 +102,10 @@ def start_local_server(file_path: Path):
         def do_GET(self):
             raw_path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).lstrip("/")
             parts = [p for p in raw_path.split("/") if p]
+            if raw_path == "favicon.ico" and not (root / raw_path).is_file():
+                self.send_response(204)  # the browser asks by itself; not a page defect
+                self.end_headers()
+                return
             if not parts or any(p.startswith(".") or p == ".." or "\\" in p for p in parts):
                 self.send_error(404)
                 return
@@ -308,7 +244,10 @@ class CdpClient:
             msg["params"] = params
         self._send_frame(0x1, json.dumps(msg).encode("utf-8"))
         while True:
-            resp = self._recv_message(deadline)
+            try:
+                resp = self._recv_message(deadline)
+            except (TimeoutError, socket.timeout):
+                raise TimeoutError(f"timed out waiting for the browser ({method})") from None
             if resp.get("id") == cid:
                 if "error" in resp:
                     raise RuntimeError(f"CDP {method}: {resp['error'].get('message', resp['error'])}")
@@ -344,6 +283,10 @@ def _launch_chrome(chrome_bin: str, user_dir: str, deadline: float):
             "--disable-extensions",
             "--hide-scrollbars",
             "--mute-audio",
+            # The profile is thrown away. Asking the OS keychain for its cookie
+            # key can wait on a prompt no one sees, and no page loads until then.
+            "--use-mock-keychain",
+            "--password-store=basic",
             "--remote-debugging-port=0",
             f"--user-data-dir={user_dir}",
             "about:blank",
@@ -424,6 +367,108 @@ def _collect_diagnostics(events):
     return console_errors, console_warnings, page_errors, failed_requests
 
 
+def _is_loopback(host):
+    host = (host or "").lower().strip("[]")
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
+
+
+def _eval(cdp, expr, deadline, wait=False):
+    res = cdp.call("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": wait}, deadline=deadline)
+    if res.get("exceptionDetails"):
+        det = res["exceptionDetails"]
+        raise RuntimeError(str((det.get("exception") or {}).get("description") or det.get("text") or "script failed").splitlines()[0][:300])
+    return (res.get("result") or {}).get("value")
+
+
+def _navigate(cdp, url, deadline):
+    # A blank page first: the same URL with a #fragment would not reload.
+    cdp.call("Page.navigate", {"url": "about:blank"}, deadline=deadline)
+    cdp.pump(1.0, stop_event="Page.loadEventFired", deadline=deadline)
+    cdp.events.clear()
+    nav = cdp.call("Page.navigate", {"url": url}, deadline=deadline)
+    if nav.get("errorText"):
+        raise RuntimeError(f"Navigation failed: {nav['errorText']}")
+    cdp.pump(max(1.0, min(8.0, deadline - time.monotonic() - 1.0)), stop_event="Page.loadEventFired", deadline=deadline)
+
+
+def _stay_local(cdp, deadline):
+    host = _eval(cdp, "location.hostname", deadline)
+    if not _is_loopback(host):
+        raise RuntimeError(f"the page left the local site for {host}; web_qa only inspects local pages")
+
+
+def _interact(cdp, clicks, hover, deadline):
+    """Click each selector in order, then rest the pointer on `hover`."""
+    for sel in clicks:
+        found = _eval(cdp, f"(() => {{ const el = document.querySelector({json.dumps(sel)}); if (!el) return false; el.scrollIntoView({{ block: 'center', behavior: 'instant' }}); el.click(); return true; }})()", deadline)
+        if not found:
+            raise RuntimeError(f"click: no element matches {sel}")
+        cdp.pump(0.25, deadline=deadline)
+        _stay_local(cdp, deadline)
+    if hover:
+        at = _eval(cdp, f"(() => {{ const el = document.querySelector({json.dumps(hover)}); if (!el) return null; el.scrollIntoView({{ block: 'nearest', behavior: 'instant' }}); const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()", deadline)
+        if not at:
+            raise RuntimeError(f"hover: no element matches {hover}")
+        cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": at[0], "y": at[1]}, deadline=deadline)
+        cdp.pump(0.25, deadline=deadline)
+
+
+def _rendered_fonts(cdp, selectors, deadline):
+    """Where the family on screen is not the one the CSS asked for."""
+    out, seen = [], set()
+    root = cdp.call("DOM.getDocument", {"depth": 0}, deadline=deadline)["root"]["nodeId"]
+    for sel in [*_FONT_PROBES, *selectors[:4]]:
+        try:
+            node = cdp.call("DOM.querySelector", {"nodeId": root, "selector": sel}, deadline=deadline).get("nodeId")
+            if not node:
+                continue
+            fonts = cdp.call("CSS.getPlatformFontsForNode", {"nodeId": node}, deadline=deadline).get("fonts") or []
+            asked = _eval(cdp, f"getComputedStyle(document.querySelector({json.dumps(sel)})).fontFamily", deadline) or ""
+        except RuntimeError:
+            continue  # an invalid selector is reported by the audit
+        first = asked.split(",")[0].strip().strip("\"'")
+        if not fonts or not first or first.lower() in _SYSTEM_FONTS or first.lower().startswith("ui-"):
+            continue
+        used = max(fonts, key=lambda f: f.get("glyphCount", 0))
+        name = used.get("familyName", "")
+        same = first.lower() in name.lower() or name.lower() in first.lower()
+        if used.get("isCustomFont") or same or (first, name) in seen:
+            continue
+        seen.add((first, name))
+        out.append(f'{sel} asks for "{first}" but renders in {name}')
+    return out
+
+
+def _capture(cdp, shot_dir, stem, w, full_page, deadline):
+    """One shot of the fold, or the whole page in readable parts.
+
+    A long page in one image is scaled down until its text is unreadable, so a
+    full-page capture is cut into at most MAX_PARTS stacked images.
+    """
+    clips, page_h, covered = [None], 0, 0
+    if full_page:
+        size = cdp.call("Page.getLayoutMetrics", deadline=deadline).get("cssContentSize") or {}
+        page_h, page_w = int(size.get("height") or 0), int(size.get("width") or w)
+        base = int(page_w * 1.25) if page_w > PHONE_MAX_WIDTH else 1200
+        part = max(base, min(2 * base, -(-page_h // MAX_PARTS)))
+        if page_h > base * 1.15:
+            clips = [{"x": 0, "y": y, "width": page_w, "height": min(part, page_h - y), "scale": 1} for y in range(0, page_h, part)][:MAX_PARTS]
+            covered = int(clips[-1]["y"] + clips[-1]["height"])
+        else:
+            covered = page_h
+    paths = []
+    for i, clip in enumerate(clips):
+        params = {"format": "png", "captureBeyondViewport": full_page}
+        if clip:
+            params["clip"] = clip
+        data = cdp.call("Page.captureScreenshot", params, deadline=deadline).get("data") or ""
+        if data:
+            out_file = shot_dir / f"{stem}_{i + 1}.png"
+            out_file.write_bytes(base64.b64decode(data))
+            paths.append(str(out_file))
+    return paths, page_h, covered
+
+
 def run(cfg):
     chrome = find_chrome()
     if not chrome:
@@ -439,6 +484,9 @@ def run(cfg):
     full_page = bool(cfg.get("full_page", False))
     take_shot = bool(cfg.get("screenshot", True))
     shot_dir = Path(cfg["shot_dir"])
+    clicks = cfg.get("click") or []
+    hover = cfg.get("hover") or ""
+    scheme = "dark" if cfg.get("color_scheme") == "dark" else "light"
 
     httpd = None
     proc = None
@@ -450,8 +498,7 @@ def run(cfg):
         else:
             nav_url = cfg["target"]
             u = urllib.parse.urlsplit(nav_url)
-            host = (u.hostname or "").lower()
-            if u.scheme not in ("http", "https") or not (host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")):
+            if u.scheme not in ("http", "https") or not _is_loopback(u.hostname):
                 return {"ok": False, "error": "web_qa only inspects loopback URLs or local workspace HTML files."}
 
         proc, port = _launch_chrome(chrome, user_dir, deadline)
@@ -461,47 +508,53 @@ def run(cfg):
         cdp.call("Runtime.enable", deadline=deadline)
         cdp.call("Network.enable", deadline=deadline)
 
+        cdp.call("DOM.enable", deadline=deadline)
+        cdp.call("CSS.enable", deadline=deadline)
+        # Pinned, so a run does not follow the machine's own light/dark setting.
+        cdp.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": scheme}]}, deadline=deadline)
+
         results = []
+        reported = set()
         for idx, vp in enumerate(viewports):
             w, h = int(vp[0]), int(vp[1])
-            cdp.events.clear()
+            phone = w <= PHONE_MAX_WIDTH
             cdp.call("Emulation.setDeviceMetricsOverride", {
-                "width": w, "height": h, "deviceScaleFactor": 1, "mobile": False,
+                "width": w, "height": h, "deviceScaleFactor": 2 if phone and not full_page else 1, "mobile": phone,
             }, deadline=deadline)
-            if idx == 0:
-                nav = cdp.call("Page.navigate", {"url": nav_url}, deadline=deadline)
-                if nav.get("errorText"):
-                    return {"ok": False, "error": f"Navigation failed: {nav['errorText']}"}
-                cdp.pump(max(1.0, min(8.0, deadline - time.monotonic() - 1.0)), stop_event="Page.loadEventFired", deadline=deadline)
-                if wait_s > 0:
-                    cdp.pump(wait_s, deadline=deadline)
-            else:
-                cdp.pump(min(wait_s, 0.35), deadline=deadline)
+            cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": phone, "maxTouchPoints": 5 if phone else 1}, deadline=deadline)
+            # Loaded afresh at each size: a page that measures itself on load,
+            # or was left open by a click, would otherwise show a stale state.
+            _navigate(cdp, nav_url, deadline)
+            if wait_s > 0:
+                cdp.pump(wait_s, deadline=deadline)
+            _stay_local(cdp, deadline)
+            if full_page:
+                _eval(cdp, _SCROLL_JS, deadline, wait=True)
+            _interact(cdp, clicks, "" if phone else hover, deadline)  # a phone has no hover
+            _eval(cdp, _SETTLE_JS, deadline, wait=True)
 
-            ev_expr = f"({_AUDIT_JS})({json.dumps(selectors)})"
-            eval_res = cdp.call("Runtime.evaluate", {"expression": ev_expr, "returnByValue": True}, deadline=deadline)
-            audit = (eval_res.get("result") or {}).get("value") or {}
-            c_err, c_warn, p_err, net_err = _collect_diagnostics(cdp.events)
+            opts = json.dumps({"selectors": selectors, "touch": phone})
+            audit = _eval(cdp, f"({cfg['audit_js']})({opts})", deadline) or {}
+            audit["fontFallbacks"] = _rendered_fonts(cdp, selectors, deadline)
+            shots, page_h, covered = _capture(cdp, shot_dir, f"vp_{idx}_{w}x{h}", w, full_page, deadline) if take_shot else ([], 0, 0)
 
-            shot_path = None
-            if take_shot:
-                shot_res = cdp.call("Page.captureScreenshot", {
-                    "format": "png", "captureBeyondViewport": full_page,
-                }, deadline=deadline)
-                b64_png = shot_res.get("data") or ""
-                if b64_png:
-                    out_file = shot_dir / f"vp_{idx}_{w}x{h}.png"
-                    out_file.write_bytes(base64.b64decode(b64_png))
-                    shot_path = str(out_file)
-
+            # The same page loads once per size; say each problem once.
+            fresh = []
+            for group in _collect_diagnostics(cdp.events):
+                fresh.append([x for x in dict.fromkeys(group) if x not in reported])
+                reported.update(group)
             results.append({
                 "viewport": f"{w}x{h}",
+                "phone": phone,
+                "colorScheme": scheme,
                 "audit": audit,
-                "consoleErrors": c_err,
-                "consoleWarnings": c_warn,
-                "pageErrors": p_err,
-                "failedRequests": net_err,
-                "screenshot": shot_path,
+                "consoleErrors": fresh[0],
+                "consoleWarnings": fresh[1],
+                "pageErrors": fresh[2],
+                "failedRequests": fresh[3],
+                "screenshots": shots,
+                "pageHeight": page_h,
+                "capturedHeight": covered,
             })
 
         return {"ok": True, "viewports": results}

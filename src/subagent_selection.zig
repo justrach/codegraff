@@ -376,6 +376,9 @@ test "defaultLadderModel: descends one rung per provider, bottom rung inherits" 
         try std.testing.expectEqualStrings("claude-sonnet-5-5", defaultLadderModel(mk(id, "claude-fable-5-2")).?);
         try std.testing.expectEqualStrings("claude-haiku-5-5", defaultLadderModel(mk(id, "claude-sonnet-5-5")).?);
         try std.testing.expect(defaultLadderModel(mk(id, "claude-haiku-5-5")) == null);
+        // A newer release of a rung's family descends from that rung (ADR 0422).
+        try std.testing.expectEqualStrings("claude-sonnet-5-6", defaultLadderModel(mk(id, "claude-opus-5-6")).?);
+        try std.testing.expectEqualStrings("claude-haiku-5-5", defaultLadderModel(mk(id, "claude-sonnet-5-6")).?);
     }
     try std.testing.expect(defaultLadderModel(mk("anthropic", "claude-opus-5")) == null);
     try std.testing.expect(defaultLadderModel(mk("anthropic", "claude-opus-4-8")) == null);

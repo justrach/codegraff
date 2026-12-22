@@ -18,6 +18,11 @@ The last shape streams its text, then a terminal error frame instead of a
 finish - a provider that died mid-response - so a case can prove the harness
 retries rather than trims or dies.
 
+Replies go out in the order the requests arrive. Background workers run beside
+the root, so their requests and the root's arrive in no fixed order; a reply
+with {"worker": "..."} is kept for the worker whose brief contains that text,
+and every request that is not such a worker's takes the other replies in order.
+
 Past the end of the script every call answers with `exhausted_text` (default
 "done"), so a run that takes more turns than the case scripted still ends
 instead of hanging.
@@ -50,6 +55,8 @@ class ScriptedModel:
         self.exhausted_text = exhausted_text
         self.requests: list[dict[str, Any]] = []
         self.request_headers: list[dict[str, str]] = []
+        self.fillers = 0  # requests answered with exhausted_text
+        self._taken: set[int] = set()  # indices handed out by a script with "worker" replies
         self._lock = threading.Lock()
         self._server: http.server.ThreadingHTTPServer | None = None
 
@@ -57,9 +64,23 @@ class ScriptedModel:
         with self._lock:
             self.requests.append(body)
             index = len(self.requests) - 1
+            if any("worker" in reply for reply in self.script):
+                index = self._routed(body)
             if index < len(self.script):
                 return self.script[index]
+            self.fillers += 1
         return {"text": self.exhausted_text}
+
+    def _routed(self, body: dict[str, Any]) -> int:
+        """The next unused reply kept for this request's worker, or for everyone else."""
+        first_user = next((m for m in body.get("messages", []) if m.get("role") == "user"), {})
+        brief = json.dumps(first_user)
+        own = [i for i, reply in enumerate(self.script) if "worker" in reply and reply["worker"] in brief]
+        for index in own or [i for i, reply in enumerate(self.script) if "worker" not in reply]:
+            if index not in self._taken:
+                self._taken.add(index)
+                return index
+        return len(self.script)
 
     def reply_for(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         """The reply to one request. Subclasses that answer by credential override this."""
