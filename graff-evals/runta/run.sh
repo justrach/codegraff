@@ -46,11 +46,28 @@ prepare_image() {
     collector_ready || install_fail "Runta output collection needs python3 with its standard library"
 }
 
+# The idle and handoff checks use lsof to distinguish a listening service
+# from a finite job. Keep a restricted image usable if this helper is absent.
+prepare_listener_check() {
+    have lsof && return 0
+    if have apt-get; then
+        export DEBIAN_FRONTEND=noninteractive
+        if ! apt-cache show lsof >/dev/null 2>&1; then
+            apt-get -qq -o Acquire::Retries=0 -o Acquire::http::Timeout=8 update || return 1
+        fi
+        apt-get -qq -o Acquire::Retries=0 -o Acquire::http::Timeout=8 install -y --no-install-recommends lsof || return 1
+    elif have apk; then
+        apk add --no-cache lsof || return 1
+    fi
+    have lsof
+}
+
 install_graff() {
     unset RUNTA_MODEL_API_KEY
     [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] ||
         install_fail "The pinned build requires Linux x86-64"
     prepare_image
+    prepare_listener_check || printf '%s\n' 'Optional lsof unavailable, some services may delay completion.' >&2
     mkdir -p "$ROOT/bin" || install_fail "Cannot create the bundle bin directory"
     tmp=$ROOT/bin/graff.download.$$
     trap 'rm -f "$tmp"' EXIT

@@ -37,7 +37,9 @@ def minimal_path(root):
     return tools
 
 
-def install(binary, cfg, *, corrupt=False, bootstrap=None, still_missing=False):
+def install(
+    binary, cfg, *, corrupt=False, bootstrap=None, still_missing=False, no_lsof=False
+):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         tools = minimal_path(root)
@@ -46,6 +48,8 @@ def install(binary, cfg, *, corrupt=False, bootstrap=None, still_missing=False):
         # Curl and a CA bundle are already available, even on Python-less images.
         if bootstrap:
             (tools / "python3").rename(root / "pending-python3")
+        elif not no_lsof:
+            (tools / "lsof").symlink_to(shutil.which("sh"))
         manager = tools / (bootstrap or "apt-get")
         manager.write_text(
             """#!/bin/sh
@@ -56,6 +60,7 @@ case "${0##*/} $* " in
     *) exit 0 ;;
 esac
 for pkg do
+    if [ "$pkg" = lsof ]; then exit 1; fi
     if [ "$pkg" = python3 ] && [ -n "$PENDING" ]; then
         mv "$PENDING" "${0%/*}/python3"
     fi
@@ -117,8 +122,11 @@ cat "$FIXTURE" > "$2"
         if bootstrap:
             assert packages.exists(), f"Missing Python did not trigger {bootstrap}"
             assert "python3" in packages.read_text().split()
-        else:
+        elif not no_lsof:
             assert not packages.exists(), "Healthy image should skip package setup"
+        if no_lsof or (bootstrap and not still_missing):
+            assert "lsof" in packages.read_text().split()
+            assert b"Optional lsof unavailable" in result.stderr
         if corrupt or still_missing:
             assert result.returncode and not exe.exists(), result.stderr[-600:]
             message = error.read_text()
@@ -500,6 +508,7 @@ def main():
     subprocess.run(["sh", "-n", "-c", cfg["install_cmd"]], check=True)
     subprocess.run(["sh", "-n", HERE / "run.sh"], check=True)
     install(binary, cfg)
+    install(binary, cfg, no_lsof=True)
     install(binary, cfg, corrupt=True)
     install(binary, cfg, bootstrap="apt-get")
     install(binary, cfg, bootstrap="apk")

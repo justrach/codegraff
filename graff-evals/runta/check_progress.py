@@ -8,6 +8,7 @@ from pathlib import Path
 import random
 import secrets
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -59,12 +60,33 @@ AUTO_PROMOTED = [
 NEED_INPUT = [
     dict(tool="yield_turn", arguments=dict(message="Please attach the missing input."))
 ]
+# Use a command outside the list of recognized servers. Only the listening
+# socket distinguishes it from a finite job. The fixture bounds its lifetime.
+LISTENER = [
+    dict(
+        tool="shell",
+        arguments=dict(
+            run_in_background=True,
+            command=(
+                "python3 -c 'import socket,time; s=socket.socket(); "
+                's.bind(("127.0.0.1",0)); s.listen(); '
+                'open("answer.txt","w").write("ready"); time.sleep(8)\''
+            ),
+        ),
+    ),
+    dict(tool="shell", arguments=dict(command="sleep 1; cat answer.txt")),
+    dict(text="The service is ready."),
+]
 
 
 def check_work(script, steps, requests, answer, calls):
     if script is NEED_INPUT:
         assert not answer.exists()
         assert calls == ["yield_turn"]
+    elif script is LISTENER:
+        assert calls == ["shell", "shell"]
+        assert answer.read_text() == "ready"
+        assert steps[-1]["message"] == script[-1]["text"]
     elif script is WAIT_FOR_JOB or script is AUTO_PROMOTED:
         assert calls == ["shell", "yield_turn"]
         assert answer.read_text() == "done\n"  # append exactly once
@@ -212,3 +234,5 @@ if __name__ == "__main__":
     trial(executable, NEED_INPUT, 2, "unfinished_work", "kimi-k3")
     trial(executable, WAIT_FOR_JOB, 0, "completed", "kimi-k3")
     trial(executable, AUTO_PROMOTED, 0, "completed", "kimi-k3")
+    if sys.platform == "linux" and shutil.which("lsof", path=os.defpath):
+        trial(executable, LISTENER, 0, "completed", "kimi-k3")

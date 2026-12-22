@@ -38,7 +38,10 @@ can cause exit 127 during collection even when Graff succeeds.
 The installer checks Python's standard library separately from the HTTPS
 download tools. It uses apt or apk to add missing dependencies. On images
 without package installation privileges, provide Python 3, CA certificates
-and either curl or wget. The sandbox needs no Git or Zig.
+and either curl or wget. The launcher also tries to install `lsof` so Graff
+can recognize listening services when a command has an unfamiliar name.
+If unavailable, setup continues with a warning. An unrecognized service
+can then hold the run open. The sandbox needs no Git or Zig.
 
 If the sandbox sets `SSL_CERT_FILE`, the launcher requires an absolute path
 to a readable, nonempty trust bundle. It passes this file to Graff as
