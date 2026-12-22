@@ -275,6 +275,7 @@ fn execToolInner(ctx: ToolCtx, call: ToolCall) !ToolOutput {
         if (run.stdout.len == 0 and run.stderr.len == 0) try aw.writer.writeAll(if (ok) "learning run completed" else "learning run failed without output");
         return .{ .text = try aw.toOwnedSlice(), .is_error = !ok };
     }
+    if (@import("fire_call.zig").isTool(call.name)) return @import("fire_call.zig").exec(ctx, call);
     if (shell_tool.isFamily(call.name)) return shell_tool.exec(ctx, call);
     if (std.mem.eql(u8, call.name, "webfetch")) {
         const url = strField(input, "url") orelse return missingArg(gpa, "url");

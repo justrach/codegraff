@@ -70,6 +70,7 @@ pub const gated_aliases = [_][]const u8{
 /// A name test only, independent of whether the gate is on, so the comptime
 /// catalog filter and the runtime refusal can share one list.
 pub fn isLocalTool(name: []const u8) bool {
+    if (@import("fire_call.zig").isTool(name)) return true;
     for (gated_tools) |tool| {
         if (std.mem.eql(u8, name, tool)) return true;
     }

@@ -101,6 +101,35 @@ skips unbudgeted credit services (hosted compaction, Jev and credit-backed
 `llm_query`). Other providers do not draw from this budget. After a credit
 or key limit, switching to an allowed metered API fallback requires confirmation.
 
+### Bundled Fire tools
+
+Stable and beta builds include native [Fire tools](https://github.com/justrach/firelang/tree/v0.0.3.11/examples/tools)
+for Linux, Windows and macOS on x64 and ARM64. On macOS the tools require
+version 13 or newer. No separate compiler or runtime download is required.
+
+With a verified kit, Graff offers `fgrep`, `ffd`, `fdu`, `fjq` and `fawk` as
+direct tools in the normal root session. Each takes literal arguments, e.g.
+`fawk` with `{"args":["{print $1}","rows.txt"]}`. They use the same approvals
+as shell commands but start the executable directly. Fire `fgrep` treats its
+pattern as a regex unless you pass `-F`. Lean mode omits these extra schemas.
+
+In shell commands, simple literal counts such as `grep -Fc TODO notes.txt`
+use `fgrep -F` in Graff's shell. Other standard commands keep their host meanings.
+Start a command with `ffd`, `fdu`, `fjq` or `fawk` to use the corresponding
+bundled tool. Use `"$GRAFF_FIRE_TOOLS/fgrep" -F TODO notes.txt` for an explicit
+literal search. This doesn't modify `PATH` or replace programs on disk.
+
+Set `GRAFF_FIRE_TOOLS=0` before launching Graff to disable the bundle.
+An existing value is left alone for explicit use. Normal `zig build` stays
+offline and unbundled. To include the pinned kit on Apple Silicon:
+
+```sh
+bundle=$(python3 scripts/release_fire.py aarch64-macos) && zig build -Dfire-bundle="$bundle"
+```
+
+For offline testing with a trusted local native archive, see the
+[Fire benchmarks](benchmarks/README.md#firelang-shell-tools-offline).
+
 ### Fullscreen terminal UI
 
 ```sh

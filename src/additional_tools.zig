@@ -116,6 +116,51 @@ pub fn isItem(m: Value) bool {
     return t == .string and std.mem.eql(u8, t.string, item_type);
 }
 
+/// Restoring a checkpoint can put a pruned announcement before its replacement.
+/// Only filter the wire copy. Standalone windows can have canonical items on
+/// both sides of the blob; never change them. A chained delta already has the
+/// prefix, so only seed it if the delta actually contains an announcement.
+pub fn writeResponsesInput(self: *Agent, s: *std.json.Stringify, from: usize) !void {
+    const messages = self.messages.items;
+    const wake = @import("session_wake.zig");
+    const dedup = !self.sub and active(self.provider) and self.compaction_window.canonical_blob == null;
+    var replay: Replay = .{};
+    var seeded = false;
+    for (messages[from..]) |m| {
+        if (!dedup or !isItem(m)) {
+            try wake.writeResponsesInput(s, m, self.provider.id, self.provider.model);
+            continue;
+        }
+        if (!seeded) {
+            for (messages[0..from]) |prior| _ = try replay.filter(self.scratchAlloc(), prior, true);
+            seeded = true;
+        }
+        const item = try replay.filter(self.scratchAlloc(), m, false) orelse continue;
+        try wake.writeResponsesInput(s, item, self.provider.id, self.provider.model);
+    }
+}
+
+const Replay = struct {
+    seen: std.StringHashMapUnmanaged(void) = .empty,
+
+    pub fn filter(self: *Replay, arena: Allocator, m: Value, preserve: bool) !?Value {
+        if (!isItem(m)) return m;
+        const tools = m.object.get("tools") orelse return m;
+        if (tools != .array) return m;
+        var kept = std.json.Array.init(arena);
+        for (tools.array.items) |tool| {
+            const name = toolName(tool);
+            if (name.len != 0 and (try self.seen.getOrPut(arena, name)).found_existing) continue;
+            if (!preserve) try kept.append(tool);
+        }
+        if (preserve or kept.items.len == tools.array.items.len) return m;
+        if (kept.items.len == 0) return null;
+        var copy = try m.object.clone(arena);
+        try copy.put(arena, "tools", .{ .array = kept });
+        return .{ .object = copy };
+    }
+};
+
 fn announced(arena: Allocator, messages: []const Value, name: []const u8) bool {
     for (messages) |m| if (isItem(m)) {
         if (m.object.get("tools")) |list| if (list == .array) {

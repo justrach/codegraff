@@ -73,6 +73,61 @@ test "ChatGPT plan: a tool load leaves tools byte-identical and adds one additio
     try std.testing.expectEqual(@as(usize, 1), items(agent.messages.items));
 }
 
+test "server compaction: loaded schemas survive a prune and replay only once after expansion" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const saved_fold = native_fold.enabled;
+    const saved_stable = mcp_schema_gate.g_stable_catalog;
+    defer {
+        native_fold.enabled = saved_fold;
+        mcp_schema_gate.g_stable_catalog = saved_stable;
+        native_fold.clearLoadedSession();
+    }
+    native_fold.enabled = true;
+    mcp_schema_gate.g_stable_catalog = true;
+    native_fold.clearLoadedSession();
+    native_fold.markLoaded("workflow");
+    var agent = try testAgentFor(a, "chatgpt-new", .responses, "gpt-6-astra");
+    agent.session_name = "";
+    agent.invalidateRootTools();
+    try agent.ensureRootTools(.responses);
+    additional_tools.sync(&agent);
+    const original = agent.messages.items[agent.messages.items.len - 1];
+    try agent.messages.append(try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{"type":"compaction","encrypted_content":"state"}
+    , .{}));
+    try std.testing.expect(@import("agent_server_compact.zig").pruneIf(&agent, true));
+    native_fold.markLoaded("todo_read");
+    agent.invalidateRootTools();
+    try agent.ensureRootTools(.responses);
+    additional_tools.sync(&agent);
+    additional_tools.sync(&agent);
+    const pruned = try agent.buildBody(agent.tools_responses, false, true, true);
+    defer std.testing.allocator.free(pruned);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, pruned, "\"name\":\"workflow\""));
+    // Expanding the checkpoint brings back the first announcement alongside
+    // a later one containing both the old and a newly loaded tool.
+    agent.messages.items[0] = original;
+    additional_tools.sync(&agent);
+    const replay = try agent.buildBody(agent.tools_responses, false, true, true);
+    defer std.testing.allocator.free(replay);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, replay, "\"name\":\"workflow\""));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, replay, "\"name\":\"todo_read\""));
+    try std.testing.expectEqualStrings(toolsOf(pruned), toolsOf(replay));
+    try std.testing.expectEqual(@as(usize, 2), items(agent.messages.items)); // exact history remains recoverable
+
+    // Standalone output can include retained announcements on BOTH sides
+    // of a blob. Neither one may be changed, even where the names overlap.
+    agent.messages.items[1] = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{"type":"compaction","encrypted_content":"canonical"}
+    , .{});
+    agent.compaction_window = try @import("compaction_window.zig").State.canonical(a, agent.messages.items);
+    const canonical = try agent.buildBody(agent.tools_responses, false, true, true);
+    defer std.testing.allocator.free(canonical);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, canonical, "\"name\":\"workflow\""));
+}
+
 test "ChatGPT plan: a pruned item is announced again; other routes drop the items" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

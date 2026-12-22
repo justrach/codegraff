@@ -78,29 +78,29 @@ When graff creates a worktree (task workspaces, `-w`, auto-isolate
 session trees, the workspace tool's `create`, isolated subagents and
 workflows, experiment pools) and the new tree has a `build.zig` at its
 root, `.zig-cache` is git-ignored there and does not exist yet, graff
-creates `<tree>/.zig-cache` as a symlink to
-`<main checkout>/.graff/zig-cache-shared`. That directory is under graff's
-ignored state directory, outside every linked worktree. Zig's local cache
-is content-addressed and lock-protected, so trees can share it; `zig-out`
-stays per tree, and nothing else (Rust `target/` included) is shared.
-Existing trees are not converted; Windows is skipped silently.
-"Ignored" is asked of the path while it does not exist, so as a
-non-directory: a `.zig-cache/` pattern (trailing slash) ignores a
-directory but not a symlink, and the link would show as untracked. Such
-repositories get no link; they must ignore `.zig-cache` without the
-trailing slash to share the cache. graff's own `.gitignore` now does.
+creates a real `<tree>/.zig-cache` directory. Only `c/`, `h/`, `o/` and
+`z/` link to matching real directories under
+`<main checkout>/.graff/zig-cache-shared`. Zig 0.17 needs the cached build
+configuration (`c/`) alongside the other reusable artifacts. Linking the
+whole root would place `std.testing.tmpDir` (`.zig-cache/tmp`) outside the
+worktree and correctly trigger symlink confinement (#2049, #1748). Scratch,
+unknown cache entries and `zig-out` stay local. Existing trees are not
+converted; Windows is skipped silently. Eligibility is unchanged: git must
+ignore `.zig-cache` even when absent, so a trailing-slash-only pattern
+does not opt a repository into sharing.
 `GRAFF_SHARED_ZIG_CACHE=off` turns off only this part. An isolated
 subagent's tree is linked before its warm caches are seeded, so the
 `.zig-cache` clone is skipped for it.
 
-The sweep never deletes through the link and leaves the link in place.
-The shared directory has its own bound, applied after the trees are
-swept: its contents are deleted, and the directory kept so no link ever
-dangles, when every worktree whose `.zig-cache` links to it is idle by
-the rules above (no live or unverifiable owner, nothing modified within
-N days) and nothing in the cache (its top two levels) changed within N
-days. There is no size cap: a cache in use is never emptied under a
-build.
+In a linked cache the worktree sweep reclaims only the real local `tmp/`
+under the verified cache root, leaving the links in place. It never deletes
+through a link. The shared cache has its own bound, applied after the trees
+are swept: the artifact directories are emptied in place, never leaving
+dangling links, when every worktree with even one artifact link or a legacy
+whole-cache link is idle by the rules above (no live or unverifiable owner,
+nothing modified within N days) and nothing in the cache (its top two
+levels) changed within N days. There is no size cap: a cache in use is
+never emptied under a build.
 
 ## Consequences
 

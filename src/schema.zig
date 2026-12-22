@@ -282,7 +282,9 @@ pub fn effectiveRootSpecs(arena: Allocator) ![]const ToolSpec {
     else
         (if (learn_store.active_agent_loaded) &root_specs_without_clock else &root_specs_without_optional);
     // Optionals before #330 (optional ≠ exempt); lean + licensed surface filter chain inside assembleRoot.
-    const with_rlm = try rlm.maybeAppend(ToolSpec, arena, try tool_gates.assembleRoot(ToolSpec, arena, chosen, &optional_specs));
+    const fire = @import("fire_call.zig");
+    const optional: []const ToolSpec = if (fire.available()) &(optional_specs ++ fire.specs) else &optional_specs;
+    const with_rlm = try rlm.maybeAppend(ToolSpec, arena, try tool_gates.assembleRoot(ToolSpec, arena, chosen, optional));
     return @import("orchestrator_mode.zig").maybeAppendSpecs(ToolSpec, arena, with_rlm);
 }
 
@@ -473,7 +475,7 @@ pub fn emitSchema(w: *Io.Writer) !void {
     try s.objectField("tools");
     try s.beginArray();
     // Optionals + rlm: SDK dump is unconditional (#352, #868).
-    for (root_specs ++ optional_specs ++ [_]ToolSpec{ @import("lsp.zig").spec, @import("python_repl.zig").spec, @import("web_qa.zig").spec, .{ .name = rlm.tool_name, .desc = rlm.tool_desc, .schema = rlm.tool_schema } }) |t| {
+    for (root_specs ++ optional_specs ++ @import("fire_call.zig").specs ++ [_]ToolSpec{ @import("lsp.zig").spec, @import("python_repl.zig").spec, @import("web_qa.zig").spec, .{ .name = rlm.tool_name, .desc = rlm.tool_desc, .schema = rlm.tool_schema } }) |t| {
         try s.beginObject();
         try s.objectField("name");
         try s.write(t.name);

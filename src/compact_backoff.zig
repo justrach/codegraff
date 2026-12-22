@@ -16,7 +16,30 @@ pub const Backoff = struct {
     rewrites: u32 = 0, // compaction generation (history_rewrites) at the previous step
     steps: u32 = std.math.maxInt(u32), // model steps since the last compaction, all over the line; max once one was under
     resume_at: u64 = 0, // context that ends the hold; 0 when not holding
+    server_base: u64 = 0, // a fresh provider count, not a reset, proves relief
+    pending_blob: bool = false, // automatic output awaiting a safe prune
 };
+
+/// Arm before building the first request from a new server window. At this
+/// point both meter anchors are about to reset. Reusing the ordinary line
+/// until the next step would let that very request compact again.
+pub fn serverCompacted(b: *Backoff, rewrites: u32, base: u64, window: u64, before: u64) void {
+    b.* = .{ .rewrites = rewrites };
+    if (base == 0) return;
+    b.server_base = base;
+    b.resume_at = @max(base, before) +| @max(window / 20, 1);
+}
+
+/// A real post-compaction usage sample with a growth interval of headroom
+/// releases the hold. Ignore absent usage and small oscillations at the line.
+pub fn reported(b: *Backoff, tokens: u64, window: u64) void {
+    if (b.server_base == 0 or tokens == 0) return;
+    const margin = @max(@min(window / 20, b.server_base / 2), 1);
+    if (tokens > b.server_base -| margin) return;
+    b.server_base = 0;
+    b.resume_at = 0;
+    b.steps = std.math.maxInt(u32);
+}
 
 pub const Gate = enum { compact, hold, hold_started };
 
@@ -24,10 +47,14 @@ pub const Gate = enum { compact, hold, hold_started };
 /// past the compaction point.
 pub fn step(b: *Backoff, rewrites: u32, over: bool) void {
     if (rewrites != b.rewrites) {
+        if (b.server_base != 0) {
+            b.server_base = 0;
+            b.resume_at = 0;
+        }
         b.rewrites = rewrites;
         b.steps = 0;
     } else b.steps +|= 1;
-    if (over) return;
+    if (over or b.server_base != 0) return;
     // Real room: the compaction worked. step() first sees a compaction at the
     // step after it ran, so without this a step under the line followed by
     // one over it read as "rewritten the step before" and held.
@@ -40,6 +67,9 @@ pub fn step(b: *Backoff, rewrites: u32, over: bool) void {
 /// that did bought room, so the next crossing compacts even when it is the
 /// very next step (a large tool batch right after a prune or a cut).
 pub fn compacted(b: *Backoff, rewrites: u32, still_over: bool) void {
+    // The server path already recorded this generation before resetting the meter.
+    if (b.server_base != 0 and rewrites == b.rewrites) return;
+    b.server_base = 0;
     b.rewrites = rewrites;
     if (still_over) {
         b.steps = 0;
@@ -51,13 +81,10 @@ pub fn compacted(b: *Backoff, rewrites: u32, still_over: bool) void {
 
 /// The pre-send gate found `context` over the compaction point.
 pub fn gate(b: *Backoff, context: u64, window: u64, near_limit: bool) Gate {
-    if (near_limit) {
+    if (near_limit or b.resume_at != 0) {
+        if (!near_limit and context < b.resume_at) return .hold;
         b.resume_at = 0;
-        return .compact;
-    }
-    if (b.resume_at != 0) {
-        if (context < b.resume_at) return .hold;
-        b.resume_at = 0;
+        b.server_base = 0;
         return .compact;
     }
     // Compacted this step or the one before, and never under the line since.
@@ -145,4 +172,30 @@ test "a compaction the gate saw get under the line does not hold an immediate cr
     compacted(&b, 2, true);
     step(&b, 2, true);
     try std.testing.expectEqual(Gate.hold_started, gate(&b, 70_000, window, false));
+}
+
+test "server compaction: an oscillating meter never rearms before growth, real relief or the wall" {
+    const base = 400_000;
+    const window = 500_000;
+    var b: Backoff = .{};
+    serverCompacted(&b, 1, base, window, base + 1000);
+    for (0..28) |i| {
+        const sample: u64 = switch (i % 4) {
+            0 => 0, // no provider count after a reset
+            1 => base - 1000,
+            else => base + i * 100,
+        };
+        reported(&b, sample, window);
+        step(&b, 1, sample >= base);
+        if (sample >= base) try std.testing.expectEqual(Gate.hold, gate(&b, sample, window, false));
+        try std.testing.expectEqual(@as(u64, 426_000), threshold(b, base, window));
+    }
+    try std.testing.expectEqual(Gate.compact, gate(&b, 426_000, window, false));
+    serverCompacted(&b, 2, base, window, 426_000);
+    reported(&b, 200_000, window);
+    step(&b, 2, true); // a new large batch can immediately cross again
+    try std.testing.expectEqual(Gate.compact, gate(&b, base, window, false));
+    serverCompacted(&b, 3, base, window, 470_000);
+    try std.testing.expectEqual(@as(u64, 475_000), threshold(b, base, window));
+    try std.testing.expectEqual(Gate.compact, gate(&b, 475_000, window, true));
 }

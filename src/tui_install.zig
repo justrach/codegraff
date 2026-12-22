@@ -74,7 +74,10 @@ fn decompress(a: Allocator, archive: []const u8) ![]u8 {
     return tar;
 }
 
-fn checkDirectory(dir: Dir, forbidden_mode: u16) !void {
+pub fn checkDirectory(dir: Dir, forbidden_mode: u16) !void {
+    // The Fire kit also uses this walk on Windows, where new directories
+    // inherit the user profile ACL rather than POSIX mode bits.
+    if (builtin.os.tag == .windows) return;
     // Directory handles are the authority for writes. A group-/world-writable
     // ancestor within HOME could let a different user replace a verified path.
     const owner = std.c.geteuid();
@@ -98,17 +101,17 @@ fn checkDirectory(dir: Dir, forbidden_mode: u16) !void {
     if (mode & (forbidden_mode | 0o7000) != 0 or mode & dir_mode != dir_mode) return error.InsecureTuiCache;
 }
 
-fn openPrivate(io: Io, parent: Dir, name: []const u8, forbidden_mode: u16) !Dir {
+pub fn openPrivate(io: Io, parent: Dir, name: []const u8, forbidden_mode: u16) !Dir {
     const dir = try parent.openDir(io, name, .{ .follow_symlinks = false });
     errdefer dir.close(io);
     try checkDirectory(dir, forbidden_mode);
     return dir;
 }
 
-fn openOrCreate(io: Io, parent: Dir, name: []const u8, forbidden_mode: u16) !Dir {
+pub fn openOrCreate(io: Io, parent: Dir, name: []const u8, forbidden_mode: u16) !Dir {
     return openPrivate(io, parent, name, forbidden_mode) catch |err| switch (err) {
         error.FileNotFound => blk: {
-            parent.createDir(io, name, .fromMode(dir_mode)) catch |create_err| switch (create_err) {
+            parent.createDir(io, name, if (builtin.os.tag == .windows) .default_dir else .fromMode(dir_mode)) catch |create_err| switch (create_err) {
                 error.PathAlreadyExists => {},
                 else => return create_err,
             };

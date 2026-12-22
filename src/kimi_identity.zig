@@ -110,7 +110,7 @@ fn windowsRelease(buf: []u8) []const u8 {
     }) catch "unknown";
 }
 
-fn readMacosProduct(buf: []u8) ?[]const u8 {
+pub fn readMacosProduct(buf: []u8) ?[]const u8 {
     if (comptime builtin.os.tag != .macos) return null;
     const sysctlbyname = struct {
         extern "c" fn sysctlbyname(name: [*:0]const u8, oldp: ?*anyopaque, oldlenp: ?*usize, newp: ?*anyopaque, newlen: usize) c_int;

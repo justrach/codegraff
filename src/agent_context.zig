@@ -464,6 +464,8 @@ pub fn recordUsageResponses(self: *Agent, response: std.json.ObjectMap, req_body
     const raw_total_tokens = usageInt(u, "total_tokens");
     const total_tokens = @max(raw_total_tokens, in_tokens +| out_tokens);
     if (total_tokens > 0) {
+        if (in_tokens > 0 or raw_total_tokens > 0)
+            @import("compact_backoff.zig").reported(&self.compact_backoff, @intCast(total_tokens), self.provider.context);
         if (self.codex_prev_id != null)
             floorContextTokens(self, @intCast(total_tokens))
         else

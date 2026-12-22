@@ -10,6 +10,53 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.116
+
+### Workers look at the pages they build
+
+- A worker asked to build or restyle a web page can now render it with `web_qa` and is pointed at the design skill. Before, only the main agent could look at a page.
+- `web_qa` shows phone layouts as a phone would, captures long pages in readable parts, renders in light or dark, and can click or hover before the screenshot. A click needs the same approval as any other action.
+- The page report now names low contrast, missing fonts, clipped text, crowded tap targets and skipped heading levels.
+- The bundled design skill asks for a direction before markup, lists the defaults that make a page look generated, and ends in a render and fix loop.
+- `web_qa` works on Linux as root and in containers, where Chrome used to exit at once. Chrome still starts with its sandbox and goes without only when the machine gives it none; the report says when that happened. Browsers installed by newer Playwright versions are found too.
+
+### Models
+
+- Add `claude-opus-5-6` and `claude-sonnet-5-6`. The default is unchanged.
+- Correct the cached-input price of `claude-sonnet-5-5`.
+
+### Fixes
+
+- The main agent again keeps an issue report local when the duplicate search fails, never reopens a rejected, withdrawn or out-of-scope issue, asks for fresh evidence before reopening, and reports the final state it verified.
+- A plain `-p` run says on stderr that it is waiting to retry instead of printing nothing.
+
+### Checks
+
+- CI runs every scripted behavior case, and renders a page in a real browser as a user and as root.
+
+## v0.302.74.115
+
+### Keep long sessions on task
+
+- Supported subscriptions now use a 500,000-token context window instead of the legacy 270,000-token cap. Automatic compaction starts at 400,000 tokens by default. Smaller advertised limits still apply.
+- Automatic compaction keeps the active request visible. Resetting the context meter no longer triggers another compaction before the next reply can report usage.
+- Restoring a checkpoint keeps loaded tools available without repeating overlapping definitions in the next request.
+
+## v0.302.74.114
+
+### Call bundled Fire tools by name
+
+- Graff now lists `fgrep`, `ffd`, `fdu`, `fjq` and `fawk` in the default tool catalog when the bundled kit verifies. Each takes an array of literal arguments, so a call like `fawk` with `{"args":["{print $1}","rows.txt"]}` needs no shell quoting.
+- Direct calls follow shell approvals, policies and hooks. Lean mode omits these tools. Set `GRAFF_FIRE_TOOLS=0` to disable the bundled kit.
+
+## v0.302.74.113
+
+### Native Fire tools, clearer login errors and local test scratch
+
+- Graff bundles Fire v0.0.3.11 on macOS, Linux and Windows for x64 and ARM64. Simple single-file literal counts can use the bundled `fgrep`. Call `ffd`, `fdu`, `fjq` or `fawk` directly in Graff’s shell. The tools require macOS 13 or newer on Mac. Set `GRAFF_FIRE_TOOLS=0` to opt out. System commands and `PATH` stay unchanged.
+- `graff mcp login` reports the failed OAuth phase and HTTP status without printing response bodies or credentials. It explains when a pre-registered client is needed (#2048).
+- New worktrees share reusable Zig build artifacts while keeping test scratch inside the checkout. Path confinement stays in effect (#2049).
+
 ## v0.302.74.112
 
 ### Clearer credit usage and spending controls

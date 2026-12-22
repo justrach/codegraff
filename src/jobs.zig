@@ -295,6 +295,7 @@ pub fn shellArgv(cmd: []const u8) [3][]const u8 { // /bin/sh -c, or Git Bash / c
 }
 
 pub const SpawnOpts = struct {
+    invocation: ?[]const u8 = null, // executable spelling only; retain the approved command as the job's identity
     cwd: ?[]const u8 = null,
     stream: ?process_runner.StreamFn = null,
     stream_ctx: ?*anyopaque = null,
@@ -313,10 +314,10 @@ pub fn spawnJobOpts(gpa: Allocator, io: Io, cmd: []const u8, opts: SpawnOpts) !*
     const id = try @import("shell_identity.zig").forJob(io);
     var setup: ?job_capture.Setup = null; // best-effort: pipes without it
     if (comptime job_capture.enabled) {
-        if (opts.session.len > 0 and !opts.persistent) setup = job_capture.prepare(io, gpa, id, cmd);
+        if (opts.session.len > 0 and !opts.persistent) setup = job_capture.prepare(io, gpa, id, opts.invocation orelse cmd);
     }
     const windows_shell = @import("windows_shell.zig");
-    var prep = windows_shell.prepare(gpa, io, cmd);
+    var prep = windows_shell.prepare(gpa, io, opts.invocation orelse cmd);
     errdefer prep.cleanup(gpa, io);
     const argv: []const []const u8 = if (setup) |*s| &s.argv else prep.argv();
     var child = std.process.spawn(io, .{

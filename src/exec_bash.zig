@@ -340,7 +340,7 @@ test "persistent start text parks the server and forbids polling" {
     try std.testing.expect(std.mem.indexOf(u8, text, "omit wait_ms") == null);
 }
 
-fn formatCapped(gpa: Allocator, cmd: []const u8, run: jobs.CappedRun) !ToolOutput {
+pub fn formatCapped(gpa: Allocator, cmd: []const u8, run: jobs.CappedRun) !ToolOutput {
     const exit_code: ?u8 = switch (run.term) {
         .exited => |code| code,
         else => null,
@@ -357,7 +357,7 @@ fn formatCapped(gpa: Allocator, cmd: []const u8, run: jobs.CappedRun) !ToolOutpu
         try w.writeAll("\n[cancelled by user; local process group killed]\n");
         try w.writeAll(cancel_hint);
     } else if (run.timed_out) {
-        try w.print("\n[timed out after {d}s and was killed — too long for a subagent. Don't retry as-is: scope it to specific paths or globs instead of scanning the whole directory, or report back what you need run.]", .{subagent_deadline_ms / 1000});
+        try w.print("\n[timed out after {d}s and was killed. Don't retry as-is: scope it to specific paths or globs instead of scanning the whole directory, or report back what you need run.]", .{subagent_deadline_ms / 1000});
     } else if (exit_code) |code| {
         if (code != 0) {
             if (run.stdout_truncated or run.stderr_truncated) {
@@ -458,9 +458,13 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
     const ro = @import("readonly_sandbox.zig");
     // #2009: a plan-phase command the read-only list does not know runs under the sandbox.
     const plan_sandboxed = !ctx.from_sub and ro.planAdmits(input);
+    // Keep approval, audit, job and sandbox identities on the requested command.
+    const fire = if (ctx.read_only_shell or plan_sandboxed) null else @import("fire_tools.zig").select(gpa, io, ctx.agent_cwd, cmd);
+    defer if (fire) |s| gpa.free(s);
     if (bg or (!ctx.from_sub and !plan_sandboxed)) {
         var live = exec_bash_stream.Ctx{ .io = io };
         const job = jobs.spawnJobOpts(gpa, io, cmd, .{
+            .invocation = fire,
             .cwd = ctx.agent_cwd,
             .stream = if (!ctx.from_sub and !bg) exec_bash_stream.emit else null,
             .stream_ctx = if (!ctx.from_sub and !bg) &live else null,
@@ -511,7 +515,7 @@ fn execUnchecked(ctx: ToolCtx, call: tools.ToolCall) !ToolOutput {
             },
         };
     }
-    var prep = @import("windows_shell.zig").prepare(gpa, io, cmd);
+    var prep = @import("windows_shell.zig").prepare(gpa, io, fire orelse cmd);
     defer prep.cleanup(gpa, io);
     const sh = prep.argv();
     // ADR 0232: a read-only child's command runs under the sandbox; with none, only the allowlist runs.

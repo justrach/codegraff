@@ -1,7 +1,46 @@
 const std = @import("std");
 const oauth = @import("mcp_oauth.zig");
+const Http = @import("mcp_oauth_http.zig");
 
 const Io = std.Io;
+
+test "MCP OAuth HTTP failures report only phase and status, even across discovery fallbacks" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var http: Http = .{ .io = std.testing.io, .gpa = std.testing.allocator, .arena = arena_state.allocator() };
+    const cases = [_]struct { phase: Http.Phase, status: std.http.Status, expected: []const u8 }{
+        .{ .phase = .@"resource metadata", .status = .not_found, .expected = "resource metadata (HTTP 404)" },
+        .{ .phase = .@"authorization metadata", .status = .forbidden, .expected = "authorization metadata (HTTP 403)" },
+        .{ .phase = .@"client registration", .status = .conflict, .expected = "client registration (HTTP 409)" },
+        .{ .phase = .@"token exchange", .status = .unauthorized, .expected = "token exchange (HTTP 401)" },
+    };
+    for (cases) |case| {
+        // Even a non-JSON upstream error must not obscure the status or leak its content.
+        const body = "https://private.invalid/?client_secret=private-token\r\nAuthorization: Bearer private-token";
+        try std.testing.expectError(error.OAuthHttpFailure, http.decode(case.phase, case.status, body));
+        var output: Io.Writer.Allocating = .init(http.arena);
+        try http.printFailure(&output.writer, error.OAuthHttpFailure, false);
+        const text = output.writer.buffered();
+        try std.testing.expect(std.mem.indexOf(u8, text, case.expected) != null);
+        for ([_][]const u8{ "https://", "private", "client_secret", "Authorization", "Bearer" }) |marker|
+            try std.testing.expect(std.mem.indexOf(u8, text, marker) == null);
+    }
+    _ = try http.decode(.@"authorization metadata", .ok, "{}");
+    try std.testing.expect(http.failure == null);
+}
+
+test "MCP OAuth method hints distinguish public and configured confidential clients" {
+    var http: Http = .{ .io = std.testing.io, .gpa = std.testing.allocator, .arena = std.testing.allocator };
+    try std.testing.expectError(error.OAuthHttpFailure, http.decode(.@"authorization metadata", .not_found, ""));
+    for ([_]bool{ false, true }) |confidential| {
+        var buf: [512]u8 = undefined;
+        var out: Io.Writer = .fixed(&buf);
+        try http.printFailure(&out, error.UnsupportedTokenAuthenticationMethod, confidential);
+        try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "HTTP 404") == null);
+        try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "client_secret_post") != null);
+        try std.testing.expectEqual(!confidential, std.mem.indexOf(u8, out.buffered(), "pre-registered OAuth client") != null);
+    }
+}
 
 fn jsonObject(body: []const u8, arena: std.mem.Allocator) !std.json.ObjectMap {
     const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{ .allocate = .alloc_always });

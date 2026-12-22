@@ -47,3 +47,13 @@ matched by words, so an unusual phrasing misses the grant and a mention of HTML
 can trigger it; both are cheap. Default models are unchanged. Contrast uses the
 WCAG 2 formula on flat colors only. Revisit the word lists if children gain the
 root's skill catalog.
+
+## Amendment (2026-12-23)
+
+Chrome will not start with its sandbox as root, or where user namespaces are
+off. Most containers are one or both, so `web_qa` failed there. The driver still
+starts Chrome with the sandbox. Only when Chrome exits saying it has none does
+the driver start it once more with `--no-sandbox`, and the report says so. Any
+other early exit is an error, not a retry. Always passing the flag was rejected:
+it would drop the sandbox on machines that have one. CI runs
+`scripts/test-web-qa-chrome.py` against a real browser as a user and as root.

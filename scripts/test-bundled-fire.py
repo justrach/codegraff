@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Exercise native Fire selection or host fallback via a loopback model (macOS/Linux)."""
+import argparse
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+import release_fire
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'benchmarks'))
+from fire_graff import ScriptedModel, shell, trial
+
+
+def check(binary, work, server, env, bundled):
+    def run(command, **extra):
+        [(text, failed, _)] = trial(binary, work, dict(env, **extra), server, [shell(command)])
+        if failed:
+            raise ValueError(f'{command}: {text[:200]}')
+        return text.strip()
+
+    def advertised():
+        return {t['function']['name'] for t in server.requests[0]['tools']} & set(release_fire.TOOLS)
+
+    def direct(name, *args, **extra):
+        call = {'tool': name, 'arguments': {'args': list(args)}}
+        [(text, failed, _)] = trial(binary, work, dict(env, **extra), server, [call])
+        return text.strip(), failed
+
+    # A PATH sentinel distinguishes automatic selection from accidental success
+    # using the host. Don't rely on having any Fire or system utilities installed.
+    command = 'grep -Fc apple rows.txt'
+    (work / 'rows.txt').write_text('apple apple\npear\napple\n')
+    (work / 'data.json').write_text('{"name":"apple"}\n')
+    (work / 'fruit').mkdir()
+    (work / 'fruit/rows.txt').write_text('apple\n')
+    (work / 'bin').mkdir()
+    host = work / 'bin/grep'
+    host.write_text('#!/bin/sh\necho host\n')
+    host.chmod(0o700)
+    assert run(command, GRAFF_FIRE_TOOLS='0') == 'host'
+    assert not advertised()
+    assert direct('fawk', 'BEGIN {print 42}', GRAFF_FIRE_TOOLS='0')[1]
+    assert not (work / '.harness/fire-tools').exists()
+    if not bundled:
+        assert run(command) == 'host'
+        assert not advertised()
+        assert not (work / '.harness/fire-tools').exists()
+        print('Fire: release without a native pin kept the host command')
+        return
+    assert run(command) == '2', 'literal count was not routed to the bundled kit'
+    assert advertised() == set(release_fire.TOOLS), 'missing direct Fire tools'
+    assert direct('fawk', '{print $1}', 'rows.txt') == ('apple\npear\napple', False)
+    assert direct('fjq', '-r', '.name', 'data.json') == ('apple', False)
+    assert direct('ffd', 'rows', 'fruit') == ('fruit/rows.txt', False)
+    size, failed = direct('fdu', 'fruit')
+    assert not failed and 'fruit' in size
+    literal = "it's $(echo literal); *.txt"
+    (work / 'file with spaces').write_text(literal + '\n')
+    assert direct('fgrep', '-F', literal, 'file with spaces') == (literal, False)
+    assert direct('fgrep', '-c', 'missing', 'rows.txt')[1]
+    assert direct('fawk', 1)[1]
+    assert direct('fawk', 'BEGIN {print 42}', GRAFF_NO_LOCAL_TOOLS='1')[1]
+    assert not advertised()
+    settings = work / '.harness/settings.json'
+    settings.write_text(json.dumps({'hooks': {'pre_tool': [{
+        'match': 'shell', 'command': 'echo fire-denied >&2; exit 2',
+    }]}}))
+    denied, failed = direct('fawk', 'BEGIN {print 42}')
+    assert failed and 'fire-denied' in denied
+    settings.write_text(json.dumps({'policies': [{
+        'action': 'tool.use', 'resource': 'shell', 'effect': 'deny',
+    }]}))
+    list(trial(binary, work, env, server, []))
+    assert not advertised()
+    settings.unlink()
+    (work / 'dots.txt').write_text('a.b\naxb\n')
+    assert run('grep -Fc a.b dots.txt') == '1', 'native fgrep requires -F for literal counts'
+    [kit] = (work / '.harness/fire-tools').iterdir()
+    assert {path.name for path in kit.iterdir()} == {*release_fire.TOOLS, 'LICENSE', 'VERSION', 'SHA256SUMS'}
+    assert run('grep -c apple rows.txt') == 'host'
+    assert run(command + ' | cat') == 'host'
+    assert run(command, GRAFF_FIRE_TOOLS='/explicit') == 'host'
+    assert run('fjq -r .name data.json') == 'apple'
+    assert run("fawk '{print $1}' rows.txt") == 'apple\npear\napple'
+    assert 'rows.txt' in run('ffd rows fruit')
+    assert 'fruit' in run('fdu fruit')
+    # A tampered executable must neither run nor be overwritten in place.
+    bad = kit / 'fgrep'
+    bad.unlink()
+    bad.write_text('#!/bin/sh\necho unexpected\n')
+    bad.chmod(0o700)
+    assert run(command) == 'host'
+    assert not advertised()
+    assert direct('fgrep', 'apple', 'rows.txt')[1]
+    assert 'unexpected' in bad.read_text()
+    print('Fire: direct calls, shell selection, permissions, fallback and tamper rejection passed')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary', type=Path)
+    parser.add_argument('--release-target', choices=release_fire.TARGETS,
+                        help='expect host tools for a release target without a native pin')
+    args = parser.parse_args()
+    bundled = args.release_target is None or args.release_target in release_fire.SHA256
+    with tempfile.TemporaryDirectory(prefix='graff fire ') as tmp:
+        work = Path(tmp)
+        (work / '.graff').mkdir()
+        env = dict(HOME=tmp, TMPDIR=tmp, PATH=f'{tmp}/bin:/usr/bin:/bin', LC_ALL='C',
+                   GRAFF_NO_REPO_MAP='1', GRAFF_NO_TELEMETRY='1', GRAFF_FLEET='off',
+                   GRAFF_NO_SMOLIFY='1', LOCALBENCH_API_KEY='local')
+        server = ScriptedModel([])
+        port = server.start(0)
+        try:
+            (work / '.graff/.config.router').write_text(json.dumps({
+                'id': 'localbench', 'base_url': f'http://127.0.0.1:{port}/v1',
+                'env_key': 'LOCALBENCH_API_KEY', 'default_model': 'mock',
+            }))
+            check(args.binary.resolve(), work, server, env, bundled)
+        finally:
+            server.stop()
+
+
+if __name__ == '__main__':
+    main()

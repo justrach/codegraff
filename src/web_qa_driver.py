@@ -74,7 +74,7 @@ def find_chrome():
     for p in mac_paths:
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
-    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "msedge", "brave-browser"):
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "msedge", "brave-browser"):
         found = shutil.which(name)
         if found:
             return found
@@ -82,8 +82,11 @@ def find_chrome():
     patterns = [
         str(home / "Library/Caches/ms-playwright/chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
         str(home / "Library/Caches/ms-playwright/chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium"),
-        str(home / ".cache/ms-playwright/chromium-*/chrome-linux/chrome"),
+        str(home / ".cache/ms-playwright/chromium-*/chrome-linux*/chrome"),
     ]
+    shared = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+    if os.path.isabs(shared):
+        patterns.append(os.path.join(shared, "chromium-*/chrome-linux*/chrome"))
     for pat in patterns:
         matches = sorted(glob.glob(pat), reverse=True)
         for m in matches:
@@ -271,7 +274,29 @@ class CdpClient:
                 return False
 
 
+# How Chrome says this machine gives it no sandbox: it runs as root, or user
+# namespaces are off, as in most containers.
+_NO_SANDBOX = re.compile(r"without --no-sandbox|No usable sandbox|SUID sandbox helper|Failed to move to new namespace")
+
+
+class ChromeExited(RuntimeError):
+    def __init__(self, lines):
+        # A crash trace may follow the reason, so look at every line kept.
+        self.no_sandbox = any(_NO_SANDBOX.search(line) for line in lines)
+        super().__init__("Headless Chrome exited early: " + " | ".join(lines[-4:]))
+
+
 def _launch_chrome(chrome_bin: str, user_dir: str, deadline: float):
+    """Returns (process, port, sandboxed). The sandbox is given up only after Chrome refuses to start with it."""
+    try:
+        return (*_start_chrome(chrome_bin, user_dir, deadline, []), True)
+    except ChromeExited as exc:
+        if not exc.no_sandbox:
+            raise
+    return (*_start_chrome(chrome_bin, user_dir, deadline, ["--no-sandbox"]), False)
+
+
+def _start_chrome(chrome_bin: str, user_dir: str, deadline: float, extra):
     proc = subprocess.Popen(
         [
             chrome_bin,
@@ -289,6 +314,7 @@ def _launch_chrome(chrome_bin: str, user_dir: str, deadline: float):
             "--password-store=basic",
             "--remote-debugging-port=0",
             f"--user-data-dir={user_dir}",
+            *extra,
             "about:blank",
         ],
         stdin=subprocess.DEVNULL,
@@ -302,7 +328,7 @@ def _launch_chrome(chrome_bin: str, user_dir: str, deadline: float):
         assert proc.stderr is not None
         for raw in proc.stderr:
             line = raw.decode("utf-8", errors="replace").strip()
-            if len(err_lines) < 20:
+            if len(err_lines) < 60:
                 err_lines.append(line)
             m = re.search(r"DevTools listening on ws://[^:/]+:(\d+)/", line)
             if m and port_holder[0] is None:
@@ -313,7 +339,7 @@ def _launch_chrome(chrome_bin: str, user_dir: str, deadline: float):
     while port_holder[0] is None:
         if proc.poll() is not None:
             t.join(timeout=0.5)
-            raise RuntimeError("Headless Chrome exited early: " + " | ".join(err_lines[-4:]))
+            raise ChromeExited(err_lines)
         if time.monotonic() > deadline:
             raise TimeoutError("Timed out waiting for headless Chrome DevTools port")
         time.sleep(0.03)
@@ -501,7 +527,7 @@ def run(cfg):
             if u.scheme not in ("http", "https") or not _is_loopback(u.hostname):
                 return {"ok": False, "error": "web_qa only inspects loopback URLs or local workspace HTML files."}
 
-        proc, port = _launch_chrome(chrome, user_dir, deadline)
+        proc, port, sandboxed = _launch_chrome(chrome, user_dir, deadline)
         ws_url = _pick_page_ws(port, deadline)
         cdp = CdpClient(ws_url, deadline)
         cdp.call("Page.enable", deadline=deadline)
@@ -557,7 +583,7 @@ def run(cfg):
                 "capturedHeight": covered,
             })
 
-        return {"ok": True, "viewports": results}
+        return {"ok": True, "sandboxed": sandboxed, "viewports": results}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     finally:

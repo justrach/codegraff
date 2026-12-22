@@ -76,6 +76,32 @@ test "compaction checkpoint restores verbatim prior history plus later tail" {
     try std.testing.expect(agent.compaction_window.canonical_blob == null);
 }
 
+test "compaction checkpoint retains the live task once across successive server prunes and restores" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "chatgpt-new", .responses, "gpt-6-astra");
+    agent.session_name = &f.name;
+    const asc = @import("agent_server_compact.zig");
+    const pair = try f.values(
+        \\[{"type":"function_call","call_id":"a"},{"type":"function_call_output","call_id":"a","output":"first result"}]
+    );
+    try agent.messages.appendSlice(try f.values(window_json));
+    try agent.messages.appendSlice(pair);
+    try std.testing.expect(asc.pruneIf(&agent, true));
+    try std.testing.expectEqualStrings("hello", @import("messages.zig").latestUserText(agent.messages.items));
+    try agent.messages.append(try @import("session_wake.zig").message(a, "automatic notification"));
+    try agent.messages.appendSlice(try f.values("[{\"type\":\"compaction\",\"encrypted_content\":\"second\"}]"));
+    try std.testing.expect(asc.pruneIf(&agent, true));
+    try std.testing.expectEqualStrings("hello", @import("messages.zig").latestUserText(agent.messages.items));
+    try agent.messages.appendSlice(try f.values("[{\"role\":\"user\",\"content\":\"later\"}]"));
+    try std.testing.expect(try checkpoint.restore(&agent));
+    try std.testing.expect(try checkpoint.restore(&agent));
+    try expectJson(
+        \\[{"role":"user","content":"hello"},{"type":"function_call","call_id":"a"},{"type":"function_call_output","call_id":"a","output":"first result"},{"role":"user","content":"automatic notification","_graff_origin":"notification"},{"role":"user","content":"later"}]
+    , agent.messages.items);
+}
+
 test "compaction checkpoint matches entire canonical standalone window" {
     var f = try Fixture.init();
     defer f.deinit();

@@ -41,3 +41,12 @@ in the subscription clamp, and when live Codex/ChatGPT catalog discovery
 advertises a wider `max_context_window` on `gpt-6.2-astra`. Accounts whose
 catalog row does not advertise a wider `max_context_window` remain at the
 row's narrower `context_window`.
+
+## Addendum (2026-12-22)
+
+Apply the same subscription rule to the next verified Astra version (6.3).
+The fallback row, live catalog parser and runtime cap must agree: raising
+only the catalog entry still left `contextFor` applying the legacy 270k cap.
+Keep the 500k default, honor narrower advertised limits, and leave other
+versions and direct API windows alone. The provider and router tests cover
+both offline selection and replacement by an account catalog.

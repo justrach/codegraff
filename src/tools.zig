@@ -217,11 +217,17 @@ fn hookPayload(gpa: Allocator, event: []const u8, call: ToolCall, output: ?*cons
 /// stderr becomes the tool result the model sees. Timeouts and other exit
 /// codes allow — a broken hook must never brick the loop.
 pub fn hookGate(ctx: ToolCtx, call: ToolCall) ?ToolOutput {
+    return shellHookGate(ctx, call, null);
+}
+
+/// Fire's native hook pass already ran wildcard and name-specific hooks.
+pub fn shellHookGate(ctx: ToolCtx, call: ToolCall, already_matched: ?[]const u8) ?ToolOutput {
     if (main_mod.g_hooks.pre_tool.len == 0) return null;
     const payload = hookPayload(ctx.gpa, "pre_tool", call, null) orelse return null;
     defer ctx.gpa.free(payload);
     for (main_mod.g_hooks.pre_tool) |h| {
         if (!h.matches(call.name)) continue;
+        if (already_matched) |name| if (h.matches(name)) continue;
         const res = hooks.runHookCmd(ctx.gpa, ctx.io, h.command, payload, h.timeout_ms);
         defer if (res.stderr.len > 0) ctx.gpa.free(res.stderr);
         if (res.code) |c| if (c == 2) {
@@ -236,11 +242,16 @@ pub fn hookGate(ctx: ToolCtx, call: ToolCall) ?ToolOutput {
 /// post_tool hooks: best-effort, sequential (a formatter should finish
 /// before the next tool runs), exit codes ignored.
 pub fn runPostToolHooks(ctx: ToolCtx, call: ToolCall, out: ToolOutput) void {
+    runShellPostHooks(ctx, call, out, null);
+}
+
+pub fn runShellPostHooks(ctx: ToolCtx, call: ToolCall, out: ToolOutput, already_matched: ?[]const u8) void {
     if (main_mod.g_hooks.post_tool.len == 0) return;
     const payload = hookPayload(ctx.gpa, "post_tool", call, &out) orelse return;
     defer ctx.gpa.free(payload);
     for (main_mod.g_hooks.post_tool) |h| {
         if (!h.matches(call.name)) continue;
+        if (already_matched) |name| if (h.matches(name)) continue;
         const res = hooks.runHookCmd(ctx.gpa, ctx.io, h.command, payload, h.timeout_ms);
         if (res.stderr.len > 0) ctx.gpa.free(res.stderr);
     }
@@ -271,7 +282,7 @@ pub fn codedbGuard(ctx: ToolCtx, call: ToolCall) ?ToolOutput {
     const scanners = [_][]const u8{
         "grep", "egrep",  "fgrep", "rg",   "ripgrep", "ag", "ack",
         "sed",  "awk",    "cat",   "head", "tail",    "wc", "nl",
-        "bat",  "batcat",
+        "bat",  "batcat", "fawk",
     };
     var is_scanner = false;
     for (scanners) |s| if (std.mem.eql(u8, s, tool)) {

@@ -108,7 +108,9 @@ pub fn stepResponses(self: *Agent, response: std.json.ObjectMap) !?[]const u8 {
             if (util.strFieldObj(item.object, "content")) |text| @import("turn_inbox.zig").applied(self, text);
         }
         const itype = if (item.object.get("type")) |t| (if (t == .string) t.string else "") else "";
-        if (@import("codex_tool_search.zig").isServerSideItem(itype)) {
+        if (std.mem.eql(u8, itype, "compaction") or std.mem.eql(u8, itype, "compaction_summary")) {
+            self.compact_backoff.pending_blob = true;
+        } else if (@import("codex_tool_search.zig").isServerSideItem(itype)) {
             continue;
         } else if (std.mem.eql(u8, itype, "message")) {
             if (item.object.get("content")) |c| if (c == .array) {
