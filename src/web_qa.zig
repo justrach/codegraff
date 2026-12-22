@@ -247,7 +247,7 @@ pub fn execute(ctx: ToolCtx, input: Value) !ToolOutput {
         return fail(ctx.gpa, msg);
     }
 
-    return formatAndStage(ctx, a, raw_url, label_prefix, parsed.object.get("viewports"));
+    return formatAndStage(ctx, a, raw_url, label_prefix, parsed.object);
 }
 
 /// Whether this call would act on the page, not only render it. The gate in
@@ -268,8 +268,8 @@ fn stringList(a: Allocator, value: ?Value, max: usize) ![]const []const u8 {
     return out.items;
 }
 
-fn formatAndStage(ctx: ToolCtx, a: Allocator, raw_url: []const u8, label_prefix: []const u8, maybe_vps: ?Value) !ToolOutput {
-    const vps = switch (maybe_vps orelse .null) {
+fn formatAndStage(ctx: ToolCtx, a: Allocator, raw_url: []const u8, label_prefix: []const u8, result: std.json.ObjectMap) !ToolOutput {
+    const vps = switch (result.get("viewports") orelse .null) {
         .array => |arr| arr.items,
         else => return fail(ctx.gpa, "web_qa returned no viewport results"),
     };
@@ -278,6 +278,8 @@ fn formatAndStage(ctx: ToolCtx, a: Allocator, raw_url: []const u8, label_prefix:
     const w = &aw.writer;
     const scheme = if (vps.len > 0 and vps[0] == .object) tools.strField(vps[0], "colorScheme") orelse "light" else "light";
     try w.print("web_qa report for {s} ({d} viewport(s), {s} color scheme)\n", .{ raw_url, vps.len, scheme });
+    if (result.get("sandboxed")) |v| if (v == .bool and !v.bool)
+        try w.writeAll("Chrome ran without its own sandbox: this machine gives it none (root, or most containers).\n");
 
     var report: @import("web_qa_report.zig").Report = .{ .w = w, .arena = a };
     for (vps) |vp_val| {

@@ -120,6 +120,12 @@ jobs:
         timeout-minutes: 30
         run: python3 -u scripts/eval-tier2.py
 
+      # Root is how most containers run, and where Chrome refuses its sandbox.
+      - name: Page renderer against a real browser, as a user and as root
+        run: |
+          python3 scripts/test-web-qa-chrome.py --require-browser
+          sudo python3 scripts/test-web-qa-chrome.py --require-browser
+
       - name: Local learning lifecycle and security regression
         run: python3 tests/learn_e2e.py --graff zig-out/bin/graff
 
