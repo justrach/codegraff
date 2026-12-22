@@ -3,12 +3,15 @@
 # requires-python = ">=3.12,<3.14"
 # dependencies = ["harbor==0.24.0", "pyyaml>=6"]
 # ///
-"""Exercise the Runta command offline with a locally compiled CLI."""
+"""Exercise both Runta commands offline with a locally compiled CLI."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +26,78 @@ from proxy_trial import ANSWER, FAKE_KEY, TASK, WRITE  # noqa: E402
 from smoke import validate_atif  # noqa: E402
 
 
+def minimal_path(root):
+    # Only expose the small set of shell utilities available in a task image.
+    tools = root / "tools"
+    tools.mkdir()
+    for name in ("sh", "cat", "chmod", "mkdir", "mv", "rm", "tr", "dirname"):
+        (tools / name).symlink_to(shutil.which(name))
+    return tools
+
+
+def install(binary, cfg, corrupt=False):
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        tools = minimal_path(root)
+        checksum = "sha256sum" if shutil.which("sha256sum") else "shasum"
+        (tools / checksum).symlink_to(shutil.which(checksum))
+        # Exercise the Linux installer on any host without accessing the network.
+        (tools / "uname").write_text(
+            '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; *) exit 1;; esac\n'
+        )
+        (tools / "curl").write_text(
+            """#!/bin/sh
+set -eu
+while [ "$1" != -o ]; do shift; done
+case "$3" in https://github.com/justrach/codegraff/releases/download/*) ;; *) exit 1;; esac
+cat "$FIXTURE" > "$2"
+"""
+        )
+        for name in ("uname", "curl"):
+            (tools / name).chmod(0o755)
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        version = subprocess.check_output([binary, "--version"], text=True).strip()
+        launcher = (HERE / "run.sh").read_text()
+        launcher, count = re.subn(
+            r"(?m)^SHA256=[a-f0-9]{64}$", f"SHA256={digest}", launcher
+        )
+        assert count == 1
+        launcher, count = re.subn(
+            r"(?m)^VERSION=.+$", f"VERSION={version.removeprefix('graff ')}", launcher
+        )
+        assert count == 1
+        bundle = root / "bundle/codegraff"
+        bundle.mkdir(parents=True)
+        (bundle / "run.sh").write_text(launcher)
+        error = root / "error"
+        fixture = binary
+        if corrupt:
+            fixture = root / "bad"
+            fixture.write_bytes(b"corrupt download")
+        result = subprocess.run(
+            ["sh", "-c", cfg["install_cmd"]],
+            cwd=bundle,
+            env=dict(
+                PATH=str(tools), FIXTURE=str(fixture), RUNTA_ERROR_PATH=str(error)
+            ),
+            capture_output=True,
+            timeout=30,
+        )
+        exe = bundle / "bin/graff"
+        if corrupt:
+            assert result.returncode and not exe.exists(), result.stderr[-600:]
+            message = error.read_text()
+            assert (
+                message.startswith("HarnessInstallError:")
+                and "checksum" in message.lower()
+            ), message
+            print("PASS corrupted download rejected with an install error")
+        else:
+            assert not result.returncode and not error.exists(), result.stderr[-600:]
+            assert os.access(exe, os.X_OK) and exe.read_bytes() == binary.read_bytes()
+            print("PASS install without Python, Git or Zig")
+
+
 def trial(binary, cfg, model, effort, api="openai-chat-completions", reject=False):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
@@ -34,8 +109,8 @@ def trial(binary, cfg, model, effort, api="openai-chat-completions", reject=Fals
         target = Path(cfg["output_artifacts"][0]["source"])
         assert target.name == "trajectory.json"
         # Only the absolute artifact location and bundle root differ from Runta.
-        (bundle / "run.py").write_text(
-            (HERE / "run.py").read_text().replace(str(target.parent), str(output))
+        (bundle / "run.sh").write_text(
+            (HERE / "run.sh").read_text().replace(str(target.parent), str(output))
         )
         task = root / "test task.md"
         task.write_text(TASK)
@@ -62,7 +137,7 @@ def trial(binary, cfg, model, effort, api="openai-chat-completions", reject=Fals
         )
         port = proxy.start(0)
         env = dict(
-            PATH=os.environ["PATH"],
+            PATH=str(minimal_path(root)),
             HOME=str(root / "home"),
             RUNTA_MODEL_API_KEY=FAKE_KEY,
             RUNTA_MODEL_BASE_URL=f"http://127.0.0.1:{port}/v1/",
@@ -113,10 +188,13 @@ def main():
     assert cfg["kwargs"]["reasoning_effort"]["default"] == "max"
     assert cfg["output_artifacts"][0]["path"] == "trajectory.json"
     assert (
-        sum((HERE / name).stat().st_size for name in ("contract.yaml", "run.py"))
+        sum((HERE / name).stat().st_size for name in ("contract.yaml", "run.sh"))
         <= 32000
     )
     subprocess.run(["sh", "-n", "-c", cfg["install_cmd"]], check=True)
+    subprocess.run(["sh", "-n", HERE / "run.sh"], check=True)
+    install(binary, cfg)
+    install(binary, cfg, corrupt=True)
     for effort in cfg["kwargs"]["reasoning_effort"]["choices"]:
         trial(binary, cfg, "kimi-k3", effort)
     trial(binary, cfg, "moonshotai/Kimi-K3", "max")

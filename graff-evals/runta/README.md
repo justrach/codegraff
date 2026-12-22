@@ -1,6 +1,6 @@
 # Run CodeGraff on Runta
 
-Place just [contract.yaml](contract.yaml) and [run.py](run.py) at the root
+Place just [contract.yaml](contract.yaml) and [run.sh](run.sh) at the root
 of one GitHub Gist. Paste its revision URL into the custom harness field
 and use **Check contract**. Never put a model key in either file.
 
@@ -13,12 +13,18 @@ check the trajectory before spending credits on a full evaluation.
 
 ## Installation and artifacts
 
-The sandbox needs Git, Python 3 with the tarfile data filter, and CA
-certificates. The install step fetches the pinned Graff revision and uses
-its checksum-verified Zig installer. Building from source takes extra time
-and disk space during setup. This revision includes per-route output limits,
-literal task arguments and native ATIF support. The earlier stable binary
-uses a 16,000-token reply limit on this route.
+During installation, the shell launcher downloads the pinned
+[Linux x86-64 build](https://github.com/justrach/codegraff/releases/tag/runta-b78ba23ff).
+It checks the SHA-256 digest before executing the file, checks the version,
+then moves the binary into the bundle. The task image needs a POSIX shell,
+standard utilities and either `sha256sum` or `shasum`. On minimal images the
+installer can use apt or apk to add curl and CA certificates if it has
+package installation privileges. Otherwise, provide curl or wget and the
+CA certificates in the image. The sandbox needs no Python, Git or Zig.
+
+For a new build, change the download URL, SHA-256 and version together.
+After updating the Gist, paste the new revision URL in Runta and run
+**Check contract** again. A pinned URL continues to refer to the old files.
 
 Runta supplies the provider and API key at runtime. A fresh task runs in its
 own sandbox. Only the native ATIF file is requested as a dashboard artifact.
@@ -34,7 +40,8 @@ zig build graff
 uv run --python 3.12 graff-evals/runta/check.py
 ```
 
-The check uses a local executable in place of the network install. It tests
+The check simulates a download with a local executable and rejects a
+corrupt file. It runs both commands with a restricted PATH and checks
 provider routing, reasoning replay across a tool call, output limits and
 Harbor trajectory validation. It never launches a hosted evaluation.
 
