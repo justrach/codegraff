@@ -34,14 +34,19 @@ test "priceFor: known model priced, unknown is null" {
     try std.testing.expect(pricing.priceFor("no-such-model") == null);
 }
 
-test "GPT-6.3 Astra uses published API pricing and conservative subscription context" {
+test "GPT-6.3 Astra uses published API pricing and the supported subscription window" {
     const api = pricing.priceFor("gpt-6.3-astra").?;
     try std.testing.expectEqual(@as(f64, 8), api.in);
     try std.testing.expectEqual(@as(f64, 0.4), api.cache);
     try std.testing.expectEqual(@as(f64, 40), api.out);
     try std.testing.expectEqual(@as(u64, 272_001), api.high_at);
     try std.testing.expectEqual(@as(u64, 1_050_000), pricing.contextFor("openai", "gpt-6.3-astra"));
-    try std.testing.expectEqual(pricing.codex_context_window, pricing.contextFor("chatgpt-new", "gpt-6.3-astra"));
+    const keys: provider_mod.Keys = .{ .values = @splat(null) };
+    const p = keys.build(provider_mod.specFor("chatgpt-new").?, "", "gpt-6.3-astra");
+    try std.testing.expectEqual(@as(u64, 500_000), p.context);
+    try std.testing.expectEqual(@as(u64, 400_000), p.compactAt());
+    try std.testing.expect(!p.nearContextLimit(474_999));
+    try std.testing.expect(p.nearContextLimit(475_000));
     try std.testing.expectApproxEqAbs(@as(f64, 2.176), pricing.usdForUsage(api, api.name, 272_000, 0, 0, 0), 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 4.352016), pricing.usdForUsage(api, api.name, 272_001, 0, 0, 0), 1e-9);
 }

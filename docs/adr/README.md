@@ -438,6 +438,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0417](0417-credit-usage.md) | Separate credit spend from account balance, stop on an optional local budget, and confirm metered fallback after credit limits. |
 | [0418](0418-bundled-fire-tools.md) | Bundle verified Fire utilities in release builds, with narrow shell routing and no global PATH changes. |
 | [0419](0419-direct-fire-tools.md) | Advertise verified Fire tools in the normal root catalog; apply shell policy but execute literal arguments. |
+| [0420](0420-server-compaction-step-boundary.md) | Adopt automatic server windows before the next request, keep the live task recoverable, hold retries across meter resets and deduplicate restored tool announcements on the wire. |
 
 ## When to write one
 

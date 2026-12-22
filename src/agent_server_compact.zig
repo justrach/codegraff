@@ -31,6 +31,7 @@ const http = @import("http.zig");
 const telemetry = @import("telemetry.zig");
 const goal_flow = @import("goal_flow.zig");
 const compact_cut = @import("compact_cut.zig");
+const task = @import("server_compact_task.zig");
 
 /// GRAFF_SERVER_COMPACT=0/false/off forces the client arm, =1 the server arm
 /// (session_settings.applyEnvKnobs). Default: server. The #compact-ab
@@ -194,32 +195,37 @@ pub fn compactBody(self: *const Agent) ![]u8 {
     return aw.toOwnedSlice();
 }
 
-fn installItems(self: *Agent, items: []const std.json.Value) !void {
+fn installItems(self: *Agent, items: []const std.json.Value, automatic: bool) !void {
     var fresh = std.json.Array.init(self.historyAlloc());
     try fresh.appendSlice(items);
+    if (automatic) try task.carry(self.messages.items, &fresh);
     try @import("compaction_checkpoint.zig").preserve(self, self.messages.items, fresh.items);
     self.messages = fresh;
-    self.last_context_tokens = 0;
-    self.context_local_tokens = 0;
-    self.last_usage_includes_output = false;
-    self.goal_note_fp = 0;
-    @import("history_gen.zig").note(self, .compaction);
+    task.installed(self);
     session_prunes +|= 1; // manual compaction is not an A/B treatment exposure
     @import("hot_context.zig").afterCompact(self); // #1333: the opaque item replaced history; fold latest keys
     self.reclaimMessages();
 }
 
 pub fn installCompactedOutput(self: *Agent, response: std.json.Value) !usize {
+    return installStandalone(self, response, false);
+}
+
+fn installStandalone(self: *Agent, response: std.json.Value, automatic: bool) !usize {
     if (response != .object) return error.InvalidCompactionResponse;
     const output = response.object.get("output") orelse return error.InvalidCompactionResponse;
     if (output != .array or output.array.items.len == 0) return error.InvalidCompactionResponse;
     const window = try @import("compaction_window.zig").State.canonical(self.gpa, output.array.items);
-    try installItems(self, output.array.items);
+    try installItems(self, output.array.items, automatic);
     self.compaction_window = window;
     return output.array.items.len;
 }
 
 pub fn installInStreamCompaction(self: *Agent, response: std.json.ObjectMap) !usize {
+    return installStream(self, response, false);
+}
+
+fn installStream(self: *Agent, response: std.json.ObjectMap, automatic: bool) !usize {
     if (response.get("incomplete")) |v| {
         if (v == .bool and v.bool) return error.IncompleteCompactionResponse;
     }
@@ -239,7 +245,7 @@ pub fn installInStreamCompaction(self: *Agent, response: std.json.ObjectMap) !us
             1;
     }
     const k = compact_idx orelse return error.MissingCompactionItem;
-    try installItems(self, output.array.items[k .. k + 1]); // discard any quiet post-blob reply
+    try installItems(self, output.array.items[k .. k + 1], automatic); // discard any quiet post-blob reply
     self.compaction_window = .{};
     return payload_len;
 }
@@ -256,7 +262,7 @@ fn postCompaction(self: *Agent, provider: Provider, body: []const u8, conv: ?[]c
     return http.postWatched(self.gpa, self.io, self.client, provider, body, conv);
 }
 
-fn compactStandalone(self: *Agent) !usize {
+fn compactStandalone(self: *Agent, automatic: bool) !usize {
     const body = try compactBody(self);
     defer self.gpa.free(body);
     var compact_provider = self.provider;
@@ -272,7 +278,7 @@ fn compactStandalone(self: *Agent) !usize {
         if (self.tracer) |tr| tr.note("server_compact_error", response_body[0..@min(response_body.len, 400)]);
         return error.InvalidCompactionResponse;
     };
-    const items = installCompactedOutput(self, response) catch |err| {
+    const items = installStandalone(self, response, automatic) catch |err| {
         if (self.tracer) |tr| tr.note("server_compact_error", response_body[0..@min(response_body.len, 400)]);
         return err;
     };
@@ -280,7 +286,7 @@ fn compactStandalone(self: *Agent) !usize {
     return response_body.len;
 }
 
-fn compactInStream(self: *Agent) !usize {
+fn compactInStream(self: *Agent, automatic: bool) !usize {
     const live_context_tokens = self.last_context_tokens;
     const live_context_local_tokens = self.context_local_tokens;
     const live_effective_context = self.effectiveContextTokens();
@@ -312,7 +318,7 @@ fn compactInStream(self: *Agent) !usize {
     try self.ensureRootTools(self.provider.kind);
     const tools = if (self.text_only and !self.synthesis.keepsCatalog(self)) null else self.toolsJson();
     const response = try self.request(tools);
-    const payload_len = try installInStreamCompaction(self, response);
+    const payload_len = try installStream(self, response, automatic);
     self.closeCodexWs();
     if (!main_mod.json_mode and @import("repl.zig").g_debug) try self.say("[OpenAI compacted context into server state]\n", .{});
     return payload_len;
@@ -337,6 +343,10 @@ fn fallbackLocal(self: *Agent, err: anyerror) anyerror!usize {
 /// exists. A failed or malformed server result never touches live history and
 /// falls back to the existing inspectable local summary.
 pub fn manualCompact(self: *Agent) anyerror!usize {
+    return serverCompact(self, false);
+}
+
+pub fn serverCompact(self: *Agent, automatic: bool) anyerror!usize {
     // An explicit-compact provider (unused for xAI: client summary won)
     // serves manual /compact from a first-party endpoint, with the client
     // summary as the fallback.
@@ -374,8 +384,8 @@ pub fn manualCompact(self: *Agent) anyerror!usize {
     @import("turn_lifecycle.zig").phase(self, .compacting);
     var acp_run = @import("acp_compaction.zig").start(!self.sub and self.call_kind != .title);
     const result = switch (route) {
-        .standalone => compactStandalone(self),
-        .in_stream => compactInStream(self),
+        .standalone => compactStandalone(self, automatic),
+        .in_stream => compactInStream(self, automatic),
         .local => unreachable,
     } catch |err| {
         progress.end(self);
@@ -390,6 +400,19 @@ pub fn manualCompact(self: *Agent) anyerror!usize {
     acp_run.finish(.completed, null, null);
     if (!main_mod.json_mode) try self.say("Compacted context.\n", .{});
     return result;
+}
+
+/// Consume automatic output at a step boundary, after its calls and results
+/// have landed. Even when the prefix is pinned the server already compacted:
+/// don't ask for the same work again on the very next request.
+pub fn settlePending(self: *Agent) void {
+    self.compact_backoff.pending_blob = false;
+    if (!armFor(self)) return;
+    if (pruneIf(self, true)) {
+        self.closeCodexWs();
+    } else if (@import("compaction_window.zig").latestBlob(self.messages.items) != null) {
+        @import("compact_backoff.zig").serverCompacted(&self.compact_backoff, self.history_rewrites, self.provider.compactAt(), self.provider.context, self.last_context_tokens);
+    }
 }
 
 /// Drop every item before the most recent server compaction blob; the blob
@@ -407,56 +430,33 @@ pub fn pruneToLatestBlob(self: *Agent) bool {
 pub fn pruneIf(self: *Agent, server_arm: bool) bool {
     if (!server_arm or self.provider.kind != .responses) return false;
     const items = self.messages.items;
-    var blob_idx: ?usize = null;
-    for (items, 0..) |m, i| {
-        if (m != .object) continue;
-        const t = m.object.get("type") orelse continue;
-        if (t != .string) continue;
-        if (std.mem.eql(u8, t.string, "compaction") or std.mem.eql(u8, t.string, "compaction_summary")) blob_idx = i;
-    }
-    const k = blob_idx orelse return false;
+    const k = @import("compaction_window.zig").latestBlob(items) orelse return false;
     if (k == 0) return false; // already anchored on the blob
     if (self.compaction_window.protects(self.gpa, items[k])) return false;
-    // #581: a blob after the live unresolved prompt would drop its images.
-    if (compact_cut.pinOpening(items)) |t| {
-        if (k > t) return false;
+    // A text request can travel with the replacement. An unresolved image
+    // still pins the original history (#581), even behind a notification.
+    const opening = task.opening(items);
+    if (opening) |t| {
+        if (t < k and compact_cut.messageHasImage(items[t])) return false;
     }
-    // Collect the call_ids that survive, then reject if any surviving output
-    // references a pruned call.
-    var surviving: std.ArrayList([]const u8) = .empty;
-    defer surviving.deinit(self.gpa);
-    for (items[k..]) |m| {
-        if (m != .object) continue;
-        const t = m.object.get("type") orelse continue;
-        if (t != .string or !std.mem.eql(u8, t.string, "function_call")) continue;
-        const cid = m.object.get("call_id") orelse continue;
-        if (cid == .string) surviving.append(self.gpa, cid.string) catch return false;
-    }
-    for (items[k..]) |m| {
-        if (m != .object) continue;
-        const t = m.object.get("type") orelse continue;
-        if (t != .string or !std.mem.eql(u8, t.string, "function_call_output")) continue;
-        const cid = m.object.get("call_id") orelse continue;
-        if (cid != .string) continue;
-        for (surviving.items) |sid| {
-            if (std.mem.eql(u8, sid, cid.string)) break;
-        } else return false; // orphaned output — not safe to prune
-    }
+    if (!task.paired(self.gpa, items[k..])) return false;
     const dropped = k;
     // Decide before reclaimMessages below frees the arena `items` lives in.
     const report_cut = @import("compaction_notice.zig").cutNeedsReport(items[k]);
     var fresh = std.json.Array.init(self.historyAlloc());
-    fresh.appendSlice(items[k..]) catch return false;
-    @import("compaction_checkpoint.zig").preserve(self, items[0..k], fresh.items[0..1]) catch return false;
+    fresh.append(items[k]) catch return false;
+    if (opening) |t| if (t < k) {
+        fresh.append(items[t]) catch return false;
+    };
+    // Include the carried task in the replacement window. Restoring the
+    // exact prefix must not replay that task a second time as later input.
+    const window_len = fresh.items.len;
+    fresh.appendSlice(items[k + 1 ..]) catch return false;
+    @import("compaction_checkpoint.zig").preserve(self, items[0..k], fresh.items[0..window_len]) catch return false;
     self.messages = fresh;
     self.reclaimMessages();
     self.compaction_window = .{}; // a newer in-stream blob supersedes the canonical window
-    // Mirror compact()'s post-install meter reset: both anchors recompute
-    // lazily, and the goal note died with the pruned prefix (#318).
-    self.last_context_tokens = 0;
-    self.context_local_tokens = 0;
-    self.goal_note_fp = 0;
-    @import("history_gen.zig").note(self, .compaction); // breaks the codex chain → next request re-anchors
+    task.installed(self);
     notePrune(dropped);
     if (report_cut) @import("acp_compaction.zig").completedNow(!self.sub and self.call_kind != .title);
     if (self.tracer) |tr| tr.note("compact", "cut local history to the server's compaction item");

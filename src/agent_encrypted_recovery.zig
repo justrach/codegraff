@@ -37,5 +37,6 @@ fn settleAfterRestore(self: *Agent, note: []const u8) void {
     self.last_usage_includes_output = false;
     self.goal_note_fp = 0;
     @import("history_gen.zig").note(self, .compaction);
+    self.compact_backoff = .{ .rewrites = self.history_rewrites };
     if (self.tracer) |tr| tr.note("encrypted_state_recovery", note);
 }

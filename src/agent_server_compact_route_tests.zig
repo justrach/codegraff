@@ -84,6 +84,59 @@ test "a 1.4 MB compaction blob does not hold a ChatGPT-plan session over the win
     try std.testing.expectEqualStrings("", aw.written());
 }
 
+test "server compaction: a prune holds the very next directive across a meter reset" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "chatgpt-new", .responses, "gpt-6.3-astra");
+    agent.session_name = "";
+    const keys: @import("provider.zig").Keys = .{ .values = @splat(null) };
+    agent.provider = keys.build(@import("provider.zig").specFor("chatgpt-new").?, "", "gpt-6.3-astra");
+    const base = agent.provider.compactAt();
+    const growth = agent.provider.context / 20;
+    agent.last_context_tokens = 270_000;
+    try std.testing.expect(!agent.inputOverCompactThreshold());
+    agent.last_context_tokens = 399_999;
+    agent.context_local_tokens = agent.fullRequestEstimateTokens();
+    try std.testing.expect(!agent.inputOverCompactThreshold());
+    agent.last_context_tokens = 400_000;
+    try std.testing.expect(agent.inputOverCompactThreshold());
+    try std.testing.expectEqual(@as(u64, 400_000), asc.directive(&agent).?);
+    try agent.messages.append(try std.json.parseFromSliceLeaky(Value, a,
+        \\{"type":"compaction","encrypted_content":"state"}
+    , .{}));
+    try std.testing.expect(asc.pruneIf(&agent, true));
+    // The next request is built *before* the next turn-loop step. A zero
+    // meter here is not evidence the server actually freed space.
+    const backoff = @import("compact_backoff.zig");
+    backoff.compacted(&agent.compact_backoff, agent.history_rewrites, agent.inputOverCompactThreshold());
+    try std.testing.expectEqual(base + growth, backoff.threshold(agent.compact_backoff, base, agent.provider.context));
+    agent.last_context_tokens = base + 1;
+    try std.testing.expectEqual(base + growth, asc.directive(&agent).?);
+}
+
+test "server compaction: automatic output below the line carries the task, not commentary or notifications" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "chatgpt-new", .responses, "gpt-6.3-astra");
+    agent.session_name = "";
+    try agent.messages.append(try @import("session_wake.zig").message(a, "background notice"));
+    const response = try std.json.parseFromSliceLeaky(Value, a,
+        \\{"output":[{"type":"message","role":"assistant","phase":"commentary","content":[]},{"type":"compaction_summary","encrypted_content":"latest"}]}
+    , .{});
+    _ = try agent.stepResponses(response.object);
+    try std.testing.expect(!agent.inputOverCompactThreshold());
+    try std.testing.expect(agent.compact_backoff.pending_blob);
+    asc.settlePending(&agent);
+    try std.testing.expect(!agent.compact_backoff.pending_blob);
+    const body = try agent.buildBody(null, false, true, true);
+    defer agent.gpa.free(body);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, body, "\"hello\""));
+    try std.testing.expect(std.mem.indexOf(u8, body, "background notice") == null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "\"encrypted_content\":\"latest\"") != null);
+}
+
 test "a failed first-party compaction never falls back to a client summary" {
     const io = std.testing.io;
     const Server = struct {

@@ -151,7 +151,7 @@ pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ ApiError, R
     }
     // ADR 0259: first-party Responses routes compact only server-side, so they
     // never reach compact() (the client summary, or Clef's hook at its top).
-    const result = if (server_only) server_compact.manualCompact(self) else self.compact();
+    const result = if (server_only) server_compact.serverCompact(self, true) else self.compact();
     if (result) |_| {
         self.compact_transport_failures = 0;
         return;

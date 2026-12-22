@@ -77,6 +77,9 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
         // follow-up typed during tools is the next user message in this
         // turn rather than the next prompt after runTurn returns.
         try turn_inbox.deliver(self);
+        // A server may report the smaller, post-compaction occupancy. Adopt
+        // its window even when that count no longer trips the pre-send gate.
+        if (self.compact_backoff.pending_blob) @import("agent_server_compact.zig").settlePending(self);
         // #193: pre-send overflow gate. A single turn's tool-output burst can
         // push the input past the model's wall before the between-turns 80%
         // meter (last_context_tokens, server-reported) catches up. Estimate the

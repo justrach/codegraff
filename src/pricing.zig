@@ -214,22 +214,26 @@ pub const ThinkingSupport = enum { unknown, no, both, only };
 // advertised total window may exceed what the backend accepts as input.
 pub const codex_context_window: u64 = 270_000;
 // Verified 500k subscription window (ADR 0292: gpt-6.1-sol, gpt-6.2-sol,
-// and gpt-6.2-astra when the account advertises a wider max_context_window).
+// and GPT-6.2/6.3 Astra when the account advertises a wider max_context_window).
 pub const sol_subscription_context_window: u64 = 500_000;
+
+fn isWideAstra(model: []const u8) bool {
+    return std.mem.eql(u8, model, "gpt-6.2-astra") or std.mem.eql(u8, model, "gpt-6.3-astra");
+}
 
 /// Subscription input cap for `codex` / `chatgpt-new`.
 pub fn subscriptionContextCap(model: []const u8) u64 {
     if (std.mem.eql(u8, model, "gpt-6.1-sol") or
         std.mem.eql(u8, model, "gpt-6.2-sol") or
-        std.mem.eql(u8, model, "gpt-6.2-astra"))
+        isWideAstra(model))
         return sol_subscription_context_window;
     return codex_context_window;
 }
 
-/// Lift `gpt-6.2-astra` up to the verified 500k subscription window when the
+/// Lift GPT-6.2/6.3 Astra up to the verified 500k subscription window when the
 /// live Codex/ChatGPT catalog advertises a wider `max_context_window` (e.g. 872k).
 pub fn effectiveSubscriptionCatalogContext(model: []const u8, context_window: u64, max_context_window: u64) u64 {
-    if (std.mem.eql(u8, model, "gpt-6.2-astra") and max_context_window > context_window) {
+    if (isWideAstra(model) and max_context_window > context_window) {
         return @max(context_window, @min(max_context_window, sol_subscription_context_window));
     }
     return context_window;
