@@ -1,0 +1,26 @@
+name: codegraff
+install_egress:
+  - github.com
+  - codeload.github.com
+  - pkg.machengine.org
+  - zigmirror.hryx.net
+  - zig.linus.dev
+install_cmd: |
+  set -eu
+  trap 'if [ -n "${RUNTA_ERROR_PATH:-}" ]; then echo "HarnessInstallError: Could not build the pinned Graff CLI" > "$RUNTA_ERROR_PATH"; fi' EXIT
+  python3 -I run.py --install
+  trap - EXIT
+defaults:
+  model: {type: str, required: true}
+kwargs:
+  reasoning_effort:
+    type: str
+    required: false
+    default: max
+    choices: [low, high, max]
+run_cmd: >-
+  python3 -I /bundle/codegraff/run.py
+  "{problem_statement_path}" "{model}" "{reasoning_effort}"
+output_artifacts:
+  - path: trajectory.json
+    source: /tmp/codegraff-arena/trajectory.json

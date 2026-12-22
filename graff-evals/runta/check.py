@@ -1,0 +1,130 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12,<3.14"
+# dependencies = ["harbor==0.24.0", "pyyaml>=6"]
+# ///
+"""Exercise the Runta command offline with a locally compiled CLI."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path[:0] = [str(REPO / "scripts/eval"), str(HERE.parent / "leaderboard")]
+from mock_model import ScriptedModel  # noqa: E402
+from proxy_trial import ANSWER, FAKE_KEY, TASK, WRITE  # noqa: E402
+from smoke import validate_atif  # noqa: E402
+
+
+def trial(binary, cfg, model, effort, api="openai-chat-completions", reject=False):
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        bundle = root / "bundle/codegraff"
+        exe = bundle / "bin/graff"
+        exe.parent.mkdir(parents=True)
+        exe.symlink_to(binary)
+        output = root / "logs"
+        target = Path(cfg["output_artifacts"][0]["source"])
+        assert target.name == "trajectory.json"
+        # Only the absolute artifact location and bundle root differ from Runta.
+        (bundle / "run.py").write_text(
+            (HERE / "run.py").read_text().replace(str(target.parent), str(output))
+        )
+        task = root / "test task.md"
+        task.write_text(TASK)
+        cwd = root / "work"
+        cwd.mkdir()
+        (root / "home").mkdir()
+        reasoning = "private synthetic reasoning"
+        call = dict(
+            index=0,
+            id="call_1",
+            type="function",
+            function=dict(name="write_file", arguments=json.dumps(WRITE)),
+        )
+        proxy = ScriptedModel(
+            [
+                dict(
+                    stream_deltas=[
+                        dict(reasoning_content=reasoning),
+                        dict(tool_calls=[call]),
+                    ]
+                ),
+                dict(text=ANSWER),
+            ]
+        )
+        port = proxy.start(0)
+        env = dict(
+            PATH=os.environ["PATH"],
+            HOME=str(root / "home"),
+            RUNTA_MODEL_API_KEY=FAKE_KEY,
+            RUNTA_MODEL_BASE_URL=f"http://127.0.0.1:{port}/v1/",
+            RUNTA_MODEL_API_FORMAT=api,
+            RUNTA_ERROR_PATH=str(root / "error"),
+        )
+        cmd = (
+            cfg["run_cmd"]
+            .replace("/bundle/codegraff", str(bundle))
+            .format(problem_statement_path=task, model=model, reasoning_effort=effort)
+        )
+        try:
+            result = subprocess.run(
+                ["sh", "-c", cmd], cwd=cwd, env=env, capture_output=True, timeout=45
+            )
+        finally:
+            proxy.stop()
+        if reject:
+            assert result.returncode and not proxy.requests
+            assert (root / "error").read_text().startswith("HarnessSetupError:")
+            return
+        assert not result.returncode, result.stderr[-600:]
+        assert (cwd / "answer.txt").read_text().strip() == "done"
+        assert not (cwd / ".graff").exists()
+        assert len(proxy.requests) == 2
+        for body, headers in zip(proxy.requests, proxy.request_headers, strict=True):
+            assert headers["authorization"] == "Bearer " + FAKE_KEY
+            assert body["model"] == model
+            assert body["max_tokens"] == 131072
+            assert body["reasoning_effort"] == effort
+            assert "thinking" not in body
+        assert any(
+            m.get("reasoning_content") == reasoning
+            for m in proxy.requests[1]["messages"]
+        )
+        payload = (output / target.name).read_bytes()
+        assert FAKE_KEY.encode() not in payload + result.stderr + result.stdout
+        assert reasoning.encode() not in payload
+        validate_atif(payload, model)
+        print("PASS", model, effort, "131072 tokens, tool call, reasoning replay, ATIF")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=REPO / "zig-out/bin/graff")
+    binary = parser.parse_args().binary.resolve(strict=True)
+    cfg = yaml.safe_load((HERE / "contract.yaml").read_text())
+    assert cfg["kwargs"]["reasoning_effort"]["default"] == "max"
+    assert cfg["output_artifacts"][0]["path"] == "trajectory.json"
+    assert (
+        sum((HERE / name).stat().st_size for name in ("contract.yaml", "run.py"))
+        <= 32000
+    )
+    subprocess.run(["sh", "-n", "-c", cfg["install_cmd"]], check=True)
+    for effort in cfg["kwargs"]["reasoning_effort"]["choices"]:
+        trial(binary, cfg, "kimi-k3", effort)
+    trial(binary, cfg, "moonshotai/Kimi-K3", "max")
+    trial(binary, cfg, "zai-org/GLM-5.3-Flash", "max")
+    trial(binary, cfg, "kimi-k3", "invalid", reject=True)
+    trial(binary, cfg, "kimi-k3", "max", "anthropic-messages", reject=True)
+    print("PASS invalid effort and incompatible transport rejected before model calls")
+
+
+if __name__ == "__main__":
+    main()
