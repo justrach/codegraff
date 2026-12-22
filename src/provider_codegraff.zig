@@ -57,7 +57,7 @@ test "Codegraff Responses allowlist matches the public gateway contract" {
 }
 
 test "Codegraff Messages allowlist: Claude aliases only, and only on codegraff" {
-    for ([_][]const u8{ "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5" }) |model|
+    for ([_][]const u8{ "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5" }) |model|
         try std.testing.expect(usesMessages("codegraff", model));
 
     for ([_][]const u8{ "gpt-6-sol", "gpt-5.6", "grok-4.6", "glm-5.3-flash", "gemini-3.7-flash" }) |model|

@@ -215,7 +215,7 @@ pub fn shapeOfPhases(phases: []const std.json.Value) Shape {
 /// worker that inherited the session default has a model but no stated tier,
 /// and the trace (and the policy cell it feeds) is keyed on the rung.
 pub fn tierOf(provider_id: []const u8, model: []const u8) ?Tier {
-    const l = tier_ladder.forProvider(provider_id) orelse return null;
+    const l = tier_ladder.claudeSeat(tier_ladder.forProvider(provider_id) orelse return null, model);
     if (l.isFrontier(model)) return .frontier;
     if (l.mid) |m| if (std.mem.eql(u8, m, model)) return .mid;
     if (l.small) |s| if (std.mem.eql(u8, s, model)) return .small;
