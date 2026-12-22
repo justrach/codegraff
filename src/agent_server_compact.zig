@@ -408,21 +408,21 @@ pub fn serverCompact(self: *Agent, automatic: bool) anyerror!usize {
 pub fn settlePending(self: *Agent) void {
     self.compact_backoff.pending_blob = false;
     if (!armFor(self)) return;
+    const before = self.effectiveContextTokens();
     if (pruneIf(self, true)) {
         self.closeCodexWs();
+        // The reply already counted the state; dropping its prefix cannot
+        // make it larger. Keep that bound until the first full resend counts
+        // the new window, without discounting visible input (#1686).
+        if (self.fullRequestEstimateTokens() > before) @import("agent_context.zig").replaceContextTokens(self, before);
     } else if (@import("compaction_window.zig").latestBlob(self.messages.items) != null) {
         @import("compact_backoff.zig").serverCompacted(&self.compact_backoff, self.history_rewrites, self.provider.compactAt(), self.provider.context, self.last_context_tokens);
     }
 }
 
-/// Drop every item before the most recent server compaction blob; the blob
-/// carries the pruned state (verified live). Returns false when there is no
-/// usable blob, so the caller falls back to the client-side policy.
-///
-/// Pair safety: a function_call_output AFTER the blob whose call was pruned
-/// would orphan locally (normalizeResponsesHistory doesn't repair pairing), so
-/// such histories are left to the client-side path. In practice the trailing
-/// blob lands at a response boundary where pairs are complete.
+/// Cut to the latest server state, retaining the live task. Refuse a cut
+/// that would split a tool pair, lose a pinned image or change a canonical
+/// window.
 pub fn pruneToLatestBlob(self: *Agent) bool {
     return pruneIf(self, enabled(self.provider));
 }
