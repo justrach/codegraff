@@ -124,16 +124,54 @@ export GRAFF_NO_PLUGINS=1 GRAFF_NO_TELEMETRY=1 GRAFF_NO_UPDATE_CHECK=1
 export GRAFF_BEHAVIOR_UPLOAD=off GRAFF_BEHAVIOR_TRACE=off GRAFF_FLEET=off
 export GRAFF_HOSTED_COMPACT=0 GRAFF_LEARN_AUTO=off NO_COLOR=1
 unset GRAFF_TOOL_ENV_PASS
+
+# Runta only receives the error file. Never copy raw provider text, command
+# output, paths or credentials into it. Graff already retries individual calls.
+transient_failure() {
+    reason="transient failure"
+    progress=""
+    while IFS= read -r line; do
+        case "$line" in
+            "note: "*" tool call(s) completed before the failure"*) progress=", tools already ran" ;;
+            "turn failed (transient_failure): "*)
+                case "$line" in
+                    *"server error (5xx)"*|*"HTTP 5"[0-9][0-9]*|*ServerError*) reason="provider server error (5xx)" ;;
+                    *status=429*|*"HTTP 429"*) reason="provider rate limited (429)" ;;
+                    *rate_limit*|*RateLimited*|*"rate limited"*) reason="provider rate limited" ;;
+                    *overloaded*|*"temporarily unavailable"*) reason="provider unavailable" ;;
+                    *UnknownHostName*|*NameServer*|*HostNameResolution*) reason="DNS failure" ;;
+                    *Tls*|*Certificate*|*CaWarmFailed*) reason="TLS connection failed" ;;
+                    *StreamStalled*|*"stream stalled"*) reason="stream stalled" ;;
+                    *StreamDropped*|*StreamInterrupted*|*StreamReadFailed*|*"stream dropped"*) reason="stream dropped" ;;
+                    *EmptyCompletion*|*"empty reply"*) reason="empty reply" ;;
+                    *HungRequest*|*TimedOut*|*"timed out"*|*timeout*) reason="request timeout" ;;
+                    *ConnectionRefused*) reason="connection refused" ;;
+                    *ConnectionResetByPeer*) reason="connection reset" ;;
+                    *"network error:"*) reason="network failure" ;;
+                    *) reason="transient failure" ;;
+                esac
+                ;;
+        esac
+    done <"$log"
+    fail HarnessExecutionError "Graff exit 75, $reason$progress" 75
+}
+
 move_state=yes
 if [ -e .graff ] || [ -L .graff ]; then move_state=no; fi
 status=0
+log=$OUT/graff.stderr
+trap 'rm -f "$log"' EXIT
 "$ROOT/bin/graff" --no-resume --no-subagent-tier --no-orchestrator --no-telemetry \
-    --learning-privacy local --model "runta/$model" -p -- "$prompt" </dev/null || status=$?
+    --learning-privacy local --model "runta/$model" -p -- "$prompt" </dev/null 2>"$log" || status=$?
 if [ "$move_state" = yes ] && [ -d .graff ] && [ ! -L .graff ]; then
     mv .graff "$OUT/state" || setup_fail "Could not move the generated Graff state"
 fi
 case "$status" in
     0) ;;
+    75) transient_failure ;;
+    4) fail HarnessExecutionError "Graff exit 4, provider quota exhausted" 4 ;;
+    77) fail HarnessExecutionError "Graff exit 77, authentication or access denied" 77 ;;
+    78) fail HarnessExecutionError "Graff exit 78, provider rejected the request" 78 ;;
     137) fail HarnessKilledError "Graff was killed" 137 ;;
     *) fail HarnessExecutionError "Graff exited with code $status" "$status" ;;
 esac

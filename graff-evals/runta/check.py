@@ -98,25 +98,91 @@ cat "$FIXTURE" > "$2"
             print("PASS install without Python, Git or Zig")
 
 
+def prepare_run(root, cfg, model, effort):
+    bundle = root / "bundle/codegraff"
+    exe = bundle / "bin/graff"
+    exe.parent.mkdir(parents=True)
+    target = Path(cfg["output_artifacts"][0]["source"])
+    assert target.name == "trajectory.json"
+    # Only the absolute artifact location and bundle root differ from Runta.
+    (bundle / "run.sh").write_text(
+        (HERE / "run.sh").read_text().replace(str(target.parent), str(root / "logs"))
+    )
+    task = root / "test task.md"
+    task.write_text(TASK)
+    (root / "work").mkdir()
+    (root / "home").mkdir()
+    env = dict(
+        PATH=str(minimal_path(root)),
+        HOME=str(root / "home"),
+        RUNTA_MODEL_API_KEY=FAKE_KEY,
+        RUNTA_MODEL_BASE_URL="http://127.0.0.1:1/v1/",
+        RUNTA_MODEL_API_FORMAT="openai-chat-completions",
+        RUNTA_ERROR_PATH=str(root / "error"),
+    )
+    cmd = (
+        cfg["run_cmd"]
+        .replace("/bundle/codegraff", str(bundle))
+        .format(problem_statement_path=task, model=model, reasoning_effort=effort)
+    )
+    return exe, env, ["sh", "-c", cmd]
+
+
+def diagnostics(cfg):
+    cases = {
+        "status=429": "rate limited",
+        "server error (5xx)": "server error",
+        "network error: UnknownHostName": "DNS",
+        "StreamDropped": "stream dropped",
+        "HungRequest": "timeout",
+        "EmptyCompletion": "empty reply",
+        "unexpected": "transient failure",
+    }
+    for detail, label in cases.items():
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            exe, env, cmd = prepare_run(root, cfg, "kimi-k3", "max")
+            env["DETAIL"] = detail
+            exe.write_text(
+                """#!/bin/sh
+if [ "$DETAIL" = StreamDropped ]; then
+    echo 'note: 2 tool call(s) completed before the failure; their work was not rolled back' >&2
+fi
+echo "turn failed (transient_failure): $DETAIL private-marker $RUNTA_MODEL_API_KEY" >&2
+echo 'unrelated: turn failed (transient_failure): status=429' >&2
+exit 75
+"""
+            )
+            exe.chmod(0o755)
+            result = subprocess.run(
+                cmd,
+                cwd=root / "work",
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert result.returncode == 75, result.stderr
+            message = (root / "error").read_text()
+            assert message.startswith("HarnessExecutionError:") and label in message, (
+                message
+            )
+            assert ("tools already ran" in message) == (detail == "StreamDropped"), (
+                message
+            )
+            assert ("rate limited" in message) == (detail == "status=429"), message
+            output = message + result.stdout + result.stderr
+            assert FAKE_KEY not in output and "private-marker" not in output
+            assert not (root / "logs/graff.stderr").exists()
+    print("PASS transient failures preserve exit 75 and report only safe diagnostics")
+
+
 def trial(binary, cfg, model, effort, api="openai-chat-completions", reject=False):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
-        bundle = root / "bundle/codegraff"
-        exe = bundle / "bin/graff"
-        exe.parent.mkdir(parents=True)
+        exe, env, cmd = prepare_run(root, cfg, model, effort)
         exe.symlink_to(binary)
-        output = root / "logs"
-        target = Path(cfg["output_artifacts"][0]["source"])
-        assert target.name == "trajectory.json"
-        # Only the absolute artifact location and bundle root differ from Runta.
-        (bundle / "run.sh").write_text(
-            (HERE / "run.sh").read_text().replace(str(target.parent), str(output))
-        )
-        task = root / "test task.md"
-        task.write_text(TASK)
         cwd = root / "work"
-        cwd.mkdir()
-        (root / "home").mkdir()
         reasoning = "private synthetic reasoning"
         call = dict(
             index=0,
@@ -136,22 +202,11 @@ def trial(binary, cfg, model, effort, api="openai-chat-completions", reject=Fals
             ]
         )
         port = proxy.start(0)
-        env = dict(
-            PATH=str(minimal_path(root)),
-            HOME=str(root / "home"),
-            RUNTA_MODEL_API_KEY=FAKE_KEY,
-            RUNTA_MODEL_BASE_URL=f"http://127.0.0.1:{port}/v1/",
-            RUNTA_MODEL_API_FORMAT=api,
-            RUNTA_ERROR_PATH=str(root / "error"),
-        )
-        cmd = (
-            cfg["run_cmd"]
-            .replace("/bundle/codegraff", str(bundle))
-            .format(problem_statement_path=task, model=model, reasoning_effort=effort)
-        )
+        env["RUNTA_MODEL_BASE_URL"] = f"http://127.0.0.1:{port}/v1/"
+        env["RUNTA_MODEL_API_FORMAT"] = api
         try:
             result = subprocess.run(
-                ["sh", "-c", cmd], cwd=cwd, env=env, capture_output=True, timeout=45
+                cmd, cwd=cwd, env=env, capture_output=True, timeout=45
             )
         finally:
             proxy.stop()
@@ -173,7 +228,7 @@ def trial(binary, cfg, model, effort, api="openai-chat-completions", reject=Fals
             m.get("reasoning_content") == reasoning
             for m in proxy.requests[1]["messages"]
         )
-        payload = (output / target.name).read_bytes()
+        payload = (root / "logs/trajectory.json").read_bytes()
         assert FAKE_KEY.encode() not in payload + result.stderr + result.stdout
         assert reasoning.encode() not in payload
         validate_atif(payload, model)
@@ -195,6 +250,7 @@ def main():
     subprocess.run(["sh", "-n", HERE / "run.sh"], check=True)
     install(binary, cfg)
     install(binary, cfg, corrupt=True)
+    diagnostics(cfg)
     for effort in cfg["kwargs"]["reasoning_effort"]["choices"]:
         trial(binary, cfg, "kimi-k3", effort)
     trial(binary, cfg, "moonshotai/Kimi-K3", "max")

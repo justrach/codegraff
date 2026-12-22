@@ -31,6 +31,12 @@ own sandbox. Only the native ATIF file is requested as a dashboard artifact.
 The file may contain task text, code, tool arguments and results. Inspect
 artifacts for sensitive content before making any dashboard public.
 
+Exit 75 means a transient failure during execution. Check the Exception tab
+for the category and whether tools already ran. The launcher reports only
+fixed labels and removes the temporary stderr log. Graff already retries
+individual requests. Inspect any saved trajectory before replaying an
+entire task, which can repeat tool actions and model costs.
+
 ## Offline check
 
 Build the CLI and exercise the contract with scripted model replies.
