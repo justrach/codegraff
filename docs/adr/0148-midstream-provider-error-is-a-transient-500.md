@@ -1,6 +1,7 @@
 # 0148. A mid-stream provider "internal error" is a transient 500, not overflow
 
-Status: accepted 2026-09-21. Reverses the `#1019` classification.
+Status: accepted 2026-09-21. Reverses the `#1019` classification. How the
+retry is shown is amended by [0410](0410-acp-turn-receipts.md): see the end.
 
 ## Context
 
@@ -62,3 +63,15 @@ turn. ACP has no replace/reset update, so a client that already painted the
 first stream will append the retry. If xAI ever returns this message
 for an oversized prompt before any output, add a size-bearing phrasing to the
 overflow table rather than reinstating this needle.
+
+## Amendment (2026-12-22)
+
+Since ADR 0410 a retry is progress, never answer text, so the `text` event
+with the retry line is gone. `--json` marks the failed call with
+`model_call_finished` `ok:false, retried:true`; a tracked ACP turn gets a
+`retrying` phase; the line REPL prints a dim `· retry n/N` line. A plain `-p`
+run prints that line on stderr: it has no chrome channel, and routing every
+retry through that channel had silenced it. The Tier 2 case no longer reads
+the retry line. It asserts the retried calls, that no extra `text` event
+appears, and that an earlier turn survives the retry, which an overflow trim
+would have dropped.

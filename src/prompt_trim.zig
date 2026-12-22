@@ -48,6 +48,10 @@ pub const public_write_note =
     \\Search open and closed issues first: add new evidence to a match, or reopen
     \\its canonical issue for an unresolved recurrence
     \\(a comment alone does not complete that), instead of filing a duplicate.
+    \\If the search fails, keep the report local. Never reopen a rejected,
+    \\withdrawn or out-of-scope issue, or one without fresh evidence. Verify the
+    \\final state and report it as it is: a denied reopen stays closed and needs
+    \\a maintainer.
 ;
 
 /// Replaces `claim_ownership_note`.

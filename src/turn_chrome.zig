@@ -3,7 +3,8 @@
 //! Production default: unlimited inner-loop model calls (`max_turn_model_calls = 0`).
 //! `GRAFF_MAX_TURN_MODEL_CALLS` is the opt-in cap. Inner-loop counters stay
 //! off the transcript (ADR 0021); retry notices still go through
-//! `tool_pulse.emitNotice` (ADR 0020: chrome, not output; --json drops them).
+//! `tool_pulse.emitNotice` (ADR 0020: chrome, not output; --json drops them,
+//! and a plain `-p` run prints them on stderr).
 
 const std = @import("std");
 const Io = std.Io;
@@ -69,7 +70,17 @@ pub fn emitRetryNotice(io: Io, notice: RetryNotice) void {
     var buf: [160]u8 = undefined;
     const text = formatRetryNotice(&buf, notice);
     if (text.len == 0) return;
+    // A plain `-p` run has no chrome channel, and its stdout is the answer.
+    // Say it on stderr: a long Retry-After must not look like a hang.
+    if (retryGoesToStderr()) return @import("tick_gate.zig").workerPrint("  {s}\n", .{text});
     tool_pulse.emitNotice(io, "{s}", .{text});
+}
+
+/// `-p` without --json. ACP is unattended too, but always in JSON mode, and
+/// reports retries through its lifecycle events instead (ADR 0410).
+fn retryGoesToStderr() bool {
+    const main_mod = @import("main.zig");
+    return main_mod.unattended and !main_mod.json_mode and @import("engine_sink.zig").hostedSink() == null;
 }
 
 /// Gate for a turn-pulse line if one is ever reintroduced. `#665` emptied
@@ -146,9 +157,12 @@ test "retry chrome stays out of ACP JSON and one-shot answer writers" {
         emitRetryNotice(undefined, .{ .err = error.RateLimited, .attempt = 1, .limit = 5, .delay_ms = 3200, .server_hint = true });
         emitRetryNotice(undefined, .{ .err = error.OpenAiFlaky404, .attempt = 1, .limit = 3, .delay_ms = 280 });
         try std.testing.expectEqualStrings("", output.written());
+        // Off the answer stream is not silent: plain -p says it on stderr.
+        try std.testing.expectEqual(!mode[0] and mode[1], retryGoesToStderr());
     }
     main_mod.json_mode = false;
     main_mod.unattended = false;
+    try std.testing.expect(!retryGoesToStderr());
     emitRetryNotice(undefined, .{ .err = error.UnknownHostName, .attempt = 1, .limit = 6, .delay_ms = 270 });
     emitRetryNotice(undefined, .{ .err = error.HungRequest, .attempt = 2, .limit = 6, .delay_ms = 550 });
     const text = output.written();
