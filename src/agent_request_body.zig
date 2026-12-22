@@ -149,7 +149,7 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
             else
                 "max_tokens";
             try s.objectField(cap_field);
-            try s.write(max_tokens);
+            try s.write(self.provider.max_output_tokens orelse max_tokens);
             if (stream) {
                 try s.objectField("stream");
                 try s.write(true);
@@ -215,7 +215,15 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
             try @import("openrouter_cache.zig").write(&s, self.provider.id, self.provider.model, http_headers.requestCacheKey(self.io, self.label, self, self.provider, &session_key), @import("cache_ttl.zig").control(self));
             // Provider-specific thinking controls and reasoning effort.
             const chat_compact = self.compaction_request and !self.server_compaction_request and !@import("compact_mix.zig").synthSessionEffort();
-            try @import("zai_wire.zig").writeChatExtras(&s, self.provider.id, self.provider.model, self.sendReasoningEffort(), @import("effort_route.zig").chatCompactionOrWireEffort(self.provider.id, self.provider.model, @tagName(effective_reasoning), chat_compact));
+            const router = @import("provider.zig").additional_router;
+            if (router != null and router.?.reasoning_effort_only and std.mem.eql(u8, self.provider.id, router.?.id)) {
+                if (self.sendReasoningEffort()) {
+                    try s.objectField("reasoning_effort");
+                    try s.write(if (chat_compact) "low" else if (effective_reasoning == .ultra) "max" else @tagName(effective_reasoning));
+                }
+            } else {
+                try @import("zai_wire.zig").writeChatExtras(&s, self.provider.id, self.provider.model, self.sendReasoningEffort(), @import("effort_route.zig").chatCompactionOrWireEffort(self.provider.id, self.provider.model, @tagName(effective_reasoning), chat_compact));
+            }
             // --output-schema: structured outputs (xAI docs' response_format).
             // A provider that rejected json_schema (#543, deepseek) degrades
             // dsh-style: the tools-off formatting turn carries the schema as a

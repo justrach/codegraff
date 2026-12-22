@@ -75,7 +75,9 @@ pub const State = struct {
     sticky_effort: bool = false,
 
     pub fn step(state: *State, self: *Agent, root: std.json.ObjectMap) !?[]const u8 {
+        if (self.atif_turn) |turn| turn.reply(root);
         const done = try @import("agent_steps.zig").stepForWire(self, root);
+        if (self.atif_turn) |turn| try turn.finish(self, done);
         return state.afterStep(self, root, done);
     }
 

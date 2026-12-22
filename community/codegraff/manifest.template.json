@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "id": "codegraff",
+  "display": "CodeGraff",
+  "vendor": "CodeGraff",
+  "homepage": "https://github.com/justrach/codegraff",
+  "license": "LicenseRef-Codegraff",
+  "logo": "logo.svg",
+  "version": "__RELEASE_VERSION__",
+  "install": {
+    "release": {
+      "url": "https://github.com/justrach/codegraff/releases/download/v<version>/graff-x86_64-linux.tar.gz",
+      "sha256": "__RELEASE_SHA256__"
+    },
+    "system_packages": ["curl", "coreutils", "tar", "bash", "git"]
+  },
+  "version_command": "<install>/graff-x86_64-linux/graff --version",
+  "wire_api": "openai-chat-reasoning-content",
+  "key_env": "HLB_GRAFF_API_KEY",
+  "files": [
+    {
+      "path": "/tmp/hlb-graff/router.json",
+      "format": "json",
+      "content": {
+        "id": "hlb",
+        "base_url": "<base_url>",
+        "env_key": "<key_env>",
+        "default_model": "<model>",
+        "takes_effort": true,
+        "reasoning_effort_only": true,
+        "context_window": "<context_window>",
+        "max_output_tokens": "<max_output_tokens>"
+      }
+    },
+    {
+      "path": "/tmp/hlb-graff/mcp.json",
+      "format": "json",
+      "content": {"mcpServers": {}}
+    }
+  ],
+  "env": {
+    "GRAFF_ROUTER_CONFIG": "/tmp/hlb-graff/router.json",
+    "GRAFF_REASONING_EFFORT": "<effort>",
+    "GRAFF_ATIF_PATH": "<logs>/trajectory.json",
+    "GRAFF_MCP_CONFIG": "/tmp/hlb-graff/mcp.json",
+    "GRAFF_NO_PLUGINS": "1",
+    "GRAFF_NO_TELEMETRY": "1",
+    "GRAFF_NO_UPDATE_CHECK": "1",
+    "GRAFF_BEHAVIOR_UPLOAD": "off",
+    "GRAFF_BEHAVIOR_TRACE": "off",
+    "GRAFF_HOSTED_COMPACT": "0",
+    "GRAFF_FLEET": "off",
+    "GRAFF_LEARN_AUTO": "off",
+    "NO_COLOR": "1"
+  },
+  "run": "if [ ! -e .graff ] && [ ! -L .graff ]; then trap 'if [ -d .graff ]; then mv .graff /tmp/hlb-graff/state; fi' EXIT; fi; <install>/graff-x86_64-linux/graff --no-resume --no-subagent-tier --no-orchestrator --no-telemetry --learning-privacy local --model 'hlb/<model>' -p -- <task> </dev/null > <logs>/graff.stdout 2> <logs>/graff.stderr",
+  "trajectory": "atif",
+  "notes": [
+    "License review required. The modified AGPL includes a Covered Companies term requiring separate permission from both licensors for covered use. See LICENSE in the pinned release.",
+    "Only native ATIF and the two CLI output streams are written to the agent logs. A new .graff state directory is moved out of the graded workspace on exit and stays inside the sandbox."
+  ],
+  "board": {
+    "command": "graff --no-resume --no-subagent-tier --no-orchestrator --no-telemetry --learning-privacy local --model 'hlb/<model>' -p -- <task>",
+    "wire_api": "Chat Completions through the metering proxy. Graff can replay earlier assistant reasoning_content with tool calls.",
+    "deviations": "One headless task in a fresh session with the shipped prompt and native tools. Router limits and effort come from the board. Workers inherit the same route. Plugin discovery, external MCP servers, hosted compaction, learning uploads, telemetry and update checks are disabled."
+  },
+  "settings": {
+    "context_window": {
+      "given": true,
+      "path": ["files", "/tmp/hlb-graff/router.json", "content", "context_window"],
+      "assumes": "The configured window for the selected router model in tokens.",
+      "source": "src/router_config.zig and src/provider.zig"
+    },
+    "output_limit": {
+      "given": true,
+      "path": ["files", "/tmp/hlb-graff/router.json", "content", "max_output_tokens"],
+      "sends": "The configured reply limit in max_tokens, or max_completion_tokens if the endpoint requires it.",
+      "source": "src/agent_request_body.zig"
+    },
+    "input_modalities": {
+      "given": false,
+      "behavior": "The task is text. Graff uses its built-in model capability checks for vision.",
+      "source": "src/vision.zig"
+    },
+    "compaction": {
+      "behavior": "Graff uses the configured window and its standard automatic compaction policy. The default threshold is 80 percent. Hosted compaction is off.",
+      "source": "src/provider.zig (compactAt), src/agent_compact.zig and src/gateway_compact.zig"
+    },
+    "effort": {
+      "path": ["env", "GRAFF_REASONING_EFFORT"],
+      "sends": "The router supports reasoning_effort. The selected level goes through Graff's normal model-specific effort handling.",
+      "source": "src/session_run.zig, src/effort_route.zig and src/agent_request_body.zig"
+    },
+    "sampling": {
+      "sends": "No temperature or top_p overrides on this route.",
+      "source": "src/agent_request_body.zig"
+    },
+    "disabled": [
+      {"feature": "Telemetry", "path": ["env", "GRAFF_NO_TELEMETRY"], "value": "1", "why": "Avoid external collection."},
+      {"feature": "Update checks", "path": ["env", "GRAFF_NO_UPDATE_CHECK"], "value": "1", "why": "Keep the pinned install offline."},
+      {"feature": "Hosted compaction", "path": ["env", "GRAFF_HOSTED_COMPACT"], "value": "0", "why": "Use only the metered model."},
+      {"feature": "Automatic learning setup", "path": ["env", "GRAFF_LEARN_AUTO"], "value": "off", "why": "Run inside a fresh task container."},
+      {"feature": "Fleet learning", "path": ["env", "GRAFF_FLEET"], "value": "off", "why": "Keep local state in the task container."},
+      {"feature": "Behavior uploads", "path": ["env", "GRAFF_BEHAVIOR_UPLOAD"], "value": "off", "why": "Avoid external collection."},
+      {"feature": "Behavior trace", "path": ["env", "GRAFF_BEHAVIOR_TRACE"], "value": "off", "why": "Use native ATIF for this run."},
+      {"feature": "Plugin discovery", "path": ["env", "GRAFF_NO_PLUGINS"], "value": "1", "why": "Use the shipped tools."},
+      {"feature": "External MCP servers", "path": ["files", "/tmp/hlb-graff/mcp.json", "content", "mcpServers"], "value": {}, "why": "Do not run external workspace or user MCP servers."},
+      {"feature": "Subagent model tiers", "path": ["run"], "value": "--no-subagent-tier", "why": "Keep workers on the selected route."},
+      {"feature": "Orchestrator handoff", "path": ["run"], "value": "--no-orchestrator", "why": "Do not switch to an executor model."}
+    ],
+    "tools": {
+      "default": "The lean one-shot catalog with native file and shell tools and deferred tool discovery. The sandbox controls network access.",
+      "source": "src/args.zig (effectiveLean), src/schema.zig and src/mcp_config.zig"
+    },
+    "instructions": {
+      "files": "Shipped one-shot system prompt and ordinary workspace instructions. No extra prompt is appended.",
+      "source": "src/prompt_text.zig and src/prompts.zig"
+    },
+    "permissions": {
+      "mode": "One-shot mode auto-approves native tools inside the task container. Stdin is closed.",
+      "source": "src/args.zig (effectiveYolo) and src/session_run.zig (initApprovalsHooksFleet)"
+    },
+    "loop": {
+      "limits": "No extra call or step budget. The harness uses its default stop and retry rules within the benchmark timeout.",
+      "source": "src/run_budget.zig and src/oneshot.zig"
+    }
+  }
+}

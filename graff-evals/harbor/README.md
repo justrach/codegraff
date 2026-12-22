@@ -18,8 +18,10 @@ uv sync --project graff-evals/harbor
 
 The model is `provider/model` as graff names it. Harbor passes the provider's
 key through to graff (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`OPENROUTER_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, ...). graff has no
-generic base-URL override, so a custom endpoint needs a graff provider for it.
+`OPENROUTER_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, ...). This adapter expects a configured provider.
+For the Harness Leaderboard, use the [community manifest](../leaderboard/README.md).
+It configures the metering proxy, per-model limits and native ATIF export inside
+the task container.
 
 ```sh
 export ANTHROPIC_API_KEY=...

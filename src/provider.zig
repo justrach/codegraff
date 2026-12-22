@@ -63,6 +63,21 @@ pub const ProviderSpec = struct {
     catalog: CatalogKind = .baked,
     models_url: []const u8 = "",
     takes_effort: bool = false,
+    /// Proxies may implement reasoning_effort but reject vendor-specific
+    /// thinking controls inferred from the model name.
+    reasoning_effort_only: bool = false,
+
+    /// Explicit limits belong to the configured model on this route only.
+    default_limits: ModelLimits = .{},
+
+    pub const ModelLimits = struct {
+        context_window: ?u32 = null,
+        max_output_tokens: ?u32 = null,
+    };
+
+    pub fn limitsFor(spec: ProviderSpec, model: []const u8) ModelLimits {
+        return if (std.mem.eql(u8, spec.default_model, model)) spec.default_limits else .{};
+    }
 };
 
 pub const provider_specs = [_]ProviderSpec{
@@ -210,6 +225,7 @@ pub const Provider = struct {
     api_key: []const u8,
     model: []const u8,
     context: u64,
+    max_output_tokens: ?u32 = null,
     account: []const u8 = "", // ChatGPT account id, codex/responses only
     source: Keys.CredentialSource = .none, // #148: how api_key was obtained — only .login tokens auto-refresh
 
@@ -297,8 +313,10 @@ pub const Provider = struct {
             var out = base;
             out.model = model;
             out.context = contextWindowFor(base.id, model);
+            if (!std.mem.eql(u8, base.model, model)) out.max_output_tokens = null;
             return out;
         };
+        const limits = spec.limitsFor(model);
         const is_kimi_anthropic = std.mem.eql(u8, spec.id, "kimi") and pricing.kimiProtocol(model) == .anthropic;
         const is_xai_responses = std.mem.eql(u8, spec.id, "xai") and g_xai_responses;
         return .{
@@ -308,7 +326,8 @@ pub const Provider = struct {
             .url = resolvedUrl(spec, model),
             .api_key = base.api_key,
             .model = model,
-            .context = contextWindowFor(spec.id, model),
+            .context = limits.context_window orelse contextWindowFor(spec.id, model),
+            .max_output_tokens = limits.max_output_tokens,
             .account = base.account,
             .source = base.source,
         };
@@ -403,6 +422,7 @@ pub const Keys = struct {
     }
 
     pub fn build(keys: Keys, spec: ProviderSpec, key: []const u8, model: []const u8) Provider {
+        const limits = spec.limitsFor(model);
         const is_codex = std.mem.eql(u8, spec.id, "codex");
         const is_kimi_anthropic = std.mem.eql(u8, spec.id, "kimi") and pricing.kimiProtocol(model) == .anthropic;
         const is_xai_responses = std.mem.eql(u8, spec.id, "xai") and g_xai_responses;
@@ -413,7 +433,8 @@ pub const Keys = struct {
             .url = resolvedUrl(spec, model),
             .api_key = key,
             .model = model,
-            .context = contextWindowFor(spec.id, model),
+            .context = limits.context_window orelse contextWindowFor(spec.id, model),
+            .max_output_tokens = limits.max_output_tokens,
             .account = if (is_codex) keys.codex_account else "",
             .source = keys.source(spec.id),
         };

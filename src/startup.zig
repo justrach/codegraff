@@ -272,8 +272,9 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
     }
     if (flags.oneshot_prompt == null and flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "tui"))
         std.process.fatal("use graff tui [arguments]: put tui before its flags", .{});
-    router_config.load(io, arena) catch |err|
-        std.process.fatal("invalid {s}: {s}", .{ router_config.path, @errorName(err) });
+    const router_override = init.environ_map.get("GRAFF_ROUTER_CONFIG");
+    router_config.load(io, arena, router_override) catch |err|
+        std.process.fatal("invalid {s}: {s}", .{ if (router_override != null) "GRAFF_ROUTER_CONFIG" else router_config.path, @errorName(err) });
     // #402: pin THE codex credential directory ($CODEX_HOME, else ~/.codex) before
     // anything can read or write auth.json — `graff login` is dispatched below,
     // and every later reader (startup, /login, the mid-turn refresh, subagents)

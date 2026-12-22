@@ -79,6 +79,7 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
     {
         for (results) |*result| result.not_started = true;
         @import("turn_lifecycle.zig").results(self, calls, results);
+        if (self.atif_turn) |turn| try turn.tools(self, calls, results);
         return results;
     }
     if (calls.len != 0) @import("turn_lifecycle.zig").phase(self, .tool);
@@ -224,6 +225,7 @@ pub fn runTools(self: *Agent, calls: []const ToolCall) ![]ExecResult {
     try @import("tool_repeat.zig").observe(self, calls, results); // #1706, after display: the notice is for the model
     // Model-only advice must not affect receipts, event streams or repeat fingerprints.
     @import("project_checks.zig").append(self, calls, results);
+    if (self.atif_turn) |turn| try turn.tools(self, calls, results);
     return results;
 }
 

@@ -19,6 +19,7 @@ pub const usage_text =
     \\                                   prompts (implies --yolo) unless --safe is given
     \\                                   (one bare word that looks like a command, e.g. `graff status`,
     \\                                   is refused as an unknown command; `graff -p status` sends it)
+    \\  graff -p -- "prompt"             pass a literal task even when it begins with a dash
     \\  graff login                      get a codegraff key (device-code OAuth)
     \\  graff login chatgpt              ChatGPT sign-in (also: codex, openai)
     \\  graff login anthropic            Claude subscription browser sign-in (also: ant)
@@ -143,6 +144,9 @@ pub const usage_text =
     \\  -h, --help       this help
     \\  -V, --version    print one line, `graff <version>` (history: graff changelog)
     \\
+    \\For a custom router, GRAFF_ROUTER_CONFIG selects an absolute JSON path.
+    \\GRAFF_REASONING_EFFORT sets the startup effort. GRAFF_ATIF_PATH exports the
+    \\task, replies and tool data to a new absolute file. Treat it as sensitive.
     \\keys: <PROVIDER>_API_KEY env vars, `graff key set`, or `graff login`;
     \\a Codex CLI login is picked up automatically.
     \\inside the REPL: /help lists commands, a bare "/" opens the command menu,

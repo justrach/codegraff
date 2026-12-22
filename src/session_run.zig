@@ -257,6 +257,11 @@ pub fn buildRootAgent(
     // rendered on first switch with the same built-in + live MCP inputs.
     try root.ensureRootTools(default_provider.kind);
     repl_glue.loadThinkingSettings(io, arena, &root); // {"effort":...,"fast":...} persisted by /effort and /fast
+    if (environ_map.get("GRAFF_REASONING_EFFORT")) |requested| {
+        root.reasoning = startupEffort(root.provider, requested) orelse
+            std.process.fatal("invalid or unsupported GRAFF_REASONING_EFFORT for this model", .{});
+        root.jev_effort_pending.user_pinned = true;
+    }
     if (flags.goal_flag) |g| { // --goal is STANDING (#318): every turn (incl. --json/-p/SDK), never model-retired
         root.goal_flag = try arena.dupe(u8, g); // kept: re-applied over every loadSession, incl. /resume
         root.goal = goal_flow.standingGoalFromFlag(root.goal_flag.?, null, root.todos.items, util.unixMs(io));
@@ -310,6 +315,26 @@ pub fn buildRootAgent(
     const pull_args = .{ io, arena, client, telemetry.g_telem, telem_endpoint, scoring.providerClass(root.provider.model), arena.dupe(u8, pull_esh) catch pull_esh, fleet.g_agent_types };
     if (comptime @import("build_options").learn) fleet.g_elites_future = io.concurrent(fleet.pullElites, pull_args) catch io.async(fleet.pullElites, pull_args);
     return root;
+}
+
+/// Use the model's normal effort ladder for headless launches without writing
+/// workspace settings. "default" selects Graff's usual starting level.
+fn startupEffort(route: provider_mod.Provider, requested: []const u8) ?main_mod.ReasoningEffort {
+    const levels = @import("effort_route.zig");
+    if (!@import("schema.zig").providerTakesEffort(route.kind, route.id, route.model)) return null;
+    const level = levels.normalize(route.id, route.model, if (std.mem.eql(u8, requested, "default")) "medium" else requested);
+    if (!levels.allows(route.id, route.model, level)) return null;
+    return std.meta.stringToEnum(main_mod.ReasoningEffort, level);
+}
+
+test "startup effort validates the selected model and supports the default effort" {
+    const keys: provider_mod.Keys = .{ .values = @splat(null) };
+    const route = keys.build(provider_mod.specFor("xai").?, "key", "grok-4.7");
+    try std.testing.expectEqual(main_mod.ReasoningEffort.medium, startupEffort(route, "default").?);
+    try std.testing.expectEqual(main_mod.ReasoningEffort.low, startupEffort(route, "low").?);
+    try std.testing.expectEqual(main_mod.ReasoningEffort.high, startupEffort(route, "high").?);
+    try std.testing.expectEqual(null, startupEffort(route, "none"));
+    try std.testing.expectEqual(null, startupEffort(route, "oops"));
 }
 
 /// Save-from-the-start (so a killed session isn't a total loss) + the

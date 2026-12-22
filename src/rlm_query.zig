@@ -100,7 +100,7 @@ pub fn buildBody(gpa: Allocator, provider: Provider, prompt: []const u8) ![]u8 {
     switch (provider.kind) {
         .openai => {
             try s.objectField("max_tokens");
-            try s.write(max_out_tokens);
+            try s.write(@min(max_out_tokens, provider.max_output_tokens orelse max_out_tokens));
             try s.objectField("messages");
             try s.beginArray();
             try s.beginObject();

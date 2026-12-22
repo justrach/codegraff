@@ -370,6 +370,8 @@ fn cachedSnapshot(io: Io, arena: Allocator, home: []const u8, spec: provider.Pro
 /// independent of the client-version filter on that live catalog.
 pub fn activate(arena: Allocator, spec: provider.ProviderSpec, discovered: []const pricing.ModelInfo) bool {
     if (discovered.len == 0) return false;
+    if (spec.default_limits.context_window != null or spec.default_limits.max_output_tokens != null)
+        return @import("router_config.zig").activatePinned(arena, spec, discovered);
     if (std.mem.eql(u8, spec.id, "chatgpt-new")) {
         for (discovered) |model| {
             if (std.mem.eql(u8, model.provider, spec.id) and std.mem.eql(u8, model.name, "gpt-6.3-astra"))

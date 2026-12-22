@@ -112,6 +112,8 @@ pub fn initSession(io: std.Io, gpa: Allocator, arena: Allocator, parent: *const 
 
 pub fn build(gpa: Allocator, parent: *const Map) Allocator.Error!Map {
     var m = try parent.clone(gpa);
+    // A nested CLI must never compete for the parent process's export.
+    _ = m.swapRemove("GRAFF_ATIF_PATH");
     errdefer m.deinit();
     const pass = parent.get(pass_env) orelse "";
     for (provider.provider_specs) |spec| scrub(&m, spec.env_key, pass);
@@ -188,13 +190,14 @@ test "#1267: tool env drops the provider keys graff reads and keeps the rest" {
     var parent = try fakeParent(gpa);
     defer parent.deinit();
     try parent.put("MYROUTER_API_KEY", "router-fake");
+    try parent.put("GRAFF_ATIF_PATH", "/tmp/trajectory.json");
     const saved_router = provider.additional_router;
     defer provider.additional_router = saved_router;
     provider.additional_router = .{ .id = "myrouter", .display_name = "My Router", .kind = .openai, .auth = .bearer, .url = "http://127.0.0.1:9/v1/chat/completions", .env_key = "MYROUTER_API_KEY", .default_model = "m" };
 
     var m = try build(gpa, &parent);
     defer m.deinit();
-    for ([_][]const u8{ "OPENAI_API_KEY", "XAI_API_KEY", "CODEGRAFF_API_KEY", "GRAFF_TELEMETRY_KEY", "MYROUTER_API_KEY" }) |name|
+    for ([_][]const u8{ "OPENAI_API_KEY", "XAI_API_KEY", "CODEGRAFF_API_KEY", "GRAFF_TELEMETRY_KEY", "MYROUTER_API_KEY", "GRAFF_ATIF_PATH" }) |name|
         try std.testing.expect(m.get(name) == null);
     try std.testing.expect(std.mem.endsWith(u8, m.get("PATH").?, "/usr/bin:/bin")); // #832 may put its shim first
     try std.testing.expectEqualStrings("/tmp", m.get("HOME").?);

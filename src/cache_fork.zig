@@ -78,7 +78,7 @@ pub fn warm(self: *Agent) bool {
     const out = if (self.provider.kind == .anthropic)
         claude.maxTokens(self.provider.model, self.reasoning, default_max)
     else
-        default_max;
+        self.provider.max_output_tokens orelse default_max;
     return self.effectiveContextTokens() +| out +| instruction_tokens <= self.provider.context;
 }
 

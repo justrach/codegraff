@@ -116,6 +116,7 @@ pub const Tracer = struct {
     // Assigned once before the first root turn. Keeping this on the stable
     // shared tracer avoids a process-global pointer race on worker callbacks.
     behavior: ?*BehaviorTrace = null,
+    atif: ?@import("atif.zig").Recorder = null,
 
     pub fn api(self: *Tracer, label: []const u8, from_subagent: bool, model: []const u8, ms: i64, req_bytes: usize, resp_bytes: usize, context_tokens: u64, cache_read: u64, is_error: bool) void {
         if (telemetry.g_telem) |t| t.countApi(model, is_error);

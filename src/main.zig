@@ -51,7 +51,7 @@ const learn_cli = @import("learn_cli.zig");
 test {
     _ = .{ @import("http2_buffered.zig"), @import("clipboard_native.zig"), @import("clipboard_edge_tests.zig"), @import("clipboard_failure_tests.zig"), @import("process_runner_clipboard_tests.zig") };
     _ = .{ @import("server_orphan.zig"), @import("term_sender.zig"), @import("linux_landlock.zig"), @import("console.zig"), @import("console_bytes.zig"), @import("console_tests.zig"), @import("console_cursor_tests.zig") };
-    _ = .{ @import("repo_transaction.zig"), @import("compact_send_gate.zig"), @import("agent_request_budget.zig") };
+    _ = .{ @import("atif.zig"), @import("repo_transaction.zig"), @import("compact_send_gate.zig"), @import("agent_request_budget.zig") };
     _ = .{ @import("pr_command.zig"), @import("pr_evidence.zig"), @import("artifact_repository.zig"), @import("artifact_claim_ledger.zig"), @import("artifact_claim_store.zig"), @import("artifact_claim_stale.zig"), @import("artifact_claim_unresolved.zig"), @import("artifact_claim_inventory.zig") };
     _ = .{ @import("argstream_citation_tests.zig"), @import("acp_reauth_tests.zig"), @import("auth_recovery.zig") }; // unit_tests' root is main.zig only, so reference every split-out module or its tests silently never run
     _ = pricing;
@@ -321,7 +321,6 @@ pub fn main(init: std.process.Init) !void {
     defer @import("boot_prewarm.zig").discard(io); // no-op once adopted; any return before the registry's teardown stops it
     session_start.loadScoreSigningKey(io, arena, init.environ_map);
     boot.mark(io, .workspace);
-    // Session trace (best-effort: a failed open just disables tracing).
     var trace_buf: [8 * 1024]u8 = undefined;
     var trace_open = session_start.openTraceFile(io, run_trace_path, &trace_buf);
     defer if (trace_open.file) |f| f.close(io);
@@ -333,9 +332,9 @@ pub fn main(init: std.process.Init) !void {
         .identity = identity,
         .path = run_trace_path,
     };
+    tracer.atif = try @import("atif.zig").Recorder.open(init);
+    defer if (tracer.atif) |*log| log.close(io);
     boot.attach(&tracer);
-    // One trajectory file per run; the archive reader scans the directory.
-    // Node ids restart per run and cross-run lineage threads through prompt_sha.
     var traj_buf: [8 * 1024]u8 = undefined;
     var traj_open = session_start.openTrajFile(io, run_trajectory_path, &traj_buf);
     defer if (traj_open.file) |f| f.close(io);

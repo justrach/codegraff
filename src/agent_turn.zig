@@ -7,6 +7,9 @@ const empty_completion = @import("agent_empty_completion.zig");
 const turn_inbox = @import("turn_inbox.zig");
 
 pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![]const u8 {
+    var export_turn = try @import("atif.zig").begin(self);
+    self.atif_turn = if (export_turn) |*turn| turn else null;
+    defer self.atif_turn = null;
     const journal = @import("operation_journal.zig");
     journal.event(self, .turn_begin, null);
     var failed = false;

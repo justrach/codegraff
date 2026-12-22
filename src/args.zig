@@ -94,8 +94,8 @@ pub const Flags = struct {
     /// update/title/repl/tui/acp/worktree/sandboxes/cube) — those aren't a one-shot
     /// prompt even with no --print/-p flag.
     is_subcommand: bool = false,
-    /// The joined positional args as a one-shot prompt (`harness "say hi"`
-    /// or `harness -p "..."`), or null when positionals[0] is a subcommand.
+    /// The joined positional args as a one-shot prompt, or the literal tail
+    /// of `-p --`, which never enters the subcommand dispatch path.
     oneshot_prompt: ?[]const u8 = null,
 
     /// One-shot is autonomous by default: -p implies --yolo — the typed-out
@@ -134,6 +134,13 @@ pub fn parse(init: std.process.Init) !Flags {
         while (it.next()) |arg| {
             if (flags.positionals.items.len > 0 and cli_flags.passesThrough(flags.positionals.items[0])) {
                 try flags.positionals.append(arena, try arena.dupe(u8, arg));
+            } else if (flags.print_flag and flags.positionals.items.len == 0 and std.mem.eql(u8, arg, "--")) {
+                // Keep untrusted prompt text out of positionals: startup also
+                // dispatches commands directly from positionals[0].
+                var words: std.ArrayList([]const u8) = .empty;
+                while (it.next()) |word| try words.append(arena, word);
+                if (words.items.len > 0) flags.oneshot_prompt = try std.mem.join(arena, " ", words.items);
+                break;
             } else if (std.mem.startsWith(u8, arg, "-")) {
                 // ADR 0374: every flag is in cli_flags.table; `--name=value`
                 // works for each value-taking one, and a switch refuses `=value`.
@@ -473,6 +480,41 @@ test "tui is a reserved subcommand, not a one-shot prompt" {
     try std.testing.expect(tui_flags.is_subcommand);
     try std.testing.expect(tui_flags.yolo_flag);
     try std.testing.expect(tui_flags.oneshot_prompt == null);
+}
+
+test "literal print prompt: -p -- keeps flags and commands out of dispatch" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    const orchestrator = @import("orchestrator_mode.zig");
+    const pinned = orchestrator.seat_pinned;
+    const lean = no_local_tools.lean;
+    const eval = no_local_tools.eval_configured;
+    defer {
+        orchestrator.seat_pinned = pinned;
+        no_local_tools.lean = lean;
+        no_local_tools.eval_configured = eval;
+    }
+    inline for (.{ "--help", "-", "--", "--model=other", "login", "acp", "title", "update", "mcp", "keys", "---\nformat this\n" }) |task| {
+        const argv: std.process.Args.Vector = if (@import("builtin").os.tag == .windows)
+            std.unicode.utf8ToUtf16LeStringLiteral("graff -p --safe --model=a/b -- \"" ++ task ++ "\"")
+        else
+            &.{ "graff", "-p", "--safe", "--model=a/b", "--", task };
+        const flags = try parse(.{
+            .minimal = .{ .args = .{ .vector = argv }, .environ = .empty },
+            .arena = &arena,
+            .gpa = std.testing.allocator,
+            .io = std.testing.io,
+            .environ_map = &env,
+            .preopens = .empty,
+        });
+        try std.testing.expectEqualStrings(task, flags.oneshot_prompt.?);
+        try std.testing.expectEqualStrings("a/b", flags.model_flag.?);
+        try std.testing.expect(flags.safe_flag and !flags.effectiveYolo());
+        try std.testing.expect(!flags.help_flag and !flags.login_flag and !flags.is_subcommand);
+        try std.testing.expectEqual(0, flags.positionals.items.len);
+    }
 }
 
 test "effectiveYolo: -p implies yolo, --safe opts out, interactive untouched" {

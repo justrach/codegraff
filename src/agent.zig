@@ -112,6 +112,7 @@ pub const Agent = struct {
     nanocua_turn: ?*@import("nanocua_turn.zig").Turn = null,
     permission: ?@import("engine_permission.zig").Handler = null,
     approvals: ?*approvals_mod.Approvals = null, // shared bash-approval state, set by main()
+    atif_turn: ?*@import("atif.zig").Turn = null,
     tracer: ?*trace.Tracer = null, // shared JSONL event trace, set by main()
     run_budget: ?*run_budget_mod.RunBudget = null, // shared invocation-wide call/concurrency ceiling
     depth: u8 = 0, // root/auxiliary = 0; delegated child = 1
