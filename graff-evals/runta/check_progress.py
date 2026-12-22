@@ -34,6 +34,59 @@ SUCCESS = [
     dict(text="Verified answer.txt."),
 ]
 LOOP = [WRITE] + [dict(stream_deltas=[dict(reasoning_content=REPEAT)])] * 3
+WAIT_FOR_JOB = [
+    dict(
+        tool="shell",
+        arguments=dict(
+            run_in_background=True,
+            # The exit notice must carry the actual output, not just the command.
+            command="sleep 0.5; echo done >> answer.txt; printf 'OUTPUT:%s\\n' READY",
+        ),
+    ),
+    dict(tool="yield_turn", arguments=dict(message="Waiting for the background job.")),
+    dict(text="Verified the background result."),
+]
+AUTO_PROMOTED = [
+    dict(
+        tool="shell",
+        arguments=dict(
+            timeout=5000,
+            command="sleep 6; echo done >> answer.txt; printf 'OUTPUT:%s\\n' READY",
+        ),
+    ),
+    *WAIT_FOR_JOB[1:],
+]
+NEED_INPUT = [
+    dict(tool="yield_turn", arguments=dict(message="Please attach the missing input."))
+]
+
+
+def check_work(script, steps, requests, answer, calls):
+    if script is NEED_INPUT:
+        assert not answer.exists()
+        assert calls == ["yield_turn"]
+    elif script is WAIT_FOR_JOB or script is AUTO_PROMOTED:
+        assert calls == ["shell", "yield_turn"]
+        assert answer.read_text() == "done\n"  # append exactly once
+        assert steps[-1]["message"] == script[-1]["text"]
+        if script is AUTO_PROMOTED:
+            assert "automatically moved to the background" in json.dumps(
+                requests[1]["messages"]
+            )
+        assert (
+            sum(
+                m["role"] == "user"
+                and " exited 0:" in m["content"]
+                and "OUTPUT:READY" in m["content"]
+                for m in requests[2]["messages"]
+            )
+            == 1
+        )
+    else:
+        assert answer.read_text().strip() == "done"
+        assert calls == (
+            ["write_file", "read_file"] if script is SUCCESS else ["write_file"]
+        )
 
 
 def trial(binary, script, code, reason, model_id="deepseek-flash"):
@@ -66,7 +119,7 @@ def trial(binary, script, code, reason, model_id="deepseek-flash"):
             def reply_for(self, body, headers):
                 reply = super().reply_for(body, headers)
                 if (
-                    len(self.requests) == 2
+                    len(self.requests) == (2 if code == 143 else 1)
                     and headers.get("authorization") == "Bearer " + key
                 ):
                     pid = int((root / "argv").read_text().splitlines()[0])
@@ -96,7 +149,7 @@ def trial(binary, script, code, reason, model_id="deepseek-flash"):
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=12,
+                timeout=25 if script is AUTO_PROMOTED else 12,
             )
         finally:
             model.stop()
@@ -111,25 +164,26 @@ def trial(binary, script, code, reason, model_id="deepseek-flash"):
         calls = [
             c["function_name"] for step in steps for c in step.get("tool_calls", [])
         ]
-        assert calls == (["write_file", "read_file"] if code == 0 else ["write_file"])
-        assert (work / "answer.txt").read_text().strip() == "done"
         diagnostic = (logs / "diagnostics.json").read_text()
         report = json.loads(diagnostic)
         assert report["exit_code"] == code and report["reason"] == reason
         assert all(req["model"] == model_id for req in model.requests)
         assert report["tools_finished"] == len(calls)
+        assert report["yield_calls"] == calls.count("yield_turn")
         assert report["calls_started"] == len(model.requests) == len(script)
-        if code == 0:
-            assert report["calls_failed"] == 0
+        check_work(script, steps, model.requests, work / "answer.txt", calls)
+        if code == 0 or reason == "unfinished_work":
+            assert report["calls_failed"] == report["tool_errors"] == 0
             assert all(req["reasoning_effort"] == "max" for req in model.requests)
+        if script is SUCCESS:
             assert any(
                 m.get("reasoning_content") == LONG
                 for m in model.requests[-1]["messages"]
             )
-        elif code == 2:
+        elif reason == "model_loop":
             assert report["calls_failed"] == 3
             assert report["last_guard"] == "repetitive_reasoning"
-        else:
+        elif code == 143:
             assert model.sent and report["signal_sender"]
             if sys.platform == "linux":
                 sender = Path("/proc/self/comm").read_text().strip()
@@ -155,3 +209,6 @@ if __name__ == "__main__":
     trial(executable, SUCCESS, 0, "completed", "kimi-k3")
     trial(executable, LOOP, 2, "model_loop")
     trial(executable, [WRITE, {}], 143, "sigterm")
+    trial(executable, NEED_INPUT, 2, "unfinished_work", "kimi-k3")
+    trial(executable, WAIT_FOR_JOB, 0, "completed", "kimi-k3")
+    trial(executable, AUTO_PROMOTED, 0, "completed", "kimi-k3")

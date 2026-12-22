@@ -442,6 +442,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0421](0421-benchmark-exports.md) | Pin router model limits at launch and opt into atomic ATIF snapshots of live steps, including worker turns. |
 | [0422](0422-runtime-ca-bundle.md) | Allow a launcher to supply additional CA roots for the shared HTTP/1.1 client and its replacement generations. |
 | [0423](0423-evaluation-input-and-reasoning.md) | Read one-shot tasks from redirected input and configure the raw reasoning limit separately from visible output. |
+| [0424](0424-one-shot-job-handoffs.md) | One-shot launchers can defer a handoff while a finite shell job has a result outstanding. |
 
 ## When to write one
 

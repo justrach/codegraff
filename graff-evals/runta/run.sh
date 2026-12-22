@@ -1,9 +1,9 @@
 #!/bin/sh
 # Runta copies the Gist as plain text. Use sh for both entry points.
 set -eu
-URL=https://github.com/justrach/codegraff/releases/download/runta-0.302.74.115-3/graff-x86_64-linux
-SHA256=2f5527aaa694efb78458ef369677ec531f6bb802a56e12dce1f5a077a86c7216
-VERSION=v0.302.74.115-runta.3
+URL=https://github.com/justrach/codegraff/releases/download/runta-0.302.74.115-4/graff-x86_64-linux
+SHA256=35192ceece19313116cd53345008ebf6199fba7cc8bfd87db83d3a76d4d6f235
+VERSION=v0.302.74.115-runta.4
 ROOT=$(dirname "$0")
 OUT=/tmp/codegraff-arena
 
@@ -131,6 +131,7 @@ printf '%s\n' '{"mcpServers":{}}' >"$GRAFF_MCP_CONFIG"
 export GRAFF_NO_PLUGINS=1 GRAFF_NO_TELEMETRY=1 GRAFF_NO_UPDATE_CHECK=1
 export GRAFF_BEHAVIOR_UPLOAD=off GRAFF_BEHAVIOR_TRACE=off GRAFF_FLEET=off
 export GRAFF_HOSTED_COMPACT=0 GRAFF_LEARN_AUTO=off NO_COLOR=1
+export GRAFF_WAIT_ON_YIELD=1
 unset GRAFF_TOOL_ENV_PASS
 
 # The sandbox may provide a CA bundle outside Zig's system search paths.
@@ -227,7 +228,7 @@ out, code, version = sys.argv[1:]
 code = int(code)
 report = dict(version=version, exit_code=code, reason="unknown", signal_sender=None,
               calls_started=0, calls_finished=0, calls_failed=0, calls_retried=0,
-              tools_started=0, tools_finished=0, tool_errors=0, duration_ms=None,
+              tools_started=0, tools_finished=0, tool_errors=0, yield_calls=0, duration_ms=None,
               last_guard=None, guard_stops=0, result_seen=False, partial_log=False)
 
 def lines(name):
@@ -274,6 +275,7 @@ for line in lines("graff.jsonl"):
         report["calls_retried"] += event.get("retried") is True
     elif kind == "tool_call_started":
         report["tools_started"] += 1
+        report["yield_calls"] += event.get("name") == "yield_turn"
     elif kind == "tool_call_finished":
         report["tools_finished"] += 1
         report["tool_errors"] += event.get("is_error") is True
@@ -320,7 +322,7 @@ run_graff() {
     status=0
     "$ROOT/bin/graff" --json --no-resume --no-subagent-tier --no-orchestrator --no-telemetry \
         --learning-privacy local --model "runta/$model" \
-        --append-system-prompt "Manage services by their exact process IDs. Avoid broad name or command-line matches. Leave services running only when the task requires it." \
+        --append-system-prompt "Manage services by their exact process IDs. Avoid broad name or command-line matches. Leave services running only when the task requires it. For background builds or downloads, use shell action=output with a positive wait_ms or finish a plain reply to wait for an exit notice. Reserve yield_turn for missing user input." \
         -p --prompt-stdin <"$task" >"$events" 2>"$log" || status=$?
     if [ "$move_state" = yes ] && [ -d .graff ] && [ ! -L .graff ]; then
         mv .graff "$OUT/$1" || setup_fail "Could not move the generated Graff state"

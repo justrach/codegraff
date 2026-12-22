@@ -25,20 +25,26 @@ const tty = terminal.tty;
 const cap: usize = 16;
 const poll_ms: u64 = 50;
 const server_probe_interval_ms: u64 = 1000;
+const yield_wait_ms = std.time.ms_per_min;
+const max_quiet_yields = 3;
 
 /// Fixed-capacity set of finite background shell job IDs launched or observed
 /// running during the current root turn. Zero heap allocation.
 pub const TurnJobs = struct {
     ids: [cap]u64 = @splat(0),
     len: usize = 0,
+    wait_on_yield: bool = false,
+    quiet_yields: u8 = 0,
 
     pub fn reset(self: *TurnJobs) void {
         self.len = 0;
+        self.quiet_yields = 0;
     }
 
     pub fn add(self: *TurnJobs, id: u64) void {
         if (id == 0) return;
         for (self.ids[0..self.len]) |existing| if (existing == id) return;
+        self.quiet_yields = 0;
         if (self.len == cap) {
             std.mem.copyForwards(u64, self.ids[0 .. cap - 1], self.ids[1..cap]);
             self.ids[cap - 1] = id;
@@ -117,6 +123,17 @@ fn inspect(self: *const Agent, probe_servers: bool) Status {
 /// exits (or a cancel/follow-up arrives), returning the deferral tool error so
 /// `turn_inbox.deliver` injects the job output before the next model request.
 pub fn deferIfPending(self: *Agent) error{ Interrupted, OutOfMemory }!?[]const u8 {
+    return waitForJob(self, .completion);
+}
+
+/// A one-shot runner can opt into waiting when yield_turn would strand work.
+/// Leave the exit notice for the next step, including exits during generation.
+pub fn deferYieldIfPending(self: *Agent) error{ Interrupted, OutOfMemory }!?[]const u8 {
+    if (!self.pending_turn_shell_jobs.wait_on_yield or self.text_only or self.completed != null) return null;
+    return waitForJob(self, .handoff);
+}
+
+fn waitForJob(self: *Agent, boundary: enum { completion, handoff }) error{ Interrupted, OutOfMemory }!?[]const u8 {
     if (self.sub or self.review_mode or self.pending_turn_shell_jobs.len == 0) return null;
     if (!@import("agent_empty_completion.zig").PendingWork.canRequest(self)) return null;
     if (agent_interrupt.turnInterrupted(self)) return error.Interrupted;
@@ -134,6 +151,7 @@ pub fn deferIfPending(self: *Agent) error{ Interrupted, OutOfMemory }!?[]const u
             return error.Interrupted;
         }
         if (job_wait.followup_pending.load(.acquire)) {
+            if (boundary == .handoff) return null;
             return try std.fmt.allocPrint(
                 self.arena,
                 "completion deferred: a user follow-up arrived while a finite background shell job was still running.",
@@ -145,6 +163,12 @@ pub fn deferIfPending(self: *Agent) error{ Interrupted, OutOfMemory }!?[]const u
         switch (inspect(self, probe_servers)) {
             .none => return null,
             .ready => |id| {
+                self.pending_turn_shell_jobs.quiet_yields = 0;
+                if (boundary == .handoff) return try std.fmt.allocPrint(
+                    self.arena,
+                    "Background job {d} finished. Review the result below and continue the task.",
+                    .{id},
+                );
                 if (self.tracer) |tr| tr.note("attempt_completion", "deferred until pending finite shell job finished (#2031)");
                 return try std.fmt.allocPrint(
                     self.arena,
@@ -152,7 +176,18 @@ pub fn deferIfPending(self: *Agent) error{ Interrupted, OutOfMemory }!?[]const u
                     .{id},
                 );
             },
-            .running => {
+            .running => |id| {
+                if (boundary == .handoff) {
+                    if (self.pending_turn_shell_jobs.quiet_yields >= max_quiet_yields) return null;
+                    if (waited_ms >= yield_wait_ms) {
+                        self.pending_turn_shell_jobs.quiet_yields += 1;
+                        return try std.fmt.allocPrint(
+                            self.arena,
+                            "Background job {d} is still running. Check it with shell action=output and a positive wait_ms.",
+                            .{id},
+                        );
+                    }
+                }
                 self.io.sleep(.fromMilliseconds(poll_ms), .awake) catch return error.Interrupted;
                 waited_ms += poll_ms;
             },
@@ -219,6 +254,39 @@ test "#2031 deferIfPending waits for a finite shell job, then lets completion pa
     try std.testing.expect((try deferIfPending(&agent)) == null);
 }
 
+test "deferYieldIfPending is opt-in and leaves the exit notice for the next step" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    jobs.g_jobs = .{};
+    defer jobs.jobsReap(gpa, io);
+    job_notify.resetForTest(io);
+    defer job_notify.resetForTest(io);
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var agent = fixture(arena_state.allocator());
+    const job = try jobs.spawnJob(gpa, io, "sleep 0.2; echo job-output");
+    const tracked = &agent.pending_turn_shell_jobs;
+    tracked.add(job.id);
+    try std.testing.expect((try deferYieldIfPending(&agent)) == null);
+    tracked.wait_on_yield = true;
+    tracked.reset();
+    try std.testing.expect((try deferYieldIfPending(&agent)) == null);
+    tracked.add(job.id);
+    const notice = (try deferYieldIfPending(&agent)).?;
+    try std.testing.expect(std.mem.indexOf(u8, notice, "finished") != null);
+    try std.testing.expect(job_notify.hasPendingId(io, job.id));
+    // A queued exit also wins over the limit on repeated quiet waits.
+    tracked.quiet_yields = max_quiet_yields;
+    try std.testing.expect((try deferYieldIfPending(&agent)) != null);
+    try std.testing.expectEqual(@as(u8, 0), tracked.quiet_yields);
+    var buf: [4096]u8 = undefined;
+    const wake = job_notify.takeWake(io, &buf).?;
+    try std.testing.expect(std.mem.indexOf(u8, wake, "job-output") != null);
+    try std.testing.expect((try deferYieldIfPending(&agent)) == null);
+}
+
 test "#2031 deferIfPending does not block on persistent jobs or standalone sleep" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const gpa = std.testing.allocator;
@@ -241,6 +309,8 @@ test "#2031 deferIfPending does not block on persistent jobs or standalone sleep
     agent.pending_turn_shell_jobs.add(sleep_job.id);
     try std.testing.expect(!hasPending(&agent));
     try std.testing.expect((try deferIfPending(&agent)) == null);
+    agent.pending_turn_shell_jobs.wait_on_yield = true;
+    try std.testing.expect((try deferYieldIfPending(&agent)) == null);
 }
 
 test "#2031 deferIfPending honours cancellation while a finite job is running" {
@@ -258,7 +328,11 @@ test "#2031 deferIfPending honours cancellation while a finite job is running" {
 
     const job = try jobs.spawnJob(gpa, io, "sleep 30; echo never");
     agent.pending_turn_shell_jobs.add(job.id);
+    agent.pending_turn_shell_jobs.wait_on_yield = true;
+    agent.pending_turn_shell_jobs.quiet_yields = max_quiet_yields;
+    try std.testing.expect((try deferYieldIfPending(&agent)) == null);
     const saved_cancel = Agent.esc_cancel.swap(true, .acq_rel);
     defer Agent.esc_cancel.store(saved_cancel, .release);
     try std.testing.expectError(error.Interrupted, deferIfPending(&agent));
+    try std.testing.expectError(error.Interrupted, deferYieldIfPending(&agent));
 }

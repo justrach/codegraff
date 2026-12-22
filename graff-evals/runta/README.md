@@ -28,7 +28,7 @@ The launcher also accepts `deepseek-v4-pro` for separate experiments.
 ## Installation and artifacts
 
 During installation, the shell launcher downloads the pinned
-[Linux x86-64 build](https://github.com/justrach/codegraff/releases/tag/runta-0.302.74.115-3).
+[Linux x86-64 build](https://github.com/justrach/codegraff/releases/tag/runta-0.302.74.115-4).
 It checks the SHA-256 digest before executing the file, checks the version,
 then moves the binary into the bundle. The task image needs a POSIX shell,
 standard utilities and either `sha256sum` or `shasum`. Runta saves the
@@ -70,9 +70,17 @@ For exit 2, the Exception tab reports `model_loop`, `unfinished_work` or
 `output_length_exhausted` when the CLI emitted a matching final event.
 The launcher never retries 143 or 2.
 
+The launcher sets `GRAFF_WAIT_ON_YIELD=1`. When the model calls
+`yield_turn` while a finite shell job is pending, Graff waits for the job
+and passes its exit notice to the next model request. This includes commands
+that exceeded the foreground wait. A handoff with no pending work still
+ends the run with `unfinished_work`. See [ADR 0424](../../docs/adr/0424-one-shot-job-handoffs.md)
+for the wait limits and exclusions.
+
 In Harbor, open **Agent** and select `diagnostics.json` for the final
 attempt's exit status, reason, signal sender when available, last stream
-guard, call and tool counts, and duration when reported. The last guard
+guard, call and tool counts, and duration when reported. `yield_calls`
+counts all calls to `yield_turn`, including those that resumed. The last guard
 can reflect a recovered attempt. Check `result_seen` before interpreting
 an interrupted run. The optional report omits prompts, tool payloads,
 provider messages and raw logs. It requires the launcher to survive

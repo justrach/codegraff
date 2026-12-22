@@ -477,6 +477,7 @@ pub fn main(init: std.process.Init) !void {
     if (try session_run.runFrontendCommands(gpa, io, init.environ_map, &root, @import("bench_priors.zig").noteKeys(&keys), client, in, out, arena, flags, json_mode, g_cwd_display, startup_timing.shutdown_trace.at(io, "final-save"))) return;
     // One-shot print mode: run the single prompt to completion, print the final text to stdout, exit.
     if (flags.oneshot_prompt) |prompt_text| {
+        root.pending_turn_shell_jobs.wait_on_yield = std.mem.eql(u8, init.environ_map.get("GRAFF_WAIT_ON_YIELD") orelse "", "1");
         try session_run.runOneshotPrompt(gpa, io, arena, &root, @import("bench_priors.zig").noteKeys(&keys), &tracer, out, prompt_text); // one-shot exits before loop_ctx below — capture keys for sub-first routing here too
         return;
     }

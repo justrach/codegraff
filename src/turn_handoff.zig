@@ -32,6 +32,10 @@ pub fn handle(self: *Agent, call: tools.ToolCall) !tools.ExecResult {
     const obj = tools.json_args.object(call.input) orelse return invalid();
     const raw = tools.json_args.str(obj, "message") orelse return invalid();
     if (std.mem.trim(u8, raw, " \t\r\n").len == 0) return invalid();
+    // A one-shot job wait must finish the tool call before the inbox delivers
+    // its exit notice. Only a real handoff publishes the message and stops.
+    if (try @import("turn_shell_gate.zig").deferYieldIfPending(self)) |notice|
+        return .{ .text = notice, .is_error = false };
     const message = try @import("cite_markup.zig").dupe(self.arena, raw);
     if (@import("main.zig").json_mode) {
         self.emit(.{ .type = "text", .text = message });
