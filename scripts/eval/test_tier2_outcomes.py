@@ -71,6 +71,13 @@ class OutcomeIntegrity(unittest.TestCase):
         run.requests = [{}]  # the run ended before the script did
         self.assertIn('never requested', tier2.evaluate(case, run)[0])
 
+    def test_an_extra_worker_call_cannot_hide_a_root_reply_never_requested(self):
+        case = {'script': [{'text': 'ok'}, {'text': 'root'}, {'worker': 'brief', 'text': 'ok'}]}
+        run = tier2.Run([], [{}, {}, {}], '', 0)
+        self.assertEqual([], tier2.evaluate(case, run))
+        run.fillers = 1  # the worker asked twice and the root once
+        self.assertIn('filler reply', tier2.evaluate(case, run)[0])
+
     def test_a_pinned_count_or_a_custom_model_replaces_the_script_rule(self):
         script = [{'text': 'ok'}, {'tool': 'bash', 'arguments': {'command': 'echo must-not-run'}}]
         run = tier2.Run([], [{}], '', 0)

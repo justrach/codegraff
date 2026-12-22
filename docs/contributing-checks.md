@@ -91,7 +91,7 @@ zig build unit -Dguard-tests -Dtest-filter="<name>" # one test, guarded
 
 The checked types those modes back up (`src/checked.zig`, ADR 0385) are tested in the ordinary suite. `zig build test` also compiles each snippet in `scripts/checked_compile_fail/` and checks that `checked.spawn` refuses it with the expected message; `zig build checked-compile-errors` runs only that check.
 
-Run Tier 2 scripted/model-backed behavior checks (`evals/harness_behavior.jsonl` + `scripts/eval/mock_model.py`):
+Run Tier 2 scripted/model-backed behavior checks (`evals/harness_behavior.jsonl` + `scripts/eval/mock_model.py`). CI runs every case. One copy at a time on the default port; pass `--port 0` to run beside another:
 
 ```bash
 python3 scripts/eval-tier2.py           # every scripted case (offline, free)
