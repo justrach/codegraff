@@ -97,7 +97,8 @@ test "an unresolved model pin starts the parent's result with the reason, the mo
     defer bench.g_keys = saved_keys;
     bench.g_keys = null;
 
-    // Ambiguous: the family names six generations, so the pin names none.
+    // Ambiguous: the family names seven generations, so the pin names none. The
+    // note is bounded to six ids, newest first, and counts the rest.
     const ambiguous = try reportFor(gpa, a, haikuWorker(), "{\"model\":\"opus\"}");
     defer gpa.free(ambiguous);
     const line = firstLine(ambiguous);
@@ -105,7 +106,10 @@ test "an unresolved model pin starts the parent's result with the reason, the mo
     try std.testing.expect(std.mem.endsWith(u8, line, "]"));
     try std.testing.expect(std.mem.indexOf(u8, line, "ran on claude-haiku-5-5") != null);
     try std.testing.expect(std.mem.indexOf(u8, line, "claude-opus-5-5") != null);
-    try std.testing.expect(std.mem.indexOf(u8, line, "claude-opus-4-5") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "claude-opus-5-6") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "claude-opus-4-6") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "claude-opus-4-5") == null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "+1 more") != null);
     try std.testing.expect(std.mem.indexOf(u8, line, "kept the session default") == null);
     try std.testing.expect(std.mem.endsWith(u8, ambiguous, "\n\nchild report"));
 

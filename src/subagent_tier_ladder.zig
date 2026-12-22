@@ -198,7 +198,57 @@ pub fn forModel(provider_id: []const u8, model: []const u8) ?TierLadder {
         }
         if (pro != null and flash != null) return .{ .provider = provider_id, .frontier = pro.?, .small = flash.? };
     }
-    return forProvider(provider_id);
+    return claudeSeat(forProvider(provider_id) orelse return null, model);
+}
+
+/// A Claude root newer than its rung's named model (Opus 5.6 where the ladder
+/// says `claude-opus-5-5`) stands ON that rung (ADR 0422). Off the ladder it
+/// would have no rung to descend from, and every unpinned worker would inherit
+/// the frontier seat. An Opus root also takes the Sonnet of its own generation
+/// as `mid` when the provider lists one. Older generations stay off-ladder.
+pub fn claudeSeat(l: TierLadder, model: []const u8) TierLadder {
+    const wire = @import("claude_wire.zig");
+    const bare = if (std.mem.endsWith(u8, model, "[1m]")) model[0 .. model.len - "[1m]".len] else model;
+    const have = wire.version(bare) orelse return l;
+    var out = l;
+    switch (have.family) {
+        .opus => if (wire.newerThan(have, l.frontier)) {
+            out.frontier = bare;
+            if (l.mid != null) for (pricing.models()) |m| {
+                if (!std.mem.eql(u8, m.provider, l.provider)) continue;
+                const v = wire.version(m.name) orelse continue;
+                if (v.family == .sonnet and v.major == have.major and v.minor == have.minor) out.mid = m.name;
+            };
+        },
+        .sonnet => if (l.mid) |mid| if (wire.newerThan(have, mid)) {
+            out.mid = bare;
+        },
+        else => {},
+    }
+    return out;
+}
+
+test "a newer Claude root sits on its family's rung; an older one stays off (ADR 0422)" {
+    const t = std.testing;
+    const saved = pricing.active_model_table;
+    defer pricing.active_model_table = saved;
+    pricing.active_model_table = &pricing.model_table;
+    for ([_][]const u8{ "anthropic", "claude-agent" }) |id| {
+        const opus = forModel(id, "claude-opus-5-6[1m]").?;
+        try t.expectEqualStrings("claude-opus-5-6", opus.frontier);
+        try t.expectEqualStrings("claude-sonnet-5-6", opus.mid.?);
+        try t.expectEqualStrings("claude-haiku-5-5", opus.small.?);
+        try t.expectEqualStrings("claude-fable-5-2", opus.hard_frontier.?);
+        // A Sonnet root keeps the default frontier: it did not choose Opus 5.6.
+        const sonnet = forModel(id, "claude-sonnet-5-6").?;
+        try t.expectEqualStrings("claude-opus-5-5", sonnet.frontier);
+        try t.expectEqualStrings("claude-sonnet-5-6", sonnet.mid.?);
+        for ([_][]const u8{ "claude-opus-5-5", "claude-opus-5", "claude-sonnet-4-6", "claude-haiku-5-5" }) |m| {
+            const l = forModel(id, m).?;
+            try t.expectEqualStrings("claude-opus-5-5", l.frontier);
+            try t.expectEqualStrings("claude-sonnet-5-5", l.mid.?);
+        }
+    }
 }
 
 test "subagent tier ladder: every rung is a real model on its own provider (#291)" {

@@ -113,6 +113,7 @@ pub fn ensureRootTools(self: *Agent, kind: Provider.Kind) !void {
 /// An MCP load replaces the base array; append scoped native tools afterwards.
 pub fn rebuildWorkerTools(self: *Agent) void {
     @import("worker_mcp.zig").inherit(self);
+    @import("worker_web_qa.zig").offer(self);
     @import("worker_jev.zig").offer(self);
     @import("worker_finding_tool.zig").offer(self);
 }

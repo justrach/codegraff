@@ -436,6 +436,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0415](0415-route-compatibility.md) | Describe request policy offline, adapt only rejected options, and carry evidence rather than executable calls between protocols. |
 | [0416](0416-turn-presentation.md) | Share observed turn progress between the line terminal and ACP without inferring verification or replaying work. |
 | [0417](0417-credit-usage.md) | Separate credit spend from account balance, stop on an optional local budget, and confirm metered fallback after credit limits. |
+| [0422](0422-look-at-the-page.md) | Give page-building workers the renderer and design skill, and have the page audit name contrast, font, clipping and structure defects. |
 
 ## When to write one
 
