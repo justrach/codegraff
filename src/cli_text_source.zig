@@ -20,6 +20,7 @@ pub const usage_text =
     \\                                   (one bare word that looks like a command, e.g. `graff status`,
     \\                                   is refused as an unknown command; `graff -p status` sends it)
     \\  graff -p -- "prompt"             pass a literal task even when it begins with a dash
+    \\  graff -p --prompt-stdin < task   read one UTF-8 prompt through EOF (up to 1 MiB)
     \\  graff login                      get a codegraff key (device-code OAuth)
     \\  graff login chatgpt              ChatGPT sign-in (also: codex, openai)
     \\  graff login anthropic            Claude subscription browser sign-in (also: ant)

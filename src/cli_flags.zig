@@ -74,6 +74,7 @@ pub const table = [_]Flag{
     .{ .name = "--selftest-spinner" },
     .{ .name = "--selftest-markdown" },
     .{ .name = "--print", .aliases = &.{"-p"} },
+    .{ .name = "--prompt-stdin" },
     .{ .name = "--force", .owners = &.{"update"} },
     .{ .name = "--check", .owners = &.{ "update", "lsp" } },
     .{ .name = "--beta", .owners = &.{"update"} },

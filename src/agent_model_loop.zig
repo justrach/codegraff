@@ -10,6 +10,13 @@ const sink_mod = @import("engine_sink.zig");
 const main_mod = @import("main.zig");
 pub const marker = "stopped: model loop";
 
+// A stopped stream never reaches the normal trajectory step. Give the
+// headless exporter a fixed reason without emitting any part of the reply.
+fn reportGuard(agent: *const Agent, guard: @import("agent_length_cutoff.zig").Guard) void {
+    if (main_mod.json_mode and !agent.sub and agent.atif_turn != null)
+        std.debug.print("graff: stream guard {s}\n", .{@tagName(guard)});
+}
+
 pub const Stream = struct {
     output_started: bool = false,
     detector: Detector = .{},
@@ -25,7 +32,10 @@ pub const Stream = struct {
         const parsed = std.json.parseFromSlice(Value, agent.gpa, payload, .{}) catch return;
         defer parsed.deinit();
         const text = delta(agent.provider.kind, parsed.value);
-        if (self.size.feed(agent, parsed.value, text.len)) return error.ReplyRunaway;
+        if (self.size.feed(agent, parsed.value, text.len)) {
+            reportGuard(agent, self.size.limit(agent).?);
+            return error.ReplyRunaway;
+        }
         // A heartbeat or protocol envelope is not model progress. Compaction
         // deltas refresh the watchdog without switching to the answer phase.
         const events = @import("turn_lifecycle.zig");
@@ -46,6 +56,7 @@ pub const Stream = struct {
             if (r_text.len > 0) {
                 _ = self.reasoning_detector.feed(r_text);
                 if (self.reasoning_detector.stopped) {
+                    reportGuard(agent, .repetitive_reasoning);
                     return if (agent.length_cutoffs < @import("agent_length_cutoff.zig").max_rewinds)
                         error.ReplyRunaway
                     else
@@ -57,6 +68,7 @@ pub const Stream = struct {
         const n = if (enabled) self.detector.feed(text) else text.len;
         try agent.partial_text.appendSlice(agent.arena, text[0..n]);
         if (!self.detector.stopped) return;
+        reportGuard(agent, .repetitive_text);
         if (paint) emitText(agent, text[0..n]);
         return error.ModelLoop;
     }
@@ -157,6 +169,7 @@ pub fn checkResponse(agent: *Agent, root: std.json.ObjectMap) !void {
     const n = detector.feed(text.items);
     detector.finish();
     if (!detector.stopped) return;
+    reportGuard(agent, .repetitive_text);
     agent.partial_text.clearRetainingCapacity();
     try agent.partial_text.appendSlice(agent.arena, text.items[0..n]);
     if (agent.codex_ws) |c| c.dead = true;

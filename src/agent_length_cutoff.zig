@@ -119,6 +119,7 @@ fn rewind(self: *Agent, hist_len: usize, line: []const u8) !bool {
 }
 
 pub const raw_reasoning_runaway_bytes: usize = 32 * 1024;
+pub const Guard = enum { raw_reasoning_limit, summary_limit, visible_text_limit, repetitive_reasoning, repetitive_text };
 
 /// One streamed reply's text and reasoning bytes until its first tool call.
 pub const ReplySize = struct {
@@ -137,15 +138,19 @@ pub const ReplySize = struct {
         self.text += text_len;
         self.reasoning += reasoningDelta(kind, event).len;
         if (!midTask(agent)) return false;
-        if (self.text > runaway_bytes) return true;
-        if (summaryReasoning(agent.provider.model)) return self.reasoning > runaway_bytes;
-        return self.text == 0 and self.reasoning > raw_reasoning_runaway_bytes;
+        return self.limit(agent) != null;
+    }
+
+    pub fn limit(self: ReplySize, agent: *const Agent) ?Guard {
+        if (self.text > runaway_bytes) return .visible_text_limit;
+        if (summaryReasoning(agent.provider.model))
+            return if (self.reasoning > runaway_bytes) .summary_limit else null;
+        const raw_limit = agent.provider.raw_reasoning_limit_bytes orelse raw_reasoning_runaway_bytes;
+        return if (self.text == 0 and self.reasoning > raw_limit) .raw_reasoning_limit else null;
     }
 };
 
-/// Providers that stream reasoning summaries (gemini-*): a long summary is a
-/// runaway. Raw-reasoning models often pass the limit before a good tool
-/// call, so only their visible text counts.
+/// Summaries have a separate, shorter limit than raw reasoning.
 fn summaryReasoning(model: []const u8) bool {
     const leaf = if (std.mem.lastIndexOfScalar(u8, model, '/')) |i| model[i + 1 ..] else model;
     return std.mem.startsWith(u8, leaf, "gemini");
@@ -248,13 +253,14 @@ test "cutAtLimit: chat, Anthropic, Responses and Interactions limit stops; norma
     }) |raw| try std.testing.expect(!cutAtLimit((try parse(a, raw)).object));
 }
 
-test "ReplySize: text past the limit stops a mid-task reply; a tool call, an unarmed turn, or raw reasoning does not" {
+test "ReplySize: separate bounds for text, summaries and raw reasoning before tool calls" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
     var agent: Agent = undefined;
     agent.provider.kind = .openai;
     agent.provider.model = "codegraff/gemini-4-argon";
+    agent.provider.raw_reasoning_limit_bytes = null;
     agent.length_cutoffs = 0;
     agent.tool_calls_this_turn = 1;
     agent.compaction_request = false;
@@ -284,7 +290,7 @@ test "ReplySize: text past the limit stops a mid-task reply; a tool call, an una
     try std.testing.expect(!try recoverRunaway(&agent, error.ReplyRunaway, 0));
     agent.length_cutoffs = 0;
 
-    // Reasoning counts only for summary-reasoning (Gemini) models.
+    // A summary hits the visible-text limit before raw reasoning does.
     var big: std.ArrayList(u8) = .empty;
     try big.appendNTimes(a, 'x', runaway_bytes + 1);
     const reason_raw = try std.fmt.allocPrint(a, "{{\"choices\":[{{\"index\":0,\"delta\":{{\"reasoning_content\":\"{s}\"}}}}]}}", .{big.items});
@@ -305,6 +311,29 @@ test "ReplySize: text past the limit stops a mid-task reply; a tool call, an una
         var runaway_raw: ReplySize = .{};
         try std.testing.expect(runaway_raw.feed(&agent, alt_ev, 0));
     }
+}
+
+test "ReplySize: a router can allow long raw reasoning without relaxing the other limits" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var agent = @import("agent_compact_test_support.zig").subAgent(a, false);
+    agent.tool_calls_this_turn = 1;
+    agent.provider.kind = .openai;
+    agent.provider.model = "example";
+    agent.provider.raw_reasoning_limit_bytes = 524288;
+    const delta = try parse(a, "{\"choices\":[{\"delta\":{\"reasoning_content\":\"x\"}}]}");
+    var raw: ReplySize = .{ .reasoning = 524287 };
+    try std.testing.expect(!raw.feed(&agent, delta, 0));
+    try std.testing.expect(raw.feed(&agent, delta, 0));
+    try std.testing.expectEqual(Guard.raw_reasoning_limit, raw.limit(&agent).?);
+    var text: ReplySize = .{};
+    try std.testing.expect(text.feed(&agent, delta, runaway_bytes + 1));
+    try std.testing.expectEqual(Guard.visible_text_limit, text.limit(&agent).?);
+    agent.provider.model = "gemini-example";
+    var summary: ReplySize = .{ .reasoning = runaway_bytes };
+    try std.testing.expect(summary.feed(&agent, delta, 0));
+    try std.testing.expectEqual(Guard.summary_limit, summary.limit(&agent).?);
 }
 
 test "empty length reply cleanup keeps recovery notes and valid prior tool reasoning on both chat routes" {

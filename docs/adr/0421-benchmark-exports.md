@@ -16,8 +16,9 @@ An invalid override fails startup. The configured context and output limits
 apply to its default model, even when an asynchronous catalog refresh reports
 different limits. Other models keep their usual settings. The launcher can
 set startup effort with `GRAFF_REASONING_EFFORT` and request only standard
-effort fields with `reasoning_effort_only`. The task follows `-p --` so command
-names and leading dashes stay in the prompt.
+effort fields with `reasoning_effort_only`. The task follows `-p --` or comes
+from redirected input with [`-p --prompt-stdin`](0423-evaluation-input-and-reasoning.md)
+so command names and leading dashes stay in the prompt.
 
 `GRAFF_ATIF_PATH` opts into a separate ATIF v1.7 file. The shared engine
 records the live task, visible replies and normalized tool calls with their

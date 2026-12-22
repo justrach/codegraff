@@ -18,6 +18,7 @@ pub const flags =
     \\  {"flag": "--yolo", "arg": null, "description": "skip all permission prompts for the session"},
     \\  {"flag": "--safe", "arg": null, "description": "with a -p one-shot: keep approval prompts instead of the implied --yolo"},
     \\  {"flag": "--print", "arg": null, "description": "one-shot print mode (-p): run the prompt, answer on stdout, progress on stderr; implies --yolo and --lean unless --safe / --no-lean"},
+    \\  {"flag": "--prompt-stdin", "arg": null, "description": "with -p, read one UTF-8 prompt from redirected stdin through EOF (up to 1 MiB) without positional arguments"},
     \\  {"flag": "--output-format", "arg": "text|stream-json", "description": "one-shot output; stream-json emits run_started and result"},
     \\  {"flag": "--output-schema", "arg": "json|@file", "description": "JSON schema (inline or @file) the one-shot's final answer must satisfy"},
     \\  {"flag": "--resume", "arg": "name", "description": "resume and autosave the named session"},

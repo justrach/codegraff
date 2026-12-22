@@ -28,6 +28,7 @@ pub const Error = error{
     InvalidDefaultModel,
     InvalidEffortMode,
     InvalidTokenLimit,
+    InvalidReasoningLimit,
     OutputExceedsContext,
     InvalidName,
     InlineSecret,
@@ -99,6 +100,8 @@ pub fn parse(arena: Allocator, data: []const u8) (Error || Allocator.Error)!prov
     if (!validModel(default_model)) return error.InvalidDefaultModel;
     const context = try tokenLimit(value.object, "context_window");
     const output = try tokenLimit(value.object, "max_output_tokens");
+    const raw_limit = tokenLimit(value.object, "raw_reasoning_limit_bytes") catch return error.InvalidReasoningLimit;
+    if (raw_limit) |limit| if (limit > 512 * 1024) return error.InvalidReasoningLimit;
     if (context != null and output != null and output.? > context.?) return error.OutputExceedsContext;
 
     const base_url = std.mem.trimEnd(u8, base_value, "/");
@@ -120,7 +123,7 @@ pub fn parse(arena: Allocator, data: []const u8) (Error || Allocator.Error)!prov
         .url = try std.fmt.allocPrint(arena, "{s}/chat/completions", .{base_url}),
         .env_key = try arena.dupe(u8, env_key),
         .default_model = try arena.dupe(u8, default_model),
-        .default_limits = .{ .context_window = context, .max_output_tokens = output },
+        .default_limits = .{ .context_window = context, .max_output_tokens = output, .raw_reasoning_limit_bytes = raw_limit },
         .catalog = .openai,
         .models_url = try std.fmt.allocPrint(arena, "{s}/models", .{base_url}),
         .takes_effort = takes_effort or effort_only,
@@ -241,6 +244,10 @@ test "router limits accept positive integers and reject an output larger than th
     const legacy = try parse(arena, example_config ++ "}");
     try std.testing.expectEqual(null, legacy.default_limits.context_window);
     try std.testing.expectEqual(null, legacy.default_limits.max_output_tokens);
+    try std.testing.expectEqual(null, legacy.default_limits.raw_reasoning_limit_bytes);
+    inline for (.{ "0", "-1", "true", "\"8192\"", "null", "2.5", "524289", "4294967296" }) |value| {
+        try std.testing.expectError(error.InvalidReasoningLimit, parse(arena, example_config ++ ",\"raw_reasoning_limit_bytes\":" ++ value ++ "}"));
+    }
     const equal = try parse(arena, example_config ++ ",\"context_window\":1048576,\"max_output_tokens\":1048576}");
     try std.testing.expectEqual(1_048_576, equal.default_limits.max_output_tokens.?);
     inline for (.{ "0", "-1", "true", "\"12000\"", "null", "2.5", "4294967296" }) |value| {
@@ -268,7 +275,7 @@ test "router limits and explicit config path survive catalog refresh and model c
     const file = try std.fs.path.join(arena, &.{ directory, "router.json" });
     try std.testing.expectError(error.AbsolutePathRequired, load(io, arena, "router.json"));
     try std.testing.expectError(error.FileNotFound, load(io, arena, file));
-    try tmp.dir.writeFile(io, .{ .sub_path = "router.json", .data = example_config ++ ",\"context_window\":123457,\"max_output_tokens\":76543}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "router.json", .data = example_config ++ ",\"context_window\":123457,\"max_output_tokens\":76543,\"raw_reasoning_limit_bytes\":524288}" });
     try load(io, arena, file);
     const spec = provider.additional_router.?;
     var keys: provider.Keys = .{ .values = @splat(null) };
@@ -285,9 +292,12 @@ test "router limits and explicit config path survive catalog refresh and model c
         const selected = try keys.providerById(spec.id, spec.default_model);
         try std.testing.expectEqual(123_457, selected.context);
         try std.testing.expectEqual(76_543, selected.max_output_tokens.?);
+        try std.testing.expectEqual(524_288, selected.raw_reasoning_limit_bytes.?);
         const switched = selected.withModel("another");
         try std.testing.expectEqual(8192, switched.context);
         try std.testing.expectEqual(null, switched.max_output_tokens);
+        try std.testing.expectEqual(null, switched.raw_reasoning_limit_bytes);
+        try std.testing.expectEqual(524_288, switched.withModel(spec.default_model).raw_reasoning_limit_bytes.?);
         try std.testing.expectEqual(76_543, switched.withModel(spec.default_model).max_output_tokens.?);
     }
 }

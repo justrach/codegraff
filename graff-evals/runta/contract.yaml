@@ -26,3 +26,6 @@ output_artifacts:
   - path: recovery.txt
     source: /tmp/codegraff-arena/recovery.txt
     required: false
+  - path: diagnostics.json
+    source: /tmp/codegraff-arena/diagnostics.json
+    required: false

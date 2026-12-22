@@ -94,8 +94,8 @@ pub const Flags = struct {
     /// update/title/repl/tui/acp/worktree/sandboxes/cube) — those aren't a one-shot
     /// prompt even with no --print/-p flag.
     is_subcommand: bool = false,
-    /// The joined positional args as a one-shot prompt, or the literal tail
-    /// of `-p --`, which never enters the subcommand dispatch path.
+    /// The joined positional args or literal one-shot text. A prompt from
+    /// stdin or after `-p --` never enters the subcommand dispatch path.
     oneshot_prompt: ?[]const u8 = null,
 
     /// One-shot is autonomous by default: -p implies --yolo — the typed-out
@@ -117,6 +117,16 @@ pub const Flags = struct {
     }
 };
 
+const prompt_stdin_limit = 1 << 20;
+
+fn readPrompt(arena: Allocator, source: *std.Io.Reader) ![]const u8 {
+    const text = try source.allocRemaining(arena, .limited(prompt_stdin_limit));
+    errdefer arena.free(text);
+    if (std.mem.trim(u8, text, &std.ascii.whitespace).len == 0) return error.EmptyPrompt;
+    if (std.mem.indexOfScalar(u8, text, 0) != null or !std.unicode.utf8ValidateSlice(text)) return error.InvalidPrompt;
+    return text;
+}
+
 /// Parses argv (via init.minimal.args) into a `Flags`. Fatals via
 /// std.process.fatal on a bad/unknown flag or a missing required value —
 /// identical behavior to main()'s former inline loop.
@@ -126,6 +136,7 @@ pub fn parse(init: std.process.Init) !Flags {
     const credits = @import("credit_usage.zig");
     if (init.environ_map.get("GRAFF_CREDIT_BUDGET_USD")) |usd| credits.limit_micro_usd = credits.parseLimit(usd) orelse std.process.fatal("GRAFF_CREDIT_BUDGET_USD requires non-negative USD with up to 6 decimal places", .{});
     var flags: Flags = .{};
+    var prompt_stdin = false;
     {
         var owned: std.ArrayList(cli_flags.Flag) = .empty; // command-owned flags seen (ADR 0374)
         var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa);
@@ -135,6 +146,7 @@ pub fn parse(init: std.process.Init) !Flags {
             if (flags.positionals.items.len > 0 and cli_flags.passesThrough(flags.positionals.items[0])) {
                 try flags.positionals.append(arena, try arena.dupe(u8, arg));
             } else if (flags.print_flag and flags.positionals.items.len == 0 and std.mem.eql(u8, arg, "--")) {
+                if (prompt_stdin) std.process.fatal("--prompt-stdin cannot be combined with --", .{});
                 // Keep untrusted prompt text out of positionals: startup also
                 // dispatches commands directly from positionals[0].
                 var words: std.ArrayList([]const u8) = .empty;
@@ -256,6 +268,9 @@ pub fn parse(init: std.process.Init) !Flags {
                     flags.selftest_markdown_flag = true;
                 } else if (std.mem.eql(u8, name, "--print")) {
                     flags.print_flag = true;
+                } else if (std.mem.eql(u8, name, "--prompt-stdin")) {
+                    if (prompt_stdin) std.process.fatal("--prompt-stdin may be given only once", .{});
+                    prompt_stdin = true;
                 } else if (std.mem.eql(u8, name, "--force")) {
                     flags.update_force = true;
                 } else if (std.mem.eql(u8, name, "--check")) {
@@ -342,6 +357,23 @@ pub fn parse(init: std.process.Init) !Flags {
             flags.anthropic_login = std.mem.eql(u8, target, "anthropic") and !flags.anthropic_console_login;
             flags.claude_agent_login = std.mem.eql(u8, target, "claude-agent");
         }
+    }
+
+    if (prompt_stdin) {
+        if (!flags.print_flag or flags.positionals.items.len != 0)
+            std.process.fatal("--prompt-stdin requires -p with no positional arguments", .{});
+        if (flags.help_flag or flags.version_flag or flags.schema_flag) return flags;
+        const stdin = std.Io.File.stdin();
+        if (stdin.isTty(init.io) catch true)
+            std.process.fatal("--prompt-stdin requires redirected input", .{});
+        var buf: [4096]u8 = undefined;
+        var reader = stdin.readerStreaming(init.io, &buf);
+        flags.oneshot_prompt = readPrompt(arena, &reader.interface) catch |err| switch (err) {
+            error.StreamTooLong => std.process.fatal("--prompt-stdin exceeds 1 MiB", .{}),
+            error.EmptyPrompt => std.process.fatal("--prompt-stdin requires a nonempty prompt", .{}),
+            error.InvalidPrompt => std.process.fatal("--prompt-stdin requires UTF-8 text without NUL bytes", .{}),
+            else => std.process.fatal("--prompt-stdin could not read input", .{}),
+        };
     }
 
     // One-shot print mode: `harness -p "prompt"` or a bare positional prompt
@@ -515,6 +547,36 @@ test "literal print prompt: -p -- keeps flags and commands out of dispatch" {
         try std.testing.expect(!flags.help_flag and !flags.login_flag and !flags.is_subcommand);
         try std.testing.expectEqual(0, flags.positionals.items.len);
     }
+}
+
+test "prompt-stdin preserves literal, multiline UTF-8 and rejects empty or binary input" {
+    const a = std.testing.allocator;
+    const task = "--help\nlogin\n\tλ $(echo hello)\r\n";
+    var source: std.Io.Reader = .fixed(task);
+    const prompt = try readPrompt(a, &source);
+    defer a.free(prompt);
+    try std.testing.expectEqualStrings(task, prompt);
+    for ([_][]const u8{ "", " \t\r\n" }) |blank| {
+        source = .fixed(blank);
+        try std.testing.expectError(error.EmptyPrompt, readPrompt(a, &source));
+    }
+    for ([_][]const u8{ "a\x00b", "x\xff" }) |invalid| {
+        source = .fixed(invalid);
+        try std.testing.expectError(error.InvalidPrompt, readPrompt(a, &source));
+    }
+}
+
+test "prompt-stdin accepts exactly the limit and refuses truncation" {
+    const a = std.testing.allocator;
+    const input = try a.alloc(u8, prompt_stdin_limit + 1);
+    defer a.free(input);
+    @memset(input, 'x');
+    var source: std.Io.Reader = .fixed(input[0..prompt_stdin_limit]);
+    const prompt = try readPrompt(a, &source);
+    defer a.free(prompt);
+    try std.testing.expectEqual(prompt_stdin_limit, prompt.len);
+    source = .fixed(input);
+    try std.testing.expectError(error.StreamTooLong, readPrompt(a, &source));
 }
 
 test "effectiveYolo: -p implies yolo, --safe opts out, interactive untouched" {

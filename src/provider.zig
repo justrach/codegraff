@@ -73,6 +73,7 @@ pub const ProviderSpec = struct {
     pub const ModelLimits = struct {
         context_window: ?u32 = null,
         max_output_tokens: ?u32 = null,
+        raw_reasoning_limit_bytes: ?u32 = null,
     };
 
     pub fn limitsFor(spec: ProviderSpec, model: []const u8) ModelLimits {
@@ -226,6 +227,7 @@ pub const Provider = struct {
     model: []const u8,
     context: u64,
     max_output_tokens: ?u32 = null,
+    raw_reasoning_limit_bytes: ?u32 = null,
     account: []const u8 = "", // ChatGPT account id, codex/responses only
     source: Keys.CredentialSource = .none, // #148: how api_key was obtained — only .login tokens auto-refresh
 
@@ -313,7 +315,10 @@ pub const Provider = struct {
             var out = base;
             out.model = model;
             out.context = contextWindowFor(base.id, model);
-            if (!std.mem.eql(u8, base.model, model)) out.max_output_tokens = null;
+            if (!std.mem.eql(u8, base.model, model)) {
+                out.max_output_tokens = null;
+                out.raw_reasoning_limit_bytes = null;
+            }
             return out;
         };
         const limits = spec.limitsFor(model);
@@ -328,6 +333,7 @@ pub const Provider = struct {
             .model = model,
             .context = limits.context_window orelse contextWindowFor(spec.id, model),
             .max_output_tokens = limits.max_output_tokens,
+            .raw_reasoning_limit_bytes = limits.raw_reasoning_limit_bytes,
             .account = base.account,
             .source = base.source,
         };
@@ -435,6 +441,7 @@ pub const Keys = struct {
             .model = model,
             .context = limits.context_window orelse contextWindowFor(spec.id, model),
             .max_output_tokens = limits.max_output_tokens,
+            .raw_reasoning_limit_bytes = limits.raw_reasoning_limit_bytes,
             .account = if (is_codex) keys.codex_account else "",
             .source = keys.source(spec.id),
         };

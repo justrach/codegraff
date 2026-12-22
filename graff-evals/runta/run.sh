@@ -1,9 +1,9 @@
 #!/bin/sh
 # Runta copies the Gist as plain text. Use sh for both entry points.
 set -eu
-URL=https://github.com/justrach/codegraff/releases/download/runta-0.302.74.115-2/graff-x86_64-linux
-SHA256=a47f39222331d0955e6bc3f682390939ae7f92ae0b20aec9acdc06ce0115184c
-VERSION=v0.302.74.115-runta.2
+URL=https://github.com/justrach/codegraff/releases/download/runta-0.302.74.115-3/graff-x86_64-linux
+SHA256=2f5527aaa694efb78458ef369677ec531f6bb802a56e12dce1f5a077a86c7216
+VERSION=v0.302.74.115-runta.3
 ROOT=$(dirname "$0")
 OUT=/tmp/codegraff-arena
 
@@ -113,8 +113,7 @@ case $(lowercase "${model##*/}") in
     *) setup_fail "Unsupported model for this contract" ;;
 esac
 case "$effort" in low|high|max) ;; *) setup_fail "Invalid reasoning effort" ;; esac
-prompt=$(cat "$task") || setup_fail "Cannot read the problem statement"
-case "$prompt" in *[![:space:]]*) ;; *) setup_fail "Empty problem statement" ;; esac
+[ -f "$task" ] && [ -s "$task" ] && [ -r "$task" ] || setup_fail "Missing or empty problem statement"
 
 umask 077
 mkdir "$OUT" || setup_fail "Cannot create a fresh output directory"
@@ -124,6 +123,7 @@ cat >"$GRAFF_ROUTER_CONFIG" <<JSON
 {
   "id":"runta", "base_url":"$base", "env_key":"RUNTA_MODEL_API_KEY",
   "default_model":"$model", "context_window":1048576, "max_output_tokens":131072,
+  "raw_reasoning_limit_bytes":524288,
   "takes_effort":true, "reasoning_effort_only":true
 }
 JSON
@@ -217,6 +217,100 @@ print(random.randint(30, 40))
 PY
 }
 
+# Never copy free-form strings out of the working logs. An interrupted
+# process may leave a partial line or no result event at all.
+diagnose() {
+    python3 -I -S - "$OUT" "$status" "$VERSION" 2>/dev/null <<'PY'
+import json, os, re, stat, sys
+
+out, code, version = sys.argv[1:]
+code = int(code)
+report = dict(version=version, exit_code=code, reason="unknown", signal_sender=None,
+              calls_started=0, calls_finished=0, calls_failed=0, calls_retried=0,
+              tools_started=0, tools_finished=0, tool_errors=0, duration_ms=None,
+              last_guard=None, guard_stops=0, result_seen=False, partial_log=False)
+
+def lines(name):
+    # Bound memory even for a large tool payload or an incomplete final event.
+    try:
+        fd = os.open(os.path.join(out, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                report["partial_log"] = True
+                return
+            while True:
+                raw = f.readline(1024 * 1024)
+                if not raw:
+                    return
+                if not raw.endswith(b"\n"):
+                    report["partial_log"] = True
+                    while raw and not raw.endswith(b"\n"):
+                        raw = f.readline(1024 * 1024)
+                    continue
+                yield raw.rstrip(b"\r\n")
+    except OSError:
+        report["partial_log"] = True
+
+reasons = {
+    0: ("completed",), 1: ("failed", "session_save_failed"),
+    2: ("unfinished_work", "model_loop", "output_length_exhausted"),
+    3: ("budget_exhausted",), 4: ("quota_exhausted",), 75: ("transient_failure",),
+    77: ("authentication_required",), 78: ("invalid_request",), 130: ("cancelled",),
+}
+for line in lines("graff.jsonl"):
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        report["partial_log"] = True
+        continue
+    if not isinstance(event, dict):
+        continue
+    kind = event.get("type")
+    if kind == "model_call_started":
+        report["calls_started"] += 1
+    elif kind == "model_call_finished":
+        report["calls_finished"] += 1
+        report["calls_failed"] += event.get("ok") is False
+        report["calls_retried"] += event.get("retried") is True
+    elif kind == "tool_call_started":
+        report["tools_started"] += 1
+    elif kind == "tool_call_finished":
+        report["tools_finished"] += 1
+        report["tool_errors"] += event.get("is_error") is True
+    elif kind == "result" and event.get("exit_code") == code:
+        report["result_seen"] = True
+        if event.get("reason") in reasons.get(code, ()):
+            report["reason"] = event["reason"]
+        ms = event.get("duration_ms")
+        if type(ms) is int and 0 <= ms < 2**53:
+            report["duration_ms"] = ms
+
+if code == 143:
+    report.update(reason="sigterm", signal_sender="unknown")
+for line in lines("graff.stderr"):
+    guard = re.fullmatch(rb"graff: stream guard (raw_reasoning_limit|summary_limit|visible_text_limit|repetitive_reasoning|repetitive_text)", line)
+    if guard:
+        report["guard_stops"] += 1
+        report["last_guard"] = guard[1].decode()
+    if code == 143:
+        sender = re.fullmatch(rb"graff: stopped by SIGTERM from pid [0-9]+ \((pkill|killall|kill|timeout|sh|bash|dash|python3|python|graff|init|tini)\)", line)
+        if sender:
+            report["signal_sender"] = sender[1].decode()
+        elif re.fullmatch(rb"graff: stopped by SIGTERM from pid [0-9]+ \(python3\.[0-9]{1,2}\)", line):
+            report["signal_sender"] = "python3"
+
+with open(os.path.join(out, "diagnostics.json"), "x") as f:
+    json.dump(report, f, sort_keys=True)
+    f.write("\n")
+detail = report["reason"]
+if code == 143:
+    detail = "SIGTERM, sender " + report["signal_sender"]
+elif code == 2 and report["last_guard"]:
+    detail += ", last guard " + report["last_guard"]
+print("%s, %d tools finished" % (detail, report["tools_finished"]))
+PY
+}
+
 move_state=yes
 if [ -e .graff ] || [ -L .graff ]; then move_state=no; fi
 log=$OUT/graff.stderr
@@ -225,8 +319,9 @@ trap 'rm -f "$log" "$events"' EXIT
 run_graff() {
     status=0
     "$ROOT/bin/graff" --json --no-resume --no-subagent-tier --no-orchestrator --no-telemetry \
-        --learning-privacy local --model "runta/$model" -p -- "$prompt" \
-        </dev/null >"$events" 2>"$log" || status=$?
+        --learning-privacy local --model "runta/$model" \
+        --append-system-prompt "Manage services by their exact process IDs. Avoid broad name or command-line matches. Leave services running only when the task requires it." \
+        -p --prompt-stdin <"$task" >"$events" 2>"$log" || status=$?
     if [ "$move_state" = yes ] && [ -d .graff ] && [ ! -L .graff ]; then
         mv .graff "$OUT/$1" || setup_fail "Could not move the generated Graff state"
     fi
@@ -256,8 +351,10 @@ if [ "$status" = 75 ]; then
         if [ "$status" = 75 ]; then read_failure; fi
     fi
 fi
+detail=$(diagnose) || detail="diagnostics unavailable"
 case "$status" in
     0) ;;
+    2|143) fail HarnessExecutionError "Graff exit $status, $detail" "$status" ;;
     75) fail HarnessExecutionError "Graff exit 75, $reason$progress$retry" 75 ;;
     4) fail HarnessExecutionError "Graff exit 4, provider quota exhausted" 4 ;;
     77) fail HarnessExecutionError "Graff exit 77, authentication or access denied" 77 ;;

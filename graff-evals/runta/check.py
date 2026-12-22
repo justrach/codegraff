@@ -220,6 +220,61 @@ exit 75
     print("PASS transient failures preserve exit 75 and report only safe diagnostics")
 
 
+def check_exit_reports(cfg):
+    cases = [
+        (2, "unfinished_work", "", "unfinished_work", None),
+        (2, "output_length_exhausted", "", "output_length_exhausted", None),
+        (2, "private-marker", "", "unknown", None),
+        (143, "private-marker", "pkill", "sigterm", "pkill"),
+        (143, "private-marker", "python3.12", "sigterm", "python3"),
+        (143, "private-marker", "private-marker", "sigterm", "unknown"),
+    ]
+    for code, reason, sender, expected, label in cases:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            exe, env, cmd = prepare_run(root, cfg, "kimi-k3", "max")
+            env.update(
+                RESULT=json.dumps(dict(type="result", reason=reason, exit_code=code)),
+                EXIT=str(code),
+                SENDER=sender,
+            )
+            exe.write_text(
+                r"""#!/bin/sh
+echo "graff: stream guard private-marker" >&2
+echo "graff: stopped by SIGTERM from pid 12345 ($SENDER)" >&2
+echo "$RUNTA_MODEL_API_KEY" >&2
+echo '{"type":"model_call_started"}'
+echo '{"type":"tool_call_finished","is_error":true,"name":"private-marker"}'
+if [ "$EXIT" = 2 ]; then echo "$RESULT"; fi
+printf '{"broken":"private-marker'
+exit "$EXIT"
+"""
+            )
+            exe.chmod(0o755)
+            result = subprocess.run(
+                cmd,
+                cwd=root / "work",
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert result.returncode == code
+            report = (root / "logs/diagnostics.json").read_text()
+            error = (root / "error").read_text()
+            assert f"Graff exit {code}" in error
+            output = report + error + result.stderr + result.stdout
+            for private in (FAKE_KEY, "private-marker", "12345"):
+                assert private not in output
+            data = json.loads(report)
+            assert data["reason"] == expected and data["exit_code"] == code
+            assert data["signal_sender"] == label and data["last_guard"] is None
+            assert data["partial_log"] and data["result_seen"] == (code == 2)
+            assert data["tool_errors"] == 1 and data["calls_started"] == 1
+            assert not (root / "home/backoff").exists()
+    print("PASS incomplete logs keep the exit code and export allowlisted fields only")
+
+
 def check_backoff(root):
     delays = (root / "home/backoff").read_text().splitlines()
     assert len(delays) == 1 and 30 <= int(delays[0]) <= 40
@@ -433,6 +488,11 @@ def main():
     assert cfg["output_artifacts"][1] == dict(
         path="recovery.txt", source="/tmp/codegraff-arena/recovery.txt", required=False
     )
+    assert cfg["output_artifacts"][2] == dict(
+        path="diagnostics.json",
+        source="/tmp/codegraff-arena/diagnostics.json",
+        required=False,
+    )
     assert (
         sum((HERE / name).stat().st_size for name in ("contract.yaml", "run.sh"))
         <= 32000
@@ -445,6 +505,7 @@ def main():
     install(binary, cfg, bootstrap="apk")
     install(binary, cfg, bootstrap="apt-get", still_missing=True)
     diagnostics(cfg)
+    check_exit_reports(cfg)
     guard_against_replay(cfg)
     # Exercise the real CLI backoff concurrently in isolated sandboxes.
     with ThreadPoolExecutor(max_workers=4) as pool:
