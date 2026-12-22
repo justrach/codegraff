@@ -23,3 +23,6 @@ run_cmd: >-
 output_artifacts:
   - path: trajectory.json
     source: /tmp/codegraff-arena/trajectory.json
+  - path: recovery.txt
+    source: /tmp/codegraff-arena/recovery.txt
+    required: false

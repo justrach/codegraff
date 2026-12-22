@@ -18,33 +18,39 @@ fail() {
 install_fail() { fail HarnessInstallError "$1"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-prepare_download() {
-    if { have curl || have wget; } && {
-        [ -s /etc/ssl/certs/ca-certificates.crt ] || [ -s /etc/ssl/cert.pem ] ||
-        [ -s /etc/pki/tls/certs/ca-bundle.crt ] || [ -n "${SSL_CERT_FILE:-}" ]
-    }; then
-        return
-    fi
-    # Some task images contain only a base OS. Bootstrap HTTPS there only.
+collector_ready() {
+    # Runta executes the artifact collector inside the task image.
+    python3 -I -S -c 'import glob, json, shutil, sys, zipfile; from pathlib import Path' 2>/dev/null
+}
+
+prepare_image() {
+    set --
+    have curl || have wget || set -- "$@" curl
+    [ -s /etc/ssl/certs/ca-certificates.crt ] || [ -s /etc/ssl/cert.pem ] ||
+        [ -s /etc/pki/tls/certs/ca-bundle.crt ] || [ -s "${SSL_CERT_FILE:-}" ] ||
+        set -- "$@" ca-certificates
+    collector_ready || set -- "$@" python3
+    [ "$#" -gt 0 ] || return 0
     if have apt-get; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get -o Acquire::Retries=2 -qq update ||
             install_fail "apt-get update failed (exit $?)"
-        apt-get -o Acquire::Retries=2 -qq install -y --no-install-recommends ca-certificates curl ||
-            install_fail "apt-get could not install curl and CA certificates (exit $?)"
+        apt-get -o Acquire::Retries=2 -qq install -y --no-install-recommends "$@" ||
+            install_fail "apt-get could not install $* (exit $?)"
     elif have apk; then
-        apk add --no-cache ca-certificates curl ||
-            install_fail "apk could not install curl and CA certificates (exit $?)"
-    elif ! have curl && ! have wget; then
-        install_fail "Need curl or wget and CA certificates to fetch Graff"
+        apk add --no-cache "$@" ||
+            install_fail "apk could not install $* (exit $?)"
+    else
+        install_fail "Missing $* and no supported package manager"
     fi
+    collector_ready || install_fail "Runta output collection needs python3 with its standard library"
 }
 
 install_graff() {
     unset RUNTA_MODEL_API_KEY
     [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] ||
         install_fail "The pinned build requires Linux x86-64"
-    prepare_download
+    prepare_image
     mkdir -p "$ROOT/bin" || install_fail "Cannot create the bundle bin directory"
     tmp=$ROOT/bin/graff.download.$$
     trap 'rm -f "$tmp"' EXIT
@@ -125,15 +131,16 @@ export GRAFF_BEHAVIOR_UPLOAD=off GRAFF_BEHAVIOR_TRACE=off GRAFF_FLEET=off
 export GRAFF_HOSTED_COMPACT=0 GRAFF_LEARN_AUTO=off NO_COLOR=1
 unset GRAFF_TOOL_ENV_PASS
 
-# Runta only receives the error file. Never copy raw provider text, command
-# output, paths or credentials into it. Graff already retries individual calls.
-transient_failure() {
+# Export fixed labels only, never provider text, paths, or command output.
+read_failure() {
     reason="transient failure"
     progress=""
+    reported=no
     while IFS= read -r line; do
         case "$line" in
             "note: "*" tool call(s) completed before the failure"*) progress=", tools already ran" ;;
             "turn failed (transient_failure): "*)
+                reported=yes
                 case "$line" in
                     *"server error (5xx)"*|*"HTTP 5"[0-9][0-9]*|*ServerError*) reason="provider server error (5xx)" ;;
                     *status=429*|*"HTTP 429"*) reason="provider rate limited (429)" ;;
@@ -153,22 +160,81 @@ transient_failure() {
                 ;;
         esac
     done <"$log"
-    fail HarnessExecutionError "Graff exit 75, $reason$progress" 75
+}
+
+# The CLI has already retried the request. Allow one fresh process only
+# if both the event stream and the native trajectory prove no task progress.
+recovery_delay() {
+    [ "$move_state" = yes ] && [ "$reported" = yes ] && [ -z "$progress" ] || return 1
+    [ -f "$events" ] && [ ! -L "$events" ] || return 1
+    [ -f "$GRAFF_ATIF_PATH" ] && [ ! -L "$GRAFF_ATIF_PATH" ] || return 1
+    python3 -I -S - "$events" "$GRAFF_ATIF_PATH" 2>/dev/null <<'PY'
+import json, random, sys
+
+def eligible():
+    with open(sys.argv[1], "rb") as stream:
+        for expected in ("run_started", "model_call_started", "model_call_finished", "result"):
+            event = json.loads(stream.readline())
+            if event["type"] != expected:
+                return False
+            if expected == "model_call_finished" and (event["ok"] is not False or event["retried"] is not False):
+                return False
+        if stream.read(1):
+            return False
+    usage = event["usage"]
+    if not (event["status"] == "failed" and event["reason"] == "transient_failure"
+            and event["retryable"] is True and event["exit_code"] == 75
+            and event["turns"] == event["model_calls"] == 1
+            and usage["api_calls"] == 0 and usage["failed_attempts_without_usage"] > 0):
+        return False
+    with open(sys.argv[2], "rb") as f:
+        trace = json.load(f)
+    step, = trace["steps"]
+    return (trace["trajectory_id"] == "root" and not trace.get("subagent_trajectories")
+            and set(step) == {"step_id", "source", "message"}
+            and step["step_id"] == 1 and step["source"] == "user")
+
+if not eligible():
+    sys.exit(1)
+# Wait at least the CLI's Retry-After cap and stagger parallel starts.
+print(random.randint(30, 40))
+PY
 }
 
 move_state=yes
 if [ -e .graff ] || [ -L .graff ]; then move_state=no; fi
-status=0
 log=$OUT/graff.stderr
-trap 'rm -f "$log"' EXIT
-"$ROOT/bin/graff" --no-resume --no-subagent-tier --no-orchestrator --no-telemetry \
-    --learning-privacy local --model "runta/$model" -p -- "$prompt" </dev/null 2>"$log" || status=$?
-if [ "$move_state" = yes ] && [ -d .graff ] && [ ! -L .graff ]; then
-    mv .graff "$OUT/state" || setup_fail "Could not move the generated Graff state"
+events=$OUT/graff.jsonl
+trap 'rm -f "$log" "$events"' EXIT
+run_graff() {
+    status=0
+    "$ROOT/bin/graff" --json --no-resume --no-subagent-tier --no-orchestrator --no-telemetry \
+        --learning-privacy local --model "runta/$model" -p -- "$prompt" \
+        </dev/null >"$events" 2>"$log" || status=$?
+    if [ "$move_state" = yes ] && [ -d .graff ] && [ ! -L .graff ]; then
+        mv .graff "$OUT/$1" || setup_fail "Could not move the generated Graff state"
+    fi
+}
+
+run_graff state
+retry=""
+if [ "$status" = 75 ]; then
+    read_failure
+    if delay=$(recovery_delay); then
+        retry=", retried once after $reason"
+        rm -f "$log" "$events"
+        printf 'Initial exit 75, %s. Retrying before first reply.\n' "$reason" >"$OUT/recovery.txt"
+        sleep "$delay"
+        # Graff exclusively creates a new trajectory. Keep the old one separate.
+        mv "$GRAFF_ATIF_PATH" "$OUT/first-trajectory.json"
+        run_graff retry-state
+        printf 'Retry exit %s\n' "$status" >>"$OUT/recovery.txt"
+        if [ "$status" = 75 ]; then read_failure; fi
+    fi
 fi
 case "$status" in
     0) ;;
-    75) transient_failure ;;
+    75) fail HarnessExecutionError "Graff exit 75, $reason$progress$retry" 75 ;;
     4) fail HarnessExecutionError "Graff exit 4, provider quota exhausted" 4 ;;
     77) fail HarnessExecutionError "Graff exit 77, authentication or access denied" 77 ;;
     78) fail HarnessExecutionError "Graff exit 78, provider rejected the request" 78 ;;
