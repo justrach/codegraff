@@ -33,3 +33,26 @@ model trajectories without replacing the process or durable session. Recovery
 adds one mutex operation per model HTTP request and temporarily retains an old
 client while requests from that generation are still in flight. WebSocket
 transport remains independently managed; this record governs HTTP model calls.
+
+## Amendment (2026-12-23): an empty certificate store is not an outage
+
+A Linux host without the `ca-certificates` package has no root certificates.
+`Certificate.Bundle.rescan` succeeds there with zero certificates, and every
+handshake then fails as `TlsInitializationFailed`, so this recovery rotated
+generations and spent the full construction ladder on a failure that waiting
+cannot fix.
+
+When the failed client had scanned the host and held no root certificates, and
+the scan for its replacement also finds none, recovery reports `roots_missing`.
+The request ends on that attempt with a message that names the package, exits
+like any other permanent failure (`failed`, exit 1, not retryable), and does
+not start auto-compaction. Both scans must agree: a client that had roots keeps
+its retries, so a store replaced in the middle of a package upgrade is still a
+temporary failure. The generation still rotates, so a session continues once
+the certificates are installed, without a restart.
+
+WSS dials check the same thing (`http_warm.ensureProcessCa`) and do not cache an
+empty process bundle; ADR 0050's single scan applies to a store with
+certificates in it. Windows is excluded, because std also verifies through the
+OS there. A store that cannot be read or parsed is a different error and keeps
+the ordinary transport retries.

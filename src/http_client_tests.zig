@@ -297,3 +297,48 @@ test "post-prewarm generation allocation failure cleans up and preserves active 
     try std.testing.expectEqual(@as(u64, 0), recovery.stats().active_id);
     try std.testing.expect(lease.client == &original);
 }
+
+const http_warm = @import("http_warm.zig");
+
+test "an empty host store is permanent only when the failed client had no roots either" {
+    if (std.crypto.Certificate.Chain != void) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    http_warm.empty_host_for_test.store(true, .release);
+    defer http_warm.empty_host_for_test.store(false, .release);
+
+    // Never scanned: nothing is known about the host yet.
+    var original: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer original.deinit();
+    var recovery: Recovery = undefined;
+    recovery.init(gpa, io, &original, true);
+    defer recovery.deinit();
+    var first = recovery.acquire(&original);
+    var sibling = recovery.acquire(&original);
+    try std.testing.expectEqual(RecoveryOutcome.rotated, recovery.recoverConstructionTls(first.client));
+    try std.testing.expectEqual(RecoveryOutcome.already_rotated, recovery.recoverConstructionTls(sibling.client));
+    first.release();
+    sibling.release();
+
+    // The replacement scanned the host, found nothing, and a new scan agrees.
+    first = recovery.acquire(&original);
+    sibling = recovery.acquire(&original);
+    try std.testing.expectEqual(RecoveryOutcome.roots_missing, recovery.recoverConstructionTls(first.client));
+    try std.testing.expectEqual(RecoveryOutcome.roots_missing, recovery.recoverConstructionTls(sibling.client));
+    first.release();
+    sibling.release();
+
+    // Certificates installed since: the next failure is an ordinary retry.
+    http_warm.empty_host_for_test.store(false, .release);
+    first = recovery.acquire(&original);
+    try std.testing.expectEqual(RecoveryOutcome.rotated, recovery.recoverConstructionTls(first.client));
+    first.release();
+
+    // The failed client had roots, so one empty scan is not proof.
+    http_warm.empty_host_for_test.store(true, .release);
+    first = recovery.acquire(&original);
+    try std.testing.expect(!http_warm.noRoots(first.client));
+    try std.testing.expectEqual(RecoveryOutcome.rotated, recovery.recoverConstructionTls(first.client));
+    first.release();
+    try std.testing.expectEqual(@as(usize, 0), recovery.stats().retired);
+}

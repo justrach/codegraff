@@ -6,6 +6,9 @@ const http = @import("http.zig");
 const clients = @import("http_client.zig");
 const transport = @import("http_client_integration_tests.zig");
 const trace = @import("trace.zig");
+const http_warm = @import("http_warm.zig");
+const root_certificates = @import("root_certificates.zig");
+const headless_result = @import("headless_result.zig");
 
 // Replace only this test owner's backoff sleeps, not concurrent HTTP watchdogs.
 // All other I/O keeps the real testing Io and its original userdata.
@@ -256,4 +259,70 @@ test "TLS outage budget: terminal authentication and quota remain fail-fast afte
         try std.testing.expectEqual(@as(usize, 1), fixture.accepted.load(.acquire));
         try fixture.expectReleased();
     }
+}
+
+test "missing root certificates: the turn ends at once, names the fix, and is not retryable" {
+    if (std.crypto.Certificate.Chain != void) return error.SkipZigTest;
+    http_warm.empty_host_for_test.store(true, .release);
+    defer http_warm.empty_host_for_test.store(false, .release);
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    var output: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer output.deinit();
+    fixture.agent.out = &output.writer;
+    fixture.agent.stream_quiet = true;
+    clients.injectConstructionTlsThroughGenerationForTest(1000);
+
+    try std.testing.expectError(error.ApiError, fixture.agent.request(null));
+    try std.testing.expectEqual(@as(u64, 0), fixture.probe.waited_ms);
+    try std.testing.expectEqual(@as(u64, 1), fixture.runtime.recovery.stats().active_id);
+    try std.testing.expectEqual(@as(usize, 0), fixture.accepted.load(.acquire));
+    const traced = fixture.trace_output.written();
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, traced, "\"ev\":\"root_certificates\""));
+    try std.testing.expect(std.mem.indexOf(u8, traced, "\"ev\":\"retry\"") == null);
+
+    const message = fixture.agent.last_api_error.?;
+    try std.testing.expect(std.mem.startsWith(u8, message, "No usable root certificates were found on this system"));
+    try std.testing.expect(std.mem.indexOf(u8, message, root_certificates.remedy(@import("builtin").os.tag)) != null);
+    try std.testing.expect(std.mem.indexOf(u8, root_certificates.remedy(.linux), "ca-certificates") != null);
+    try std.testing.expect(std.mem.indexOf(u8, message, "etwork connection") == null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output.written(), message));
+    const detail = fixture.agent.last_api_error_detail.?;
+    try std.testing.expectEqualStrings("root_certificates", detail.kind);
+    try std.testing.expectEqual(@as(usize, 1), detail.attempts);
+
+    // The same exit and JSON result as any other permanent failure, no switch
+    // to another provider, and no compaction that could trim history.
+    const failure = headless_result.classify(error.ApiError, message);
+    try std.testing.expectEqualStrings("failed", failure.reason);
+    try std.testing.expectEqual(@as(u8, 1), failure.exit_code);
+    try std.testing.expect(!failure.retryable);
+    try std.testing.expect(!@import("providers.zig").failoverEligible("codegraff", message));
+    try std.testing.expect(root_certificates.ended(&fixture.agent));
+    try std.testing.expect(fixture.agent.last_request_ladder_spent);
+    const saved = try std.json.Stringify.valueAlloc(fixture.agent.arena, fixture.agent.messages.getLast(), .{});
+    try std.testing.expect(std.mem.indexOf(u8, saved, "no usable root certificates") != null);
+    try fixture.expectReleased();
+}
+
+test "missing root certificates: installing them lets the same session recover" {
+    if (std.crypto.Certificate.Chain != void) return error.SkipZigTest;
+    http_warm.empty_host_for_test.store(true, .release);
+    defer http_warm.empty_host_for_test.store(false, .release);
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    clients.injectConstructionTlsThroughGenerationForTest(1);
+    try std.testing.expectError(error.ApiError, fixture.agent.request(null));
+    try std.testing.expect(root_certificates.ended(&fixture.agent));
+
+    http_warm.empty_host_for_test.store(false, .release);
+    const replies = [_]transport.Reply{.{ .body = transport.chat_body }};
+    fixture.serve(&replies);
+    _ = try fixture.agent.request(null);
+    try std.testing.expect(!root_certificates.ended(&fixture.agent));
+    try std.testing.expectEqual(@as(usize, 1), fixture.tlsNotes()); // one ordinary rotation onto the new store
+    try std.testing.expectEqual(@as(usize, 1), fixture.accepted.load(.acquire));
+    try fixture.expectReleased();
 }

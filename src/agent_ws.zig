@@ -130,6 +130,7 @@ fn postSelected(self: *Agent, body: []const u8) ![]u8 {
         // request() to rebuild the already-created delta as full input.
         if (e == error.CodexWsReanchor) return e;
         self.closeCodexWs();
+        if (e == error.TlsRootCertificatesMissing) return e; // a fresh socket and SSE need the same roots
         self.ws_transport_failures +|= 1;
         // 426, a stalled first handshake, or two failures → HTTPS SSE. A delta
         // body died with the socket — never replay previous_response_id on HTTP.

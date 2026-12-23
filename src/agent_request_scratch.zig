@@ -35,6 +35,8 @@ pub fn preserveTransportFailure(self: *Agent, failure: ?anyerror) !void {
     // the actionable cause without copying URLs, credentials or peer text.
     const text = if (failure != null and @import("http.zig").dnsFailure(failure.?))
         "[The last connection attempt failed because DNS could not resolve the service address. Earlier work remains in this conversation. Check your connection, then resend your message.]"
+    else if (failure != null and failure.? == error.TlsRootCertificatesMissing)
+        "[The model request could not be sent because this system has no usable root certificates. Earlier work remains in this conversation. Install them, then resend your message.]"
     else
         "[The model request failed before a complete response was received. Earlier work remains in this conversation. Retry when the connection or service is available.]";
     try self.messages.append(try @import("messages.zig").textMessage(self.arena, "assistant", text));
