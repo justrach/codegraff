@@ -30,6 +30,7 @@ pub const Kind = enum {
     content_policy,
     invalid_request,
     network_transport,
+    root_certificates,
     provider_error,
 
     pub fn asText(self: Kind) []const u8 {
@@ -44,6 +45,7 @@ pub const Attribution = enum {
     gateway,
     provider,
     local_server,
+    local_system,
     network,
 
     pub fn asText(self: Attribution) []const u8 {

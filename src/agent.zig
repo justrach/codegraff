@@ -235,7 +235,7 @@ pub const Agent = struct {
     responses_output_limit: ?u32 = null, // auxiliary override (title=64); compaction always uses 4096
     last_request_context_overflow: bool = false, // explicit provider rejection, not an inferred meter threshold
     last_request_write_failed: bool = false, // transport gave up specifically with WriteFailed this request
-    last_request_ladder_spent: bool = false, // #1930: this request gave up after its full transport/stall retry ladder
+    last_request_ladder_spent: bool = false, // #1930: this request spent its transport/stall retry ladder, or no resend can work (root_certificates.zig)
     compact_transport_failures: u8 = 0, // bounded escape for repeated opaque over-cap WriteFailed/network failures
     compact_summary_failures: u8 = 0, // #379: consecutive complete-but-unusable (empty/truncated) summaries
     compact_pin_degraded: bool = false, // #581: pinned suffix over budget — skip+say once per unresolved turn

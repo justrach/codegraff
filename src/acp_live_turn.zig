@@ -372,7 +372,7 @@ pub const LiveTurn = struct {
             session.saveSession(self.root, self.root.arena, self.root.session_name) catch |save_err| {
                 if (self.lifecycle != null) return save_err;
             };
-            if (self.lifecycle) |turn| turn.finish(if (self.cancelled_source != null) .cancelled else if (self.root.last_request_ladder_spent or turn.retry != null) .recoverable else .failed);
+            if (self.lifecycle) |turn| turn.finish(if (self.cancelled_source != null) .cancelled else if (@import("root_certificates.zig").ended(self.root)) .failed else if (self.root.last_request_ladder_spent or turn.retry != null) .recoverable else .failed);
             return err;
         };
         // The REPL checkpoints after every turn (mainloop); an ACP host's

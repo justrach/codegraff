@@ -24,6 +24,19 @@ test "WSS CA bundle is scanned from disk at most once per process" {
     try std.testing.expect(http_warm.processCa().map.count() > 0);
 }
 
+test "an empty host store is reported to WSS and scanned again, never cached" {
+    if (std.crypto.Certificate.Chain != void) return error.SkipZigTest;
+    const io = std.testing.io;
+    http_warm.forgetProcessCaForTest();
+    http_warm.empty_host_for_test.store(true, .release);
+    defer http_warm.empty_host_for_test.store(false, .release);
+    try std.testing.expectError(error.TlsRootCertificatesMissing, http_warm.ensureProcessCa(io));
+    try std.testing.expectError(error.TlsRootCertificatesMissing, http_warm.ensureProcessCa(io));
+    http_warm.empty_host_for_test.store(false, .release);
+    try http_warm.ensureProcessCa(io);
+    try std.testing.expect(http_warm.processCa().map.count() > 0);
+}
+
 test "MCP initialized notify reuses the persistent HTTP client" {
     const src = @embedFile("mcp_rpc.zig");
     try std.testing.expect(std.mem.indexOf(u8, src, "fn httpInitializedTask(http: *mcp_http.HttpTransport") != null);

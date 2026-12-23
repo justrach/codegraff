@@ -50,6 +50,8 @@ pub const Opcode = enum(u4) {
 pub const Error = error{
     BadUrl,
     HandshakeFailed,
+    /// The host has no root certificates, so no wss:// server can be verified.
+    TlsRootCertificatesMissing,
     /// Server declined the upgrade (e.g. 426) — the caller should fall back to SSE.
     UpgradeRequired,
     PeerClosed,
@@ -135,7 +137,7 @@ pub const WsClient = struct {
             io.random(&entropy);
             if (!insecure) http_warm.ensureProcessCa(io) catch |e| {
                 dbg("ca rescan failed: {s}", .{@errorName(e)});
-                return error.HandshakeFailed;
+                return e;
             };
             self.tls_client = tls.Client.init(&self.rd.interface, &self.wr.interface, .{
                 .host = if (insecure) .no_verification else .{ .explicit = u.host },

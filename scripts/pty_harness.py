@@ -301,6 +301,21 @@ class PtySession:
     def wait_for_prompt(self, *, start: int = 0, timeout: float | None = None) -> int:
         return self.wait_for(PROMPT_RE, start=start, timeout=timeout)
 
+    def wait_for_echo_off(self, *, timeout: float | None = None) -> None:
+        """Wait until the child reads keys itself.
+
+        The prompt is drawn before the line editor turns the terminal's echo
+        off, so text sent on sight of it can still be echoed by the kernel.
+        Call this before sending anything whose echo the test checks.
+        """
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        while termios.tcgetattr(self.fd)[3] & termios.ECHO:
+            if self.poll() is not None:
+                raise PtyFailure(f"child exited with {self.exit_code} before turning echo off")
+            if time.monotonic() >= deadline:
+                raise PtyTimeout("timed out waiting for the child to turn terminal echo off")
+            self.pump(0.01)
+
     def read_until_exit(self, timeout: float | None = None) -> PtyResult:
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         timed_out = False

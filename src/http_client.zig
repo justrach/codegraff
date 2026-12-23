@@ -27,6 +27,8 @@ pub const RecoveryOutcome = enum {
     rotated,
     rotated_ca_warm_failed,
     already_rotated,
+    /// Rotated, but the host still has no root certificates: no retry can work.
+    roots_missing,
 };
 
 pub const Stats = struct {
@@ -116,13 +118,18 @@ pub const Recovery = struct {
 
     /// Retire the generation that failed while constructing a request. If a
     /// concurrent caller already rotated it, this is a successful no-op: the
-    /// next retry will acquire that newer generation.
+    /// next retry will acquire that newer generation. `roots_missing` needs
+    /// both the failed handshake and a scan made after it to have found no
+    /// root certificates, so a store caught mid-update still gets its retry.
     pub fn recoverConstructionTls(self: *Recovery, failed: *std.http.Client) RecoveryOutcome {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (self.shutting_down) return .unavailable;
-        if (failed != self.active.client)
-            return if (failed == self.original.client or self.isRetired(failed)) .already_rotated else .unavailable;
+        if (failed != self.active.client) {
+            if (failed != self.original.client and !self.isRetired(failed)) return .unavailable;
+            return if (warm.noRoots(failed) and warm.noRoots(self.active.client)) .roots_missing else .already_rotated;
+        }
+        const had_no_roots = warm.noRoots(failed);
 
         const client = self.gpa.create(std.http.Client) catch return .unavailable;
         client.* = .{ .allocator = self.gpa, .io = self.io };
@@ -145,6 +152,7 @@ pub const Recovery = struct {
             return .unavailable;
         };
         generation.* = .{ .client = client, .id = self.next_id, .owned = true };
+        const roots_missing = had_no_roots and warm.noRoots(client);
         self.next_id += 1;
 
         const old = self.active;
@@ -153,7 +161,7 @@ pub const Recovery = struct {
         self.retired = old;
         self.active = generation;
         if (old.refs == 0) self.reclaim(old);
-        return if (ca_warm_failed) .rotated_ca_warm_failed else .rotated;
+        return if (ca_warm_failed) .rotated_ca_warm_failed else if (roots_missing) .roots_missing else .rotated;
     }
 
     fn release(self: *Recovery, generation: *Generation) void {
@@ -256,6 +264,7 @@ pub fn constructionTlsError(failed: *std.http.Client) anyerror {
         .unavailable => error.TlsInitializationFailed,
         .rotated_ca_warm_failed => error.TlsRequestConstructionCaWarmFailed,
         .rotated, .already_rotated => error.TlsRequestConstructionFailed,
+        .roots_missing => error.TlsRootCertificatesMissing,
     };
 }
 
