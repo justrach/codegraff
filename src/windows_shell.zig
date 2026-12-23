@@ -259,12 +259,12 @@ pub const Prepared = struct {
     }
 };
 
-/// Prepare the shell argv for `cmd`. On POSIX returns `/bin/sh -c <cmd>`.
+/// Prepare the shell argv for `cmd`. On POSIX, `posix_shell.path` with `-c`.
 /// On Windows uses detected Git Bash (`bash.exe -c <cmd>`), or `cmd.exe /d /c`
 /// backed by a temporary `.cmd` file whenever `cmd` contains quotes or newlines.
 pub fn prepare(gpa: Allocator, io: Io, cmd: []const u8) Prepared {
     if (builtin.os.tag != .windows) {
-        return .{ .argv_buf = .{ "/bin/sh", "-c", cmd, "" }, .argv_len = 3 };
+        return .{ .argv_buf = .{ @import("posix_shell.zig").path, "-c", cmd, "" }, .argv_len = 3 };
     }
     if (gitBashPath()) |bash| {
         return .{ .argv_buf = .{ bash, "-c", cmd, "" }, .argv_len = 3 };

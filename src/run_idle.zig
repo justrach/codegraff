@@ -215,7 +215,7 @@ const Work = struct {
                 try candidates.append(a, .{ .ref = .{ .id = job.id, .cmd = try a.dupe(u8, job.cmd), .started_ms = job.started_ms }, .pid = job.group_pid });
             }
         }
-        // lsof runs outside the lock. A listening process group is a server.
+        // The lookup runs outside the lock. A listening process group is a server.
         for (candidates.items) |c| {
             if (c.pid != 0 and @import("job_registry.zig").listenPorts(gpa, io, a, c.pid).len > 0) continue;
             try w.jobs.append(a, c.ref);

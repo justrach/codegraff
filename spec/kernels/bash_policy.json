@@ -279,6 +279,54 @@
       "escapes": true,
       "allowed": false,
       "external": true
+    },
+    {
+      "id": "'rg x {--pre=./e,src}'",
+      "cmd": "rg x {--pre=./e,src}",
+      "simple": false,
+      "escapes": false,
+      "allowed": false,
+      "external": false
+    },
+    {
+      "id": "'cat {/etc/passwd,a}'",
+      "cmd": "cat {/etc/passwd,a}",
+      "simple": false,
+      "escapes": false,
+      "allowed": false,
+      "external": false
+    },
+    {
+      "id": "'ls {1..3}'",
+      "cmd": "ls {1..3}",
+      "simple": false,
+      "escapes": false,
+      "allowed": false,
+      "external": false
+    },
+    {
+      "id": "'ls {a},b}'",
+      "cmd": "ls {a},b}",
+      "simple": false,
+      "escapes": false,
+      "allowed": false,
+      "external": false
+    },
+    {
+      "id": "'git log @{u}..HEAD'",
+      "cmd": "git log @{u}..HEAD",
+      "simple": true,
+      "escapes": false,
+      "allowed": true,
+      "external": false
+    },
+    {
+      "id": "'git show stash@{1}'",
+      "cmd": "git show stash@{1}",
+      "simple": true,
+      "escapes": false,
+      "allowed": true,
+      "external": false
     }
   ]
 }

@@ -45,6 +45,7 @@ pub fn classify(exit_ok: bool, incomplete: bool, output: []const u8, diagnostics
 pub fn probe(gpa: std.mem.Allocator, io: std.Io, pid: i32) Probe {
     if (builtin.os.tag != .macos and builtin.os.tag != .linux) return .unknown;
     if (pid <= 0) return .unknown;
+    if (comptime builtin.os.tag == .linux) return @import("linux_sockets.zig").probeGroup(gpa, pid); // ADR 0425: lsof is often absent
     var buf: [24]u8 = undefined;
     const group = std.fmt.bufPrint(&buf, "{d}", .{pid}) catch return .unknown;
     const result = runner.runCapped(gpa, io, &.{ "lsof", "-nP", "-a", "-g", group, "-Fpt" }, 256 * 1024, 4096, 1500) catch return .unknown;

@@ -440,6 +440,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0419](0419-direct-fire-tools.md) | Advertise verified Fire tools in the normal root catalog; apply shell policy but execute literal arguments. |
 | [0420](0420-server-compaction-step-boundary.md) | Adopt automatic server windows before the next request, keep the live task recoverable, hold retries across meter resets and deduplicate restored tool announcements on the wire. |
 | [0422](0422-look-at-the-page.md) | Give page-building workers the renderer and design skill, and have the page audit name contrast, font, clipping and structure defects. |
+| [0425](0425-bash-on-linux.md) | Run model commands in bash on Linux when it is installed, name the shell in the tool description, refuse brace expansion in the read-only gate, and find servers through `/proc` instead of `lsof`. |
 
 ## When to write one
 

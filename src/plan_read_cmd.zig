@@ -53,10 +53,12 @@ fn parse(raw: []const u8, out: *Parsed) bool {
     var seg_start: usize = 0;
     var in_single = false;
     var in_double = false;
+    var braces: @import("brace_scan.zig").BraceScan = .{}; // unquoted characters of the current word
     out.token_len = 0;
     out.seg_len = 0;
 
     for (cmd, 0..) |ch, idx| {
+        if (in_single or in_double) braces.prev = 0;
         if (in_single) {
             if (ch == '\'') {
                 in_single = false;
@@ -86,6 +88,7 @@ fn parse(raw: []const u8, out: *Parsed) bool {
             continue;
         }
 
+        if (ch == ' ' or ch == '|') braces = .{} else if (braces.feed(ch)) return false;
         switch (ch) {
             ';', '&', '>', '<', '`', '$', '(', ')' => return false,
             '\\' => {
@@ -492,4 +495,16 @@ test "collectEscapingPaths and planReadMatch handle quoted external paths with s
     try std.testing.expectEqual(@as(usize, 2), roots.items.len);
     try std.testing.expectEqualStrings("D:\\docs\\My Notes.pdf", roots.items[1]);
     try std.testing.expect(planReadMatch(win_cmd, roots.items));
+}
+
+test "an unquoted word the shell could brace-expand is refused, a quoted one is text" {
+    for ([_][]const u8{
+        "rg x {--pre=./ev,src}", "cat {/etc/passwd,a}",  "head {1..3}", "rg 'a' {\"--pre=./ev\",src}",
+        "cat {\"}\",b}",         "cat a | head {-n1,b}", "ls {a},b}",
+    }) |cmd| {
+        try std.testing.expect(!inCwdAllowed(cmd) and !externalAllowed(cmd));
+        try std.testing.expect(!planReadMatch(cmd, &.{"/etc"}));
+    }
+    for ([_][]const u8{ "rg 'a{1,2}' src", "rg \"x{a,b}\" src", "git log @{u}..HEAD", "git show stash@{1} | head", "rg {a b,c}" }) |cmd|
+        try std.testing.expect(inCwdAllowed(cmd));
 }

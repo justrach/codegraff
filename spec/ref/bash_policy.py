@@ -52,16 +52,35 @@ COMMANDS: tuple[str, ...] = (
     "zig fmt /x.zig",
     "ls /x; rm y",
     "grep foo a/../../b",
+    "rg x {--pre=./e,src}",
+    "cat {/etc/passwd,a}",
+    "ls {1..3}",
+    "ls {a},b}",
+    "git log @{u}..HEAD",
+    "git show stash@{1}",
 )
-CUBE = 32
+CUBE = 38
 
 
 def trim_st(s: str) -> str:
     return s.strip(" \t")
 
 
+def may_expand_braces(cmd: str) -> bool:
+    state, prev = 0, " "
+    for ch in cmd:
+        if state == 0 and ch == "{":
+            state = 1
+        elif state == 1 and (ch == "," or (ch == "." and prev == ".")):
+            state = 2
+        elif state == 2 and ch == "}":
+            return True
+        prev = ch
+    return False
+
+
 def is_simple(cmd: str) -> bool:
-    return not any(ch in METAS for ch in cmd)
+    return not any(ch in METAS for ch in cmd) and not may_expand_braces(cmd)
 
 
 def tokens(s: str) -> list[str]:
@@ -130,6 +149,8 @@ def check_properties() -> int:
         raise ValueError(f"bash-cube: n={n} want={CUBE}")
     if is_simple("ls; rm x") or is_simple("echo $HOME"):
         raise ValueError("is-simple: metachar must fail")
+    if is_simple("rg x {--pre=./e,src}") or not is_simple("git log @{u}..HEAD"):
+        raise ValueError("is-simple: brace expansion")
     if escapes_cwd("cat src/main.zig") or not escapes_cwd("cat /etc/passwd"):
         raise ValueError("escapes-cwd")
     if matches_prefix("lsof", "ls") or not matches_prefix("ls -la", "ls"):
