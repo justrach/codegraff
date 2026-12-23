@@ -47,8 +47,13 @@ pub const spec: schema.ToolSpec = .{
     .schema = input_schema,
 };
 
+/// Whether this session may render at all, whatever its catalog shows now.
+pub fn available() bool {
+    return !no_local_tools.enabled and !@import("unharnessed_mode.zig").enabled();
+}
+
 pub fn catalogExtras() []const schema.ToolSpec {
-    if (no_local_tools.enabled or @import("unharnessed_mode.zig").enabled()) return &.{};
+    if (!available()) return &.{};
     if (no_local_tools.lean and !native_fold.isLoaded(tool_name)) return &.{};
     return &.{spec};
 }
