@@ -127,6 +127,7 @@ def main() -> None:
             )
             if b"\x1b[31mYOLO\x1b[0m" in bytes(session.raw):
                 raise AssertionError("YOLO should be reported outside the compact prompt")
+            session.wait_for_echo_off()
             cursor = len(session.raw)
             session.send_line("/key no-such-provider supersecret")
             session.wait_for_literal("unknown provider 'no-such-provider'", start=cursor)
