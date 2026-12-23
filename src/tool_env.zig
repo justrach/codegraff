@@ -107,6 +107,7 @@ pub fn init(arena: Allocator, parent: *const Map) void {
 
 pub fn initSession(io: std.Io, gpa: Allocator, arena: Allocator, parent: *const Map) void {
     init(arena, parent);
+    @import("posix_shell.zig").detect(io, parent.get("PATH"));
     if (g_map) |*env| @import("fire_tools.zig").configure(io, gpa, arena, env);
 }
 

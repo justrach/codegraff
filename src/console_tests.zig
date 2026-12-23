@@ -115,13 +115,14 @@ test "single-threaded output through the console is byte-identical to the writes
     var want: Io.Writer.Allocating = .init(gpa);
     defer want.deinit();
     for ([_]*Io.Writer{ w, &want.writer }) |out| {
+        var vec = [_][]const u8{ "a", "", "bc\n", "d" }; // writeVecAll updates it in place
         try out.writeAll("banner\n");
         try out.print("{s} {d} {x}\n", .{ "fmt", 42, 255 });
         try out.splatByteAll('-', 300);
         try out.writeAll("\n");
         try out.splatByteAll('x', 200);
         try out.flush();
-        try out.writeVecAll(@constCast(&[_][]const u8{ "a", "", "bc\n", "d" }));
+        try out.writeVecAll(&vec);
         try out.splatBytesAll("ab\n", 50);
         try out.writeAll("tail");
         try out.flush();
@@ -369,6 +370,8 @@ test "with the terminal blocked, a steer typed mid-turn is still read and queued
         main_mod.g_steer_queue.clearRetainingCapacity();
         repl_glue.steerUnlock();
         repl_glue.resetSteerPartial();
+        // No next root turn consumes this process-wide signal; later tests wait on it.
+        @import("job_wait.zig").followup_pending.store(false, .release);
     }
     repl_glue.resetSteerPartial();
     const Input = struct {

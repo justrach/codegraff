@@ -4,7 +4,7 @@
   The leftover discrete family in `harness_policy.zig`. A command is
   auto-allowed in plan mode only when it is simple, stays in cwd, and
   matches a read-only seed prefix. Metacharacters smuggle a second
-  command; absolute/`~`/`..` tokens leave cwd. `readOnlyExternal` is the
+  command, and brace expansion smuggles a word the checks never saw; absolute/`~`/`..` tokens leave cwd. `readOnlyExternal` is the
   #64 twin: simple + seed verb + escapes cwd (prompt, do not auto-run).
 
   Not modelled: live argv quoting, Windows cmd.exe, the mutable approvals
@@ -26,8 +26,21 @@ def trimST (s : String) : String :=
 def metas : List Char :=
   [';', '|', '&', '>', '<', '`', '$', '\n', '\r', '\t', Char.ofNat 0]
 
+/-- One step of the brace scan: 0 none, 1 after `{`, 2 after a later `,` or
+`..`, 3 after a later `}`. The second component is the previous character. -/
+def braceStep (st : Nat × Char) (c : Char) : Nat × Char :=
+  let next :=
+    if st.1 == 0 && c == '{' then 1
+    else if st.1 == 1 && (c == ',' || (c == '.' && st.2 == '.')) then 2
+    else if st.1 == 2 && c == '}' then 3
+    else st.1
+  (next, c)
+
+def mayExpandBraces (cmd : String) : Bool :=
+  (cmd.toList.foldl braceStep (0, ' ')).1 == 3
+
 def isSimple (cmd : String) : Bool :=
-  cmd.toList.all fun c => !(metas.contains c)
+  (cmd.toList.all fun c => !(metas.contains c)) && !(mayExpandBraces cmd)
 
 def tokens (s : String) : List String :=
   ((s.replace "\t" " ").splitOn " ").filter (· ≠ "")
@@ -71,6 +84,14 @@ theorem not_simple_not_allowed (c : String) (h : isSimple (trimST c) = false) :
     readOnlyAllowed c = false := by
   unfold readOnlyAllowed; simp [h]
 
+theorem braces_not_simple (c : String) (h : mayExpandBraces c = true) :
+    isSimple c = false := by
+  unfold isSimple; simp [h]
+
+theorem braces_not_allowed (c : String) (h : mayExpandBraces (trimST c) = true) :
+    readOnlyAllowed c = false :=
+  not_simple_not_allowed c (braces_not_simple _ h)
+
 theorem escapes_not_allowed (c : String)
     (h₁ : isSimple (trimST c) = true) (h₂ : escapesCwd (trimST c) = true) :
     readOnlyAllowed c = false := by
@@ -88,13 +109,15 @@ def commands : List String :=
    "a && b", "echo $HOME", "cat ../outside", "prog --file=/abs/path",
    "prog --flag=value", "grep foo ./a/b.zig", "", "ls",
    "git status -s", "git statusx", "cat a | sh", "  ls  ",
-   "git log", "zig fmt /x.zig", "ls /x; rm y", "grep foo a/../../b"]
+   "git log", "zig fmt /x.zig", "ls /x; rm y", "grep foo a/../../b",
+   "rg x {--pre=./e,src}", "cat {/etc/passwd,a}", "ls {1..3}", "ls {a},b}",
+   "git log @{u}..HEAD", "git show stash@{1}"]
 
 def bashCells : Nat := commands.length
 def allowedCells : Nat := (commands.filter readOnlyAllowed).length
 def externalCells : Nat := (commands.filter readOnlyExternal).length
 
-theorem bash_cube : bashCells = 32 := by native_decide
+theorem bash_cube : bashCells = 38 := by native_decide
 
 theorem cube_allowed_implies_simple :
     commands.all (fun c => !(readOnlyAllowed c) || isSimple (trimST c)) := by native_decide

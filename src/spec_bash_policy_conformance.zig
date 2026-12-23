@@ -24,7 +24,7 @@ test "spec/bash_policy: live predicates match the export" {
     var parsed = try std.json.parseFromSlice(std.json.Value, gpa, fixtures_json, .{});
     defer parsed.deinit();
     const cases = parsed.value.object.get("cases").?.array.items;
-    try std.testing.expectEqual(@as(usize, 32), cases.len);
+    try std.testing.expectEqual(@as(usize, 38), cases.len);
     for (cases) |case_v| {
         const case = case_v.object;
         const cmd = case.get("cmd").?.string;

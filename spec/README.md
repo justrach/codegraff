@@ -51,7 +51,7 @@ properties are load-bearing, and a missed combination is a real bug.
 | `path_confine` | live | Process kernel. Component walk; Escaped/Absolute absorb. 80 leases. |
 | `shape` | live | 1728 cells. Hand ladder + explicit arm. Budget from remaining/cap/floor. |
 | `score` | live | Process kernel. 1210 cells, 240 filed. Attempt never files; capture after join does. |
-| `bash_policy` | live | 32 command cells. Simple + in-cwd + seed. External is never auto-allowed. |
+| `bash_policy` | live | 38 command cells. Simple + in-cwd + seed. External is never auto-allowed. |
 | TUI, prompts, SSE bytes | never | Eval, don't prove. Every other harness part is listed in `lean-proofs/KERNELS.md`. |
 
 ## Run

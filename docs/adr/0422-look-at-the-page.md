@@ -57,3 +57,23 @@ the driver start it once more with `--no-sandbox`, and the report says so. Any
 other early exit is an error, not a retry. Always passing the flag was rejected:
 it would drop the sandbox on machines that have one. CI runs
 `scripts/test-web-qa-chrome.py` against a real browser as a user and as root.
+
+## Amendment (2026-12-23, one-shots)
+
+`--lean`, the default for `-p`, left `web_qa` and the skill out of the root
+catalog and out of the listing of tools that can be loaded. The worker grant
+asked the same catalog, so a page worker started from a one-shot did not get the
+tool either. Models then drove a browser through the shell, or did not look.
+
+A request for web page work now loads `web_qa` and `skill` with the turn's first
+request and carries the page worker's note (`src/mcp_preload.zig`). The same
+words decide it. Outside `--lean` both are already listed, so they load this way
+only before the session's first reply, when no cached prefix can be lost. The
+worker grant asks whether the session may render, not what the root catalog
+shows. Other one-shots keep their small catalog.
+
+Checked with a model that has no image input, on four page briefs, each built
+twice before and after. The report alone removed the faults it measures: contrast
+failures, sideways overflow and heading order. Judges who saw only the pictures
+found no difference in looks, and a page took more time and tokens. What
+screenshots add for a model that can see them is still unmeasured.

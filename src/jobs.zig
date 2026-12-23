@@ -286,12 +286,12 @@ const admin = @import("jobs_admin.zig");
 pub const setPinned = admin.setPinned;
 pub const restartJob = admin.restartJob;
 
-pub fn shellArgv(cmd: []const u8) [3][]const u8 { // /bin/sh -c, or Git Bash / cmd.exe /c on Windows
+pub fn shellArgv(cmd: []const u8) [3][]const u8 { // ADR 0425: bash or /bin/sh; Git Bash or cmd.exe on Windows
     if (builtin.os.tag == .windows) {
         if (@import("windows_shell.zig").gitBashPath()) |bash| return .{ bash, "-c", cmd };
         return .{ "cmd.exe", "/c", cmd };
     }
-    return .{ "/bin/sh", "-c", cmd };
+    return .{ @import("posix_shell.zig").path, "-c", cmd };
 }
 
 pub const SpawnOpts = struct {

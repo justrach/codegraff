@@ -17,7 +17,7 @@ const messages_mod = @import("messages.zig");
 
 /// Also the mark a resumed worker's history is recognized by.
 const note_head = "[web page work]";
-const note = note_head ++ " If this task changes how a page looks: load the `frontend-design` skill before you write markup. Before you finish, render the page with `web_qa` at 1440x900 and 390x844 with full_page, read its audit, look at the screenshots, and fix what is wrong. Say in your report what you rendered and what you fixed.";
+pub const note = note_head ++ " If this task changes how a page looks: load the `frontend-design` skill before you write markup. Before you finish, render the page with `web_qa` at 1440x900 and 390x844 with full_page, read its audit, look at the screenshots, and fix what is wrong. Say in your report what you rendered and what you fixed.";
 const read_only_note = note_head ++ " You can render the page with `web_qa` (1440x900 and 390x844, full_page) and judge the screenshots and its audit, not only the source. The `frontend-design` skill has the checklist.";
 
 /// One of these words is enough on its own.
@@ -76,7 +76,7 @@ fn alreadyBriefed(items: []const Value) bool {
 pub fn brief(agent: *Agent, kind: []const u8, prompt: []const u8, task: []const u8) ![]const u8 {
     agent.worker_web_qa = false;
     if (!agent.sub or agent.text_only or agent.synthesis.enabled or std.mem.eql(u8, kind, "judge_task")) return task;
-    if (web_qa.catalogExtras().len == 0) return task;
+    if (!web_qa.available()) return task; // not the root catalog: --lean leaves the tool out of that until a page is asked for
     if (@import("hard_policy_context.zig").checkAgent(agent, agent.arena, "tool.use", web_qa.tool_name) != null) return task;
     if (alreadyBriefed(agent.messages.items)) {
         agent.worker_web_qa = true;
@@ -173,6 +173,22 @@ test "web_qa brief: a page worker gets the tool on every wire and the note once 
         try testing.expectEqualStrings("Tighten the header", try brief(&agent, "subagent", "Tighten the header", "Tighten the header"));
         try testing.expect(agent.worker_web_qa);
     }
+}
+
+test "web_qa brief: a one-shot's page worker gets the tool its trimmed root catalog leaves out (ADR 0422)" {
+    const nlt = @import("no_local_tools.zig");
+    const fold = @import("native_fold.zig");
+    const was_lean = nlt.lean;
+    defer nlt.lean = was_lean;
+    fold.clearLoadedSession();
+    nlt.lean = true;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var agent = try testWorker(arena_state.allocator(), .openai);
+    _ = try brief(&agent, "subagent", "Build index.html", "Build index.html");
+    offer(&agent);
+    try testing.expectEqual(@as(usize, 0), web_qa.catalogExtras().len);
+    try testing.expect(std.mem.indexOf(u8, agent.toolsJson(), "\"web_qa\"") != null);
 }
 
 test "web_qa brief: other workers, judges and synthesis keep their catalog (ADR 0422)" {

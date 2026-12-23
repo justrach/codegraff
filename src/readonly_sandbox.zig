@@ -260,7 +260,7 @@ pub fn buildLinuxArgv(
         "--die-with-parent",
         "/usr/bin/env",
         "GIT_OPTIONAL_LOCKS=0",
-        "/bin/sh",
+        @import("posix_shell.zig").path,
         "-c",
         cmd,
     };

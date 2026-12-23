@@ -88,7 +88,7 @@
       "fixture": "spec/kernels/bash_policy.json",
       "zig": "src/spec_bash_policy_conformance.zig",
       "impl": "src/harness_policy.zig:isSimple+escapesCwd+readOnlyAllowed",
-      "cells_floor": 32,
+      "cells_floor": 38,
       "cells_key": "cases"
     },
     {

@@ -79,7 +79,11 @@ pub fn scan(gpa: A, io: std.Io, arena: A) !Result {
     if (procs.items.len == 0) return error.DiscoveryMalformed;
     var ubuf: [16]u8 = undefined;
     const uid_s = try std.fmt.bufPrint(&ubuf, "{d}", .{uid});
-    const sockets = try capture(gpa, io, arena, &.{ "lsof", "-a", "-nP", "-u", uid_s, "-iTCP", "-sTCP:LISTEN", "-Fp" }, true);
+    const sockets = if (comptime builtin.os.tag == .linux) sockets: {
+        var mine: std.ArrayList(i32) = .empty;
+        for (procs.items) |p| if (p.uid == uid) try mine.append(arena, p.pid);
+        break :sockets try @import("linux_sockets.zig").listeningPids(arena, mine.items);
+    } else try capture(gpa, io, arena, &.{ "lsof", "-a", "-nP", "-u", uid_s, "-iTCP", "-sTCP:LISTEN", "-Fp" }, true);
     var result: Result = .{};
     var candidates: std.array_list.Managed(Candidate) = .init(arena);
     var checked: std.array_list.Managed(i32) = .init(arena);

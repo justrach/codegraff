@@ -8,7 +8,7 @@
 //! killed. A pinned job the session keeps on exit stays here, `retained`.
 //!
 //! Ports are not stored: a server is not listening yet when it is spawned.
-//! They are read live (`lsof` by process group) when someone looks.
+//! They are read live (by process group: `lsof`, or /proc on Linux) when someone looks.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -113,7 +113,7 @@ pub fn ownerAlive(io: Io, rec: Record) bool {
 }
 
 /// Listening TCP sockets of the job's process group, `127.0.0.1:3002, *:3003`
-/// style, or "" (Windows, no lsof, nothing listening). The leader was spawned
+/// style, or "" (Windows, no answer, nothing listening). The leader was spawned
 /// as its own group, so the group id is its pid.
 pub fn listenPorts(gpa: Allocator, io: Io, arena: Allocator, pid: i32) []const u8 {
     return checkedListenPorts(gpa, io, arena, pid) orelse "";
@@ -122,6 +122,7 @@ pub fn listenPorts(gpa: Allocator, io: Io, arena: Allocator, pid: i32) []const u
 /// An incomplete inventory can be displayed as unknown, but never grants cleanup.
 pub fn checkedListenPorts(gpa: Allocator, io: Io, arena: Allocator, pid: i32) ?[]const u8 {
     if (!posix) return null;
+    if (comptime builtin.os.tag == .linux) return parseLsofPorts(arena, @import("linux_sockets.zig").listeners(arena, pid) orelse return null);
     var pidbuf: [16]u8 = undefined;
     const pid_s = std.fmt.bufPrint(&pidbuf, "{d}", .{pid}) catch return null;
     const run = process_runner.runCapped(gpa, io, &.{ "lsof", "-a", "-P", "-n", "-iTCP", "-sTCP:LISTEN", "-g", pid_s, "-Fn" }, 64 * 1024, 4096, 1_500) catch return null;

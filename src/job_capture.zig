@@ -30,6 +30,11 @@ pub const trunc_at: u64 = 8 * 1024 * 1024;
 /// its own EXIT trap leaves no receipt; graff's own waitpid still sees it.
 pub const wrapper = "__graff_cmd=$1 __graff_exit=$2; set --; trap 'printf \"%s\\n\" \"$?\" >\"$__graff_exit\"' EXIT; eval \"$__graff_cmd\"";
 
+pub fn shellArgv(cmd: []const u8, exit_path: []const u8) [6][]const u8 {
+    const shell = @import("posix_shell.zig").path;
+    return .{ shell, "-c", wrapper, shell, cmd, exit_path };
+}
+
 /// What survives the process that started the job.
 pub const Meta = struct {
     id: u64,
@@ -121,7 +126,7 @@ pub fn create(io: Io, gpa: Allocator, root: []const u8, id: u64, cmd: []const u8
     const exit_path = try gpa.dupe(u8, capture.path(&buf, "exit"));
     return .{
         .capture = capture,
-        .argv = .{ "/bin/sh", "-c", wrapper, "/bin/sh", cmd, exit_path },
+        .argv = shellArgv(cmd, exit_path),
         .exit_path = exit_path,
         .out = out,
         .err = err,

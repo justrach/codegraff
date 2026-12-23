@@ -9,7 +9,8 @@
 //! server in passing does not put all of its schemas in front of the model.
 //! Loading a schema grants nothing: every call still goes through the gate.
 //! A message that asks for subagents loads the folded `subagent` and
-//! `agent_output` natives the same way.
+//! `agent_output` natives the same way, and one that asks for a web page loads
+//! `web_qa` and `skill` with the note a page worker gets (ADR 0422).
 
 const std = @import("std");
 const Agent = @import("agent.zig").Agent;
@@ -40,8 +41,9 @@ pub fn namedServers(self: *Agent) bool {
     }
     const mcp_loaded = loaded.items.len > 0;
     namedNatives(self, msg_alloc, text, &loaded);
+    const page = pageTools(self, msg_alloc, text, &loaded);
     if (loaded.items.len == 0) return false;
-    note(self, loaded.items, mcp_loaded);
+    note(self, loaded.items, mcp_loaded, page);
     return true;
 }
 
@@ -85,14 +87,43 @@ fn namedNatives(root: ?*Agent, arena: std.mem.Allocator, text: []const u8, loade
         } else false;
         if (!asked and !(std.mem.eql(u8, entry.tools[0], "subagent") and requestsWorkers(text))) continue;
         for (entry.tools) |tool| if (fold.blocked(tool)) {
-            if (root) |agent| {
-                if (@import("unharnessed_mode.zig").enabled() or @import("hard_policy_context.zig").checkAgent(agent, arena, "tool.use", tool) != null) continue;
-                if ((@import("native_fold_load.zig").canLoadFoldedSpec(arena, tool) catch null) == null) continue;
-            }
-            fold.markLoaded(tool);
-            loaded.print(arena, "{s}{s}", .{ if (loaded.items.len == 0) "" else ", ", tool }) catch {};
+            _ = loadNative(root, arena, tool, loaded);
         };
     }
+}
+
+fn loadNative(root: ?*Agent, arena: std.mem.Allocator, tool: []const u8, loaded: *std.ArrayList(u8)) bool {
+    if (root) |agent| {
+        if (@import("unharnessed_mode.zig").enabled() or @import("hard_policy_context.zig").checkAgent(agent, arena, "tool.use", tool) != null) return false;
+        if ((@import("native_fold_load.zig").canLoadFoldedSpec(arena, tool) catch null) == null) return false;
+    }
+    @import("native_fold.zig").markLoaded(tool);
+    loaded.print(arena, "{s}{s}", .{ if (loaded.items.len == 0) "" else ", ", tool }) catch {};
+    return true;
+}
+
+/// A page is judged by looking at it, so a request for one brings the renderer
+/// and the design skill. --lean drops both from the catalog and the listing, so
+/// a one-shot could not reach them: it drove a browser by hand or did not look.
+/// Elsewhere they are listed, and load only before the session's first reply:
+/// later, a changed catalog would cost the cached prefix.
+fn pageTools(self: *Agent, arena: std.mem.Allocator, text: []const u8, loaded: *std.ArrayList(u8)) bool {
+    const fold = @import("native_fold.zig");
+    const page = @import("worker_web_qa.zig");
+    if (!fold.blocked("web_qa") or !page.wantsPage(text, false)) return false;
+    if (!@import("no_local_tools.zig").lean and !beforeFirstReply(self.messages.items)) return false;
+    if (!loadNative(self, arena, "web_qa", loaded)) return false;
+    if (fold.blocked("skill")) _ = loadNative(self, arena, "skill", loaded);
+    return true;
+}
+
+fn beforeFirstReply(items: []const std.json.Value) bool {
+    for (items) |m| {
+        if (m != .object) continue;
+        const role = m.object.get("role") orelse return false; // a tool or reasoning item: the model has answered
+        if (role != .string or std.mem.eql(u8, role.string, "assistant") or std.mem.eql(u8, role.string, "model")) return false;
+    }
+    return true;
 }
 
 /// Tell the model the load already happened. A prompt that says "load its
@@ -101,13 +132,14 @@ fn namedNatives(root: ?*Agent, arena: std.mem.Allocator, text: []const u8, loade
 /// result would have said about result shapes (ADR 0225): without it the
 /// model coded against full rows, met slimmed ones, and spent calls finding
 /// the real shape.
-fn note(self: *Agent, tools: []const u8, mcp_loaded: bool) void {
+fn note(self: *Agent, tools: []const u8, mcp_loaded: bool, page: bool) void {
     const msg_alloc = self.historyAlloc();
     const head = std.fmt.allocPrint(msg_alloc, "Already loaded for this turn: {s}. Their schemas are attached and the tools are callable now. A request to load these schemas is already satisfied: do not call load_tool_schemas for them or for their server; call the tools directly.", .{tools}) catch return;
     const shaped = if (mcp_loaded) @import("mcp_shapes.zig").annotate(self.gpa, msg_alloc, self.io, self.agent_cwd, head) catch head else head;
     // A fetch-then-write task is one rlm step: each() makes the calls, write_file
     // saves the binds, and bash() builds the file from them.
-    const text = if (mcp_loaded and @import("rlm.zig").available) std.fmt.allocPrint(msg_alloc, "{s}\n{s}", .{ shaped, rlm_hint }) catch shaped else shaped;
+    const base = if (mcp_loaded and @import("rlm.zig").available) std.fmt.allocPrint(msg_alloc, "{s}\n{s}", .{ shaped, rlm_hint }) catch shaped else shaped;
+    const text = if (page) std.fmt.allocPrint(msg_alloc, "{s}\n{s}", .{ base, @import("worker_web_qa.zig").note }) catch base else base;
     var msg = @import("named_work.zig").userNudge(msg_alloc, self.provider.kind, text) catch return;
     if (msg != .object) return;
     msg.object.put(msg_alloc, @import("session_wake.zig").origin_key, .{ .string = "notification" }) catch return;
@@ -166,6 +198,43 @@ test "asking for subagents loads subagent and agent_output with the request (ADR
     if (fold.enabled) {
         try std.testing.expectEqualStrings("subagent, agent_output", loaded.items);
         try std.testing.expect(fold.isLoaded("subagent") and fold.isLoaded("agent_output"));
+    }
+}
+
+test "a page request brings web_qa, the skill and the render note, one-shot included (ADR 0422)" {
+    const fold = @import("native_fold.zig");
+    const nlt = @import("no_local_tools.zig");
+    if (!fold.enabled) return error.SkipZigTest;
+    const was_lean = nlt.lean;
+    defer nlt.lean = was_lean;
+    defer fold.clearLoadedSession();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const Case = struct { lean: bool, replied: bool, ask: []const u8, loads: bool };
+    for ([_]Case{
+        .{ .lean = true, .replied = false, .ask = "Build a landing page in index.html", .loads = true },
+        .{ .lean = true, .replied = true, .ask = "Restyle the pricing page", .loads = true },
+        .{ .lean = true, .replied = false, .ask = "Fix the parser and add a test", .loads = false },
+        .{ .lean = false, .replied = false, .ask = "Build a landing page in index.html", .loads = true },
+        .{ .lean = false, .replied = true, .ask = "Restyle the pricing page", .loads = false },
+    }) |c| {
+        fold.clearLoadedSession();
+        nlt.lean = c.lean;
+        var agent = try @import("agent_request_body_responses.zig").testAgentFor(a, "codegraff", .openai, "deepseek-flash");
+        agent.messages = std.json.Array.init(a);
+        if (c.replied) try agent.messages.append(try @import("messages.zig").textMessage(a, "assistant", "Done."));
+        try agent.messages.append(try @import("messages.zig").textMessage(a, "user", c.ask));
+        const before = agent.messages.items.len;
+        try std.testing.expectEqual(c.loads, namedServers(&agent));
+        try std.testing.expectEqual(c.loads, fold.isLoaded("web_qa") and fold.isLoaded("skill"));
+        try std.testing.expectEqual(before + @intFromBool(c.loads), agent.messages.items.len);
+        if (!c.loads) continue;
+        const said = try std.json.Stringify.valueAlloc(a, agent.messages.items[before], .{});
+        try std.testing.expect(std.mem.indexOf(u8, said, "web_qa, skill") != null);
+        try std.testing.expect(std.mem.indexOf(u8, said, "load the `frontend-design` skill before you write markup") != null);
+        // Loaded once: the next request neither loads nor repeats the note.
+        try std.testing.expect(!namedServers(&agent));
     }
 }
 

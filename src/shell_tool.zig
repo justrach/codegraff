@@ -38,9 +38,14 @@ pub const tool_schema =
     \\{"type": "object", "properties": {"action": {"type": "string", "enum": ["run", "output", "kill"], "description": "run a command, read a job, or stop a job. Default run when command is set."}, "command": {"type": "string", "description": "Shell command to execute (action=run)"}, "timeout": {"type": "integer", "description": "Unattended runs only: foreground wait in milliseconds before auto-background. A shorter value promotes earlier, not below 5000; a larger value cannot extend past the 120s (lean -p: 15s) bound. Interactive sessions always wait 15s. 0 uses the default. Ignored when run_in_background is true. A persistent server's action=output is a snapshot, not wait-until-exit."}, "run_in_background": {"type": "boolean", "description": "Start as a background job and return its id immediately instead of waiting (default false). Do not poll it."}, "id": {"type": "integer", "description": "Job id for action=output or kill"}, "wait_ms": {"type": "integer", "description": "0 = snapshot now. Finite jobs: >0 waits until exit (10h cap). Persistent servers: snapshot now; wait_ms is ignored. Do not poll."}}}
 ;
 
+/// Said when Linux has no bash. True of both dash and busybox, which accept
+/// different parts of the rest.
+const posix_only = "plain sh, no bash: no arrays, {a,b} or <<<";
+
 /// ADR 0242: a rendered catalog whose shell description names python3's
 /// version, read once at startup (python_version.zig), and on Windows swaps in
-/// Git Bash when startup detected it (windows_shell.zig). Unchanged when unknown.
+/// Git Bash when startup detected it (windows_shell.zig). ADR 0425: names the
+/// shell Linux commands really get. Unchanged when unknown.
 pub fn withPython(arena: std.mem.Allocator, catalog: []const u8) ![]const u8 {
     const v = @import("python_version.zig").version;
     if (@import("builtin").os.tag == .windows) {
@@ -56,10 +61,22 @@ pub fn withPython(arena: std.mem.Allocator, catalog: []const u8) ![]const u8 {
             try std.fmt.allocPrint(arena, " on Windows (cmd.exe syntax; python3 is {s}, so scripts must run on {s})", .{ v, v });
         return replaceAll(arena, catalog, desc_head ++ os_clause, try std.mem.concat(arena, u8, &.{ head, clause }));
     }
+    const posix_shell = @import("posix_shell.zig");
+    if (@import("builtin").os.tag == .linux or posix_shell.isBash()) {
+        const bash = posix_shell.isBash();
+        const os = if (@import("builtin").os.tag == .linux) " on Linux" else "";
+        const syntax: []const u8 = if (bash) "" else posix_only;
+        const python: []const u8 = if (v.len > 0) try std.fmt.allocPrint(arena, "python3 is {s}, so scripts must run on {s}", .{ v, v }) else "";
+        const sep: []const u8 = if (syntax.len > 0 and python.len > 0) "; " else "";
+        const note: []const u8 = if (syntax.len + python.len > 0) try std.mem.concat(arena, u8, &.{ " (", syntax, sep, python, ")" }) else "";
+        const head: []const u8 = if (bash) "Run a shell command via bash -c" else desc_head;
+        const full = try replaceAll(arena, catalog, desc_head ++ os_clause, try std.mem.concat(arena, u8, &.{ head, os, note }));
+        const lean_head = @import("no_local_tools.zig").lean_sh_head;
+        return replaceAll(arena, full, lean_head ++ " in cwd", if (bash) "Run bash -c in cwd" else lean_head ++ " (" ++ posix_only ++ ") in cwd");
+    }
     if (v.len == 0) return catalog;
     const clause = switch (@import("builtin").os.tag) {
         .macos => try std.fmt.allocPrint(arena, " on macOS (BSD tools: `sed -i ''`, no GNU-only flags; python3 is {s}, so scripts must run on {s})", .{ v, v }),
-        .linux => try std.fmt.allocPrint(arena, " on Linux (python3 is {s}, so scripts must run on {s})", .{ v, v }),
         else => try std.fmt.allocPrint(arena, " (python3 is {s}, so scripts must run on {s})", .{ v, v }),
     };
     return replaceAll(arena, catalog, desc_head ++ os_clause, try std.mem.concat(arena, u8, &.{ desc_head, clause }));
@@ -300,12 +317,38 @@ test "ADR 0242: a known python3 version rides the shell tool's OS clause" {
     defer pv.version = saved;
     const catalog = "[{\"name\":\"shell\",\"description\":\"" ++ tool_desc ++ "\"}]";
     pv.version = "";
-    try std.testing.expectEqualStrings(catalog, try withPython(a, catalog));
+    if (@import("builtin").os.tag != .linux) try std.testing.expectEqualStrings(catalog, try withPython(a, catalog)); // Linux always names its shell
     pv.version = "3.9";
     const out = try withPython(a, catalog);
     try std.testing.expect(std.mem.indexOf(u8, out, "python3 is 3.9, so scripts must run on 3.9") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, ") in the current working directory") != null or @import("builtin").os.tag != .macos);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out, "python3 is 3.9"));
+}
+
+test "ADR 0425: both shell descriptions name the shell that runs the command" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const ps = @import("posix_shell.zig");
+    const pv = @import("python_version.zig");
+    const saved = .{ ps.path, pv.version };
+    defer ps.path = saved[0];
+    defer pv.version = saved[1];
+    const catalog = tool_desc ++ "\n" ++ @import("no_local_tools.zig").lean_shell_desc;
+    for ([_][]const u8{ "", "3.13" }) |v| {
+        pv.version = v;
+        ps.path = "/usr/bin/bash";
+        const with = try withPython(a, catalog);
+        try std.testing.expect(std.mem.startsWith(u8, with, "Run a shell command via bash -c on Linux"));
+        try std.testing.expect(std.mem.indexOf(u8, with, "\nRun bash -c in cwd.") != null);
+        try std.testing.expect(std.mem.indexOf(u8, with, "/bin/sh") == null);
+        ps.path = ps.sh;
+        const without = try withPython(a, catalog);
+        try std.testing.expect(std.mem.startsWith(u8, without, "Run a shell command via /bin/sh -c on Linux (plain sh, no bash"));
+        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, without, posix_only));
+        try std.testing.expectEqual(@as(usize, if (v.len > 0) 2 else 0), std.mem.count(u8, with, "3.13"));
+    }
 }
 
 test "catalog advertises shell, not the three bash names" {

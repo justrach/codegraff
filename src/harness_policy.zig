@@ -50,14 +50,14 @@ pub const read_only_seed = [_][]const u8{
     "pwd", "which", "file", "git status", "git diff", "git log", "git show",
 };
 
-/// No chaining, piping, redirection, or substitution — those can smuggle a
-/// second command past a prefix match.
+/// No chaining, piping, redirection, substitution, or brace expansion — those
+/// can smuggle a second command, or an unchecked word, past a prefix match.
 pub fn isSimple(cmd: []const u8) bool {
     for (cmd) |ch| switch (ch) {
         ';', '|', '&', '>', '<', '`', '$', '\n', '\r', '\t', 0 => return false,
         else => {},
     };
-    return true;
+    return !@import("brace_scan.zig").mayExpandBraces(cmd);
 }
 
 pub fn matchesPrefix(cmd: []const u8, prefix: []const u8) bool {

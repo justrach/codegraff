@@ -120,6 +120,11 @@ pub fn listenerStatus(output: []const u8, port: u16) Status {
 }
 
 pub fn probe(gpa: std.mem.Allocator, io: std.Io, port: u16) Status {
+    if (comptime @import("builtin").os.tag == .linux) {
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        return listenerStatus(@import("linux_sockets.zig").listeners(scratch.allocator(), null) orelse return .unknown, port);
+    }
     // No -i4/-i6: inspect ALL TCP listeners. Bound both runtime and output.
     const run = jobs.runCappedWithOptions(gpa, io, &.{ "lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn" }, 256 * 1024, 4096, 2000, .{}) catch return .unknown;
     defer gpa.free(run.stdout);
@@ -182,7 +187,10 @@ test "server port: loopback listener preflight does not stop listener" {
         var server = try std.Io.net.IpAddress.listen(&addr, io, .{});
         defer server.deinit(io);
         const status = probe(std.testing.allocator, io, server.socket.address.getPort());
-        if (status == .unknown) return error.SkipZigTest; // lsof is optional
+        if (status == .unknown) {
+            try std.testing.expect(@import("builtin").os.tag != .linux); // /proc always answers
+            return error.SkipZigTest; // lsof is optional
+        }
         try std.testing.expectEqual(Status.conflict, status);
         var target = server.socket.address;
         const stream = try std.Io.net.IpAddress.connect(&target, io, .{ .mode = .stream });
