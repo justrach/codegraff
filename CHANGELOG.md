@@ -10,6 +10,26 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.117
+
+### Security
+
+- The read-only command check refuses a word the shell could brace-expand. Such a word could turn into an option or a path outside the workspace after it had been checked. This applies on every platform, so updating is recommended.
+
+### Commands on Linux
+
+- Commands run in bash when it is installed, including background jobs and read-only commands. They used to run in `/bin/sh`, which is dash on Debian and Ubuntu, so arrays, `[[ ]]`, here-strings and `mkdir {a,b}` failed or did something else, and `cmd &> log` reported success for a failing command.
+- Without bash, the tool description says so and lists what plain `sh` cannot do.
+- Idle background jobs are stopped on systems without `lsof`, and no longer outlive the session. A job that is serving a port is still kept.
+
+### Clearer connection errors
+
+- On a system with no root certificates, such as a minimal container image, a request stops at once and names the package to install. It used to retry and then report a lost network connection. Installing the package takes effect in a running session.
+
+### Page requests in one-shots
+
+- `-p` requests for a web page can render the page with `web_qa` and use the design skill, and so can their page workers. These runs check their work, so they take longer. Other one-shots are unchanged.
+
 ## v0.302.74.116
 
 ### Workers look at the pages they build
