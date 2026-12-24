@@ -9,6 +9,11 @@ name: CLA
 # and CLA scripts, never code from the pull request. No pull-request-controlled
 # value (title, body, branch, login, comment) is expanded into a `run:` script;
 # the scripts read the event payload file instead.
+#
+# GitHub blocks `pull_request_target` on public repositories unless an Actions
+# policy (Settings > Actions > Policies) allows it, and blocked runs end in
+# `startup_failure`. The repository needs a policy scoped to this file that
+# allows both events below.
 on:
   pull_request_target:
     types: [opened, reopened, synchronize]
