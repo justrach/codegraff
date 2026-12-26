@@ -52,6 +52,7 @@ pub fn write(io: Io, base: []const u8, rec: Record) void {
     var dbuf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = dirPath(&dbuf, base) orelse return;
     Io.Dir.cwd().createDirPath(io, dir) catch return;
+    if (std.fs.path.dirname(dir)) |parent| @import("macos_exclude.zig").path(io, parent);
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
     const path = recordPath(&pbuf, base, rec.pid) orelse return;
     var jbuf: [16 * 1024]u8 = undefined;

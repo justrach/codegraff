@@ -1,4 +1,5 @@
-//! Reap auto-isolate session worktrees whose process is gone (#1118).
+//! Reap auto-isolate session worktrees whose process is gone (#1118), and
+//! clean isolated subagent worktrees whose owner pid is gone (#2059).
 //! Named task workspaces and dirty/unique-commit trees stay (ADR 0147).
 
 const std = @import("std");
@@ -21,6 +22,23 @@ pub fn sessionPid(branch: []const u8) ?i32 {
     const dash = std.mem.indexOfScalar(u8, rest, '-') orelse return null;
     if (dash == 0) return null;
     return std.fmt.parseInt(i32, rest[0..dash], 10) catch null;
+}
+
+const agent_prefix = "graff/agents/";
+
+/// Pid encoded in `graff/agents/<pid>-<sub_id>-<nonce>`. Older trees without
+/// a pid (the name starts with `sa-`) return null and are left alone.
+pub fn agentPid(branch: []const u8) ?i32 {
+    const name = prune.shortBranch(branch);
+    if (!std.mem.startsWith(u8, name, agent_prefix)) return null;
+    const rest = name[agent_prefix.len..];
+    const dash = std.mem.indexOfScalar(u8, rest, '-') orelse return null;
+    if (dash == 0) return null;
+    return std.fmt.parseInt(i32, rest[0..dash], 10) catch null;
+}
+
+fn scratchPid(branch: []const u8) ?i32 {
+    return sessionPid(branch) orelse agentPid(branch);
 }
 
 fn pidGone(io: Io, pid: i32) bool {
@@ -81,7 +99,7 @@ pub fn orphans(gpa: Allocator, io: Io, arena: Allocator, cwd: []const u8) usize 
     const here = if (here_n > 0) buf[0..here_n] else "";
     var removed: usize = 0;
     for (entries) |e| {
-        const pid = sessionPid(e.branch) orelse continue;
+        const pid = scratchPid(e.branch) orelse continue;
         if (!pidGone(io, pid)) continue;
         if (here.len > 0 and std.mem.eql(u8, e.path, here)) continue;
         if (prune.keepReasonFor(gpa, io, e) != .removed) continue;
@@ -182,6 +200,15 @@ test "sessionPid: only auto-isolate session branches" {
     try std.testing.expectEqual(@as(?i32, null), sessionPid("feat/side-agent-steer"));
 }
 
+test "agentPid: numeric owner pid, not a legacy sa- name" {
+    try std.testing.expectEqual(@as(?i32, 65043), agentPid("refs/heads/graff/agents/65043-sa-001-dead-aa11bb22"));
+    try std.testing.expectEqual(@as(?i32, 7), agentPid("graff/agents/7-sa-1-aa"));
+    try std.testing.expectEqual(@as(?i32, null), agentPid("graff/agents/sa-1-aa"));
+    try std.testing.expectEqual(@as(?i32, null), agentPid("worktree-session-65043-e9cc718d"));
+    try std.testing.expectEqual(@as(?i32, 65043), scratchPid("graff/agents/65043-sa-1-aa"));
+    try std.testing.expectEqual(@as(?i32, 65043), scratchPid("worktree-session-65043-e9cc718d"));
+}
+
 test "orphans: a dead-pid clean session tree is removed; a named workspace is not" {
     const builtin = @import("builtin");
     if (builtin.os.tag == .windows) return error.SkipZigTest;
@@ -223,9 +250,12 @@ test "orphans: a dead-pid clean session tree is removed; a named workspace is no
     const live = try ws.create(a, io, ar, .{ .slug = "session-1-deadbeef", .cwd = root });
     const named = try ws.create(a, io, ar, .{ .slug = "task-keep", .cwd = root });
     const gone = try ws.create(a, io, ar, .{ .slug = "session-0-deadbeef", .cwd = root });
+    const agent_path = try std.fmt.allocPrint(ar, "{s}/.graff/worktrees/agent-0-sa-x-aa", .{root});
+    try git.run(a, io, &.{ "-C", root, "worktree", "add", "-q", "-b", "graff/agents/0-sa-x-aa", agent_path });
     const n = orphans(a, io, ar, root);
-    try std.testing.expect(n >= 1);
+    try std.testing.expect(n >= 2);
     try std.testing.expect((Io.Dir.cwd().statFile(io, gone.path, .{}) catch null) == null);
+    try std.testing.expect((Io.Dir.cwd().statFile(io, agent_path, .{}) catch null) == null);
     try std.testing.expectEqualStrings("", @import("worktree_base.zig").text(a, io, ar, &.{ "git", "-C", root, "branch", "--list", gone.branch }));
     try std.testing.expect((Io.Dir.cwd().statFile(io, named.path, .{}) catch null) != null);
     try std.testing.expect((Io.Dir.cwd().statFile(io, live.path, .{}) catch null) != null);

@@ -297,6 +297,8 @@ def _launch_chrome(chrome_bin: str, user_dir: str, deadline: float):
 
 
 def _start_chrome(chrome_bin: str, user_dir: str, deadline: float, extra):
+    # Stay in the driver's process group so graff's SIGTERM/SIGKILL of the
+    # Python leader also reaps Chrome helpers (#2059). Do not start_new_session.
     proc = subprocess.Popen(
         [
             chrome_bin,
@@ -517,7 +519,7 @@ def run(cfg):
     httpd = None
     proc = None
     cdp = None
-    user_dir = tempfile.mkdtemp(prefix="graff-webqa-profile-")
+    user_dir = cfg.get("profile_dir") or tempfile.mkdtemp(prefix="graff-webqa-profile-")
     try:
         if cfg.get("target_kind") == "file":
             httpd, nav_url = start_local_server(Path(cfg["target"]))

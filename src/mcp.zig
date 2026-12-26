@@ -276,6 +276,7 @@ pub const Registry = struct {
             .stderr = .ignore,
             .environ_map = env_map,
             .cwd = if (cwd) |path| .{ .path = path } else .inherit,
+            .pgid = mcp_stdio.child_pgid,
         });
         errdefer mcp_stdio.stopChild(reg.io, &child);
         const in_buf = try a.alloc(u8, 64 * 1024);
@@ -442,6 +443,7 @@ pub const Registry = struct {
     pub fn deinitAtExit(reg: *Registry) void {
         shutdown_trace.mark("mcp-teardown"); // #364
         _ = @import("boot_prewarm.zig").stopAtExit(reg.io); // a companion prewarm nobody adopted, or one an over-budget join handed this registry (ADR 0339)
+        @import("plan_scratch.zig").cleanupThis(reg.io);
         reg.deinit();
         mcp_teardown.exitIfAbandoned();
     }

@@ -127,6 +127,11 @@ pub fn setupWorktreeAndBanner(
     // worktree-<name> from the remote base and enters it; reuses it if it exists.
     const task_workspace = @import("task_workspace.zig");
     _ = @import("worktree_reap.zig").orphansAtBoot(gpa, io, arena, ".");
+    _ = @import("plan_scratch.zig").reapStale(io);
+    if (environ_map.get("HOME")) |h| {
+        const home_state = std.fmt.allocPrint(arena, "{s}/.codegraff", .{h}) catch "";
+        @import("macos_exclude.zig").path(io, home_state);
+    }
     // ADR 0401: decide here, sweep in the background once the session is ready.
     @import("worktree_cache_auto.zig").arm(.{ .oneshot = flags.oneshot_prompt != null, .json = main_mod.json_mode and !@import("mcp_boot.zig").isAcp(flags.positionals.items), .toggle = environ_map.get("GRAFF_CACHE_SWEEP"), .days = environ_map.get("GRAFF_CACHE_SWEEP_DAYS") });
     if (flags.worktree_flag) |wt| {

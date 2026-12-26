@@ -127,6 +127,7 @@ fn fillBlockLocked(io: Io, home: []const u8) !Id {
     Io.Dir.cwd().createDir(io, path, @import("credential_store.zig").private_dir) catch |err| {
         if (err != error.PathAlreadyExists) return err;
     };
+    @import("macos_exclude.zig").path(io, path);
     var dir = try Io.Dir.cwd().openDir(io, path, .{});
     defer dir.close(io);
     var fresh = true;
