@@ -78,6 +78,7 @@ pub fn ensureShared(io: Io, arena: Allocator, main_root: []const u8) ?[]const u8
     _ = stateDir(io, arena, main_root) orelse return null;
     const shared = sharedPath(arena, main_root) orelse return null;
     if (lkind(io, shared) == null) Io.Dir.cwd().createDir(io, shared, .default_dir) catch {};
+    @import("macos_exclude.zig").path(io, shared);
     var dir = Io.Dir.cwd().openDir(io, shared, .{ .follow_symlinks = false }) catch return null;
     defer dir.close(io);
     for (artifact_dirs) |name| {

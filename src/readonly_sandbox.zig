@@ -212,11 +212,6 @@ const scratch_cap = 64;
 const plan_hardening = "(deny appleevent-send)(deny signal)(allow signal (target same-sandbox))" ++
     "(deny process-exec (literal \"/usr/bin/open\") (literal \"/bin/launchctl\") (literal \"/usr/bin/osascript\"))";
 
-/// The plan phase's scratch directory, one per graff process.
-fn planScratch(buf: *[scratch_cap]u8) ?[]const u8 {
-    return std.fmt.bufPrint(buf, "/private/tmp/graff-plan-{d}", .{std.posix.system.getpid()}) catch null;
-}
-
 /// Pure Linux `bwrap` argv builder: `--ro-bind / /`, writable `--tmpfs /tmp`
 /// and `--tmpfs /var/tmp`, followed by `--ro-bind <root> <root>` for any
 /// protected checkout/gitdir residing under `/tmp` or `/var/tmp` so scratch
@@ -288,8 +283,7 @@ pub fn buildScoped(io: Io, cwd: ?[]const u8, cmd: []const u8, out: *Argv, scope:
         .macos => blk: {
             if (scope == .plan) {
                 var scratch_buf: [scratch_cap]u8 = undefined;
-                const scratch = planScratch(&scratch_buf) orelse return null;
-                Io.Dir.cwd().createDirPath(io, scratch) catch return null;
+                const scratch = @import("plan_scratch.zig").ensure(io, &scratch_buf) orelse return null;
                 const tmpdir = std.fmt.bufPrint(&out.tmpdir_env, "TMPDIR={s}", .{scratch}) catch return null;
                 const p = profileScoped(&out.profile, roots, tmpdir["TMPDIR=".len..]) orelse return null;
                 const plan_argv = [_][]const u8{ exe, "-p", p, "/usr/bin/env", "GIT_OPTIONAL_LOCKS=0", tmpdir, "/bin/sh", "-c", cmd };
@@ -334,6 +328,10 @@ pub fn planAdmits(input: std.json.Value) bool {
 pub const plan_refusal = "plan mode is read-only and its shell sandbox is unavailable here — run read-only commands from the allowlist (ls, cat, head, tail, wc, grep, rg, git status/diff/log/show), and put anything else in the plan";
 
 pub const refusal = "this subagent is read-only (an informational task) and its shell sandbox is unavailable — run read-only commands from the allowlist (ls, cat, head, tail, wc, grep, rg, git status/diff/log/show), and report the change instead of making it";
+
+test {
+    _ = @import("plan_scratch.zig");
+}
 
 test "read-only sandbox: the project is the last word on writes, and paths are quoted" {
     var buf: [1024]u8 = undefined;

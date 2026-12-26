@@ -61,54 +61,57 @@ fn mapClosed(err: anyerror) anyerror {
 }
 
 const shutdown_grace = std.Io.Duration.fromMilliseconds(100);
+const posix_groups = builtin.os.tag != .windows and builtin.os.tag != .wasi;
 
-fn waitChild(child: *std.process.Child, io: Io) std.process.Child.WaitError!std.process.Child.Term {
-    return child.wait(io);
-}
+/// Spawn option: a new process group on POSIX so `stopChild` can reap
+/// descendants (`npx`, headless Chrome helpers) with the leader (#2059).
+pub const child_pgid: ?std.posix.pid_t = if (posix_groups) 0 else null;
 
-fn shutdownDeadline(io: Io) void {
-    io.sleep(shutdown_grace, .awake) catch {};
+const PosixPgid = if (posix_groups) struct {
+    extern "c" fn getpgid(pid: c_int) c_int;
+} else struct {
+    fn getpgid(_: c_int) c_int {
+        return -1;
+    }
+};
+
+fn isOwnGroupLeader(pid: std.process.Child.Id) bool {
+    if (comptime !posix_groups) return false;
+    const pgid = PosixPgid.getpgid(@intCast(pid));
+    const own = PosixPgid.getpgid(0);
+    return pgid > 0 and pgid == pid and own != pgid;
 }
 
 /// Signal a normal stdio-server shutdown with EOF, but never let a server's
-/// SIGTERM handler stall the CLI. A child that does not exit within the grace
-/// window is force-killed and reaped so one-shot/SDK callers do not inherit
-/// teardown latency or zombies.
+/// SIGTERM handler stall the CLI. Do not `Child.wait` during the grace
+/// window: a canceled POSIX wait clears `id` without reaping, and a second
+/// wait then panics. Sleep, then SIGTERM/SIGKILL the process group we
+/// created so wrapper launchers and browser helpers do not become zombies
+/// (#2059).
 pub fn stopChild(io: Io, child: *std.process.Child) void {
-    if (child.id == null) return;
+    const pid = child.id orelse return;
+    const grouped = isOwnGroupLeader(pid);
     if (child.stdin) |stdin| {
         stdin.close(io);
         child.stdin = null;
     }
-
-    const Done = union(enum) { exited: std.process.Child.WaitError!std.process.Child.Term, deadline: void };
-    var done_buf: [2]Done = undefined;
-    var sel: Io.Select(Done) = .init(io, &done_buf);
-    sel.concurrent(.exited, waitChild, .{ child, io }) catch {
+    io.sleep(shutdown_grace, .awake) catch {};
+    if (comptime !posix_groups) {
         child.kill(io);
         return;
-    };
-    sel.concurrent(.deadline, shutdownDeadline, .{io}) catch {
-        _ = sel.await() catch {};
-        sel.cancelDiscard();
-        return;
-    };
-    const first = sel.await() catch {
-        sel.cancelDiscard();
-        child.kill(io);
-        return;
-    };
-    sel.cancelDiscard();
-    if (first == .exited or child.id == null) return;
-
-    switch (builtin.os.tag) {
-        .windows => child.kill(io),
-        .wasi => unreachable,
-        else => {
-            std.posix.kill(child.id.?, .KILL) catch {};
-            _ = child.wait(io) catch child.kill(io);
-        },
     }
+    // Leader exit is not tree exit: `npx` and a background subshell can leave
+    // descendants in the group. Always SIGKILL a group we created.
+    if (grouped) {
+        std.posix.kill(-pid, .TERM) catch {};
+        io.sleep(shutdown_grace, .awake) catch {};
+        std.posix.kill(-pid, .KILL) catch {};
+    } else {
+        std.posix.kill(pid, .TERM) catch {};
+        io.sleep(shutdown_grace, .awake) catch {};
+        std.posix.kill(pid, .KILL) catch {};
+    }
+    if (child.id != null) _ = child.wait(io) catch child.kill(io);
 }
 
 test "takeLine: one JSON-RPC line" {
@@ -136,6 +139,28 @@ test "takeLine #1504: an oversized reply fails its own call and the stream stays
     tr.artificial_limit = .limited(16);
     try std.testing.expectError(error.McpResponseTooLarge, takeLine(&tr.interface));
     try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}", try takeLine(&tr.interface));
+}
+
+test "#2059: stopChild reaps a process-group grandchild" {
+    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const marker = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}/marker", .{&tmp.sub_path});
+    defer std.testing.allocator.free(marker);
+    const script = try std.fmt.allocPrint(std.testing.allocator, "(sleep 0.8; printf survived > '{s}') >/dev/null 2>&1 & sleep 30", .{marker});
+    defer std.testing.allocator.free(script);
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ "/bin/sh", "-c", script },
+        .stdin = .pipe,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .pgid = child_pgid,
+    });
+    io.sleep(.fromMilliseconds(50), .awake) catch {};
+    stopChild(io, &child);
+    io.sleep(.fromMilliseconds(1_200), .awake) catch {};
+    try std.testing.expectError(error.FileNotFound, tmp.dir.openFile(io, "marker", .{}));
 }
 
 test "isNotification reads only the JSON-RPC envelope" {

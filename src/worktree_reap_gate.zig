@@ -23,14 +23,15 @@ fn exists(io: Io, path: []const u8) bool {
     return (Io.Dir.cwd().statFile(io, path, .{}) catch null) != null;
 }
 
-/// HEAD of one worktree git dir names `worktree-session-<pid>-…` and that pid
-/// is gone. Unreadable HEAD is treated as possibly dead.
+/// HEAD of one worktree git dir names `worktree-session-<pid>-…` or
+/// `graff/agents/<pid>-…` and that pid is gone. Unreadable HEAD is treated
+/// as possibly dead.
 fn deadSessionHead(io: Io, arena: Allocator, git_dir: []const u8) bool {
     const p = join(arena, git_dir, "HEAD") orelse return true;
     const bytes = Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(4096)) catch return true;
     if (!std.mem.startsWith(u8, bytes, "ref:")) return false; // detached: no branch line
     const ref = std.mem.trim(u8, bytes[4..], " \t\r\n");
-    const pid = reap.sessionPid(ref) orelse return false;
+    const pid = reap.sessionPid(ref) orelse reap.agentPid(ref) orelse return false;
     return proc_identity.probe(io, pid) == .gone;
 }
 

@@ -51,6 +51,7 @@ pub fn ensureIgnore(io: Io, base: Io.Dir) void {
 
 /// The same, given an already-open handle on `.graff` itself.
 pub fn ensureIgnoreIn(io: Io, graff: Io.Dir) void {
+    @import("macos_exclude.zig").dir(io, graff);
     if (graff.access(io, ".gitignore", .{})) return else |_| {}
     graff.writeFile(io, .{ .sub_path = ".gitignore", .data = gitignore_body, .flags = .{ .exclusive = true } }) catch {};
 }
@@ -132,6 +133,10 @@ test "#1273: a user's own .graff/.gitignore is never overwritten" {
     try std.testing.expectError(error.FileNotFound, other.dir.statFile(io, ".graff", .{}));
 }
 
+test {
+    _ = @import("macos_exclude.zig");
+}
+
 test "#1273: ensureIgnore writes .gitignore only when it is missing" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -144,4 +149,8 @@ test "#1273: ensureIgnore writes .gitignore only when it is missing" {
     const second = try tmp.dir.statFile(io, ".graff/.gitignore", .{});
     try std.testing.expectEqual(first.mtime.nanoseconds, second.mtime.nanoseconds);
     try std.testing.expectEqual(first.size, second.size);
+    if (@import("builtin").os.tag != .windows and @import("builtin").os.tag != .wasi) {
+        var buf: [8]u8 = undefined;
+        try std.testing.expectEqualStrings("", try tmp.dir.readFile(io, ".graff/" ++ @import("macos_exclude.zig").marker, &buf));
+    }
 }

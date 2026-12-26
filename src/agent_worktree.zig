@@ -199,10 +199,10 @@ pub fn isolationFailureText(err: anyerror) []const u8 {
     };
 }
 
-pub fn agentWorktreeNames(arena: Allocator, sub_id: []const u8, nonce: []const u8) !AgentWorktree {
+pub fn agentWorktreeNames(arena: Allocator, sub_id: []const u8, nonce: []const u8, pid: i32) !AgentWorktree {
     return .{
         .path = try std.fmt.allocPrint(arena, ".graff/worktrees/agent-{s}-{s}", .{ sub_id, nonce }),
-        .branch = try std.fmt.allocPrint(arena, "graff/agents/{s}-{s}", .{ sub_id, nonce }),
+        .branch = try std.fmt.allocPrint(arena, "graff/agents/{d}-{s}-{s}", .{ pid, sub_id, nonce }),
     };
 }
 
@@ -222,7 +222,7 @@ pub fn agentWorktreeCreateAt(gpa: Allocator, io: Io, arena: Allocator, sub_id: [
     var raw: [4]u8 = undefined;
     io.random(&raw);
     const nonce = std.fmt.bytesToHex(raw, .lower);
-    var names = try agentWorktreeNames(arena, sub_id, &nonce);
+    var names = try agentWorktreeNames(arena, sub_id, &nonce, @import("proc_identity.zig").selfPid());
     names.path = try std.fs.path.join(arena, &.{ cwd, names.path });
     var absolute: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_abs = absolute[0 .. Io.Dir.cwd().realPathFile(io, cwd, &absolute) catch return error.NotAGitRepo];
@@ -234,6 +234,7 @@ pub fn agentWorktreeCreateAt(gpa: Allocator, io: Io, arena: Allocator, sub_id: [
     }
     if (!ranOk(add)) return error.CreateFailed;
     @import("graff_dir.zig").ensureIgnoreAt(io, cwd); // #1273: hide .graff/worktrees
+    @import("macos_exclude.zig").path(io, names.path);
     _ = @import("zig_cache_share.zig").linkNew(gpa, io, arena, names.path); // ADR 0401: before seeding, which then skips .zig-cache
     _ = seedWarmCaches(gpa, io, arena, cwd_abs, names.path);
 
@@ -306,11 +307,11 @@ test "agentWorktreeNames: unique path/branch per nonce, never collide across rep
     defer arena_state.deinit();
     const a = arena_state.allocator();
 
-    const first = try agentWorktreeNames(a, "sa-001-dead", "aa11bb22");
+    const first = try agentWorktreeNames(a, "sa-001-dead", "aa11bb22", 65043);
     try std.testing.expectEqualStrings(".graff/worktrees/agent-sa-001-dead-aa11bb22", first.path);
-    try std.testing.expectEqualStrings("graff/agents/sa-001-dead-aa11bb22", first.branch);
+    try std.testing.expectEqualStrings("graff/agents/65043-sa-001-dead-aa11bb22", first.branch);
 
-    const second = try agentWorktreeNames(a, "sa-001-dead", "cc33dd44");
+    const second = try agentWorktreeNames(a, "sa-001-dead", "cc33dd44", 65043);
     try std.testing.expect(!std.mem.eql(u8, first.path, second.path));
     try std.testing.expect(!std.mem.eql(u8, first.branch, second.branch));
 }
