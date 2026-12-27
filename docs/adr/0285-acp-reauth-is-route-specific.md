@@ -35,7 +35,7 @@ same `CODEX_HOME` when launching that command. The new route reads Graff's
 
 ACP v2 has already accepted the prompt: the same object travels on the failed
 idle `state_update` in `_meta["graff/reauth"]`, alongside `graff/error`, with
-`stopReason: "_error"`. Other errors keep their existing payload.
+`stopReason: "error"` and the JSON-RPC error (updated by [0426](0426-first-request-and-v2-prompt-retries.md)).
 
 Recovery metadata contains only fixed route and command names, never raw
 OAuth errors, account details, credential paths or tokens. Clear it at each

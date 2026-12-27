@@ -189,23 +189,39 @@ pub fn beforeRequest(reg: *mcp.Registry) bool {
     return joined or refreshed;
 }
 
-/// How long the first request gives queued starts. A dormant server restored
+/// Cache restore window, measured from queueing. A dormant server restored
 /// from cache (mcp_lazy.zig) starts in milliseconds, and merging it on a later
 /// request would change the catalog mid-session and throw away the prompt
 /// cache (ADR 0221). A real handshake takes longer and still joins on a later
 /// request, as ADR 0035 has it.
-const first_request_budget_ms: u32 = 100;
+pub const first_request_budget_ms: u32 = 100;
+
+// Do not start a fresh wait on Send after boot, session setup or typing
+// has already covered the restore window. The newest unfinished start sets
+// the deadline. A start queued during the wait must not extend it.
+fn remaining(reg: *mcp.Registry, budget_ms: u32) u32 {
+    const admin = reg.admin.lock(reg.io);
+    defer admin.release(reg.io);
+    const now = Io.Timestamp.now(reg.io, .awake);
+    var left: u32 = 0;
+    for (reg.pending_starts) |*task| {
+        if (task.finished()) continue;
+        const queued = task.queued_at orelse continue;
+        const age = std.math.clamp(queued.durationTo(now).toMilliseconds(), 0, budget_ms);
+        left = @max(left, budget_ms - @as(u32, @intCast(age)));
+    }
+    return left;
+}
 
 fn settle(reg: *mcp.Registry, budget_ms: u32) void {
-    var waited: u32 = 0;
-    while (waited < budget_ms) : (waited += 5) {
-        const admin = reg.admin.lock(reg.io);
-        const busy = for (reg.pending_starts) |t| {
-            if (t.ready) |flag| if (!flag.load(.acquire)) break true;
-        } else false;
-        admin.release(reg.io);
-        if (!busy) return;
-        reg.io.sleep(.fromMilliseconds(5), .awake) catch return;
+    const start = Io.Timestamp.now(reg.io, .awake);
+    const limit = remaining(reg, budget_ms);
+    var left = limit;
+    while (left > 0) {
+        reg.io.sleep(.fromMilliseconds(@min(5, left)), .awake) catch return;
+        const elapsed = start.untilNow(reg.io, .awake).toMilliseconds();
+        if (elapsed >= limit) return;
+        left = @min(remaining(reg, budget_ms), limit - @as(u32, @intCast(@max(0, elapsed))));
     }
 }
 
@@ -232,6 +248,23 @@ pub fn refreshStale(reg: *mcp.Registry) bool {
     return changed;
 }
 
+test "first request charges time already spent connecting against the restore budget" {
+    const io = std.testing.io;
+    var reg = mcp.Registry.empty(std.testing.allocator, io);
+    defer reg.deinit();
+    var flag = std.atomic.Value(bool).init(false);
+    const now = Io.Timestamp.now(io, .awake);
+    var tasks = [_]@import("mcp_boot.zig").PendingStart{
+        .{ .ready = &flag, .queued_at = now.subDuration(.fromMilliseconds(200)) },
+        .{ .ready = &flag, .queued_at = now.subDuration(.fromMilliseconds(75)) },
+    };
+    reg.pending_starts = &tasks;
+    defer reg.pending_starts = &.{};
+    try std.testing.expect(remaining(&reg, 100) <= 25);
+    reg.pending_starts = tasks[0..1];
+    try std.testing.expectEqual(0, remaining(&reg, 100));
+}
+
 test "the first request merges a start that finishes within its budget (ADR 0221)" {
     const a = std.testing.allocator;
     const io = std.testing.io;
@@ -248,7 +281,7 @@ test "the first request merges a start that finishes within its budget (ADR 0221
     const flag = try a.create(std.atomic.Value(bool));
     flag.* = .init(false);
     reg.pending_starts = try a.alloc(boot.PendingStart, 1);
-    reg.pending_starts[0] = .{ .future = try io.concurrent(Task.run, .{ io, flag }), .ready = flag };
+    reg.pending_starts[0] = .{ .future = try io.concurrent(Task.run, .{ io, flag }), .ready = flag, .queued_at = .now(io, .awake) };
     reg.pending_names = try reg.arena().dupe([]const u8, &.{"dormant"});
     settle(&reg, first_request_budget_ms);
     try std.testing.expect(boot.joinBeforeRequest(&reg));

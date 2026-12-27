@@ -68,10 +68,24 @@ pub const Request = struct {
     params: ?Value = null,
 };
 
+/// Check on both the input pump and the dispatcher, before a malformed
+/// request can be mistaken for a cancellation or live prompt notification.
+fn validId(id: Value) bool {
+    return switch (id) {
+        .string => true,
+        .integer => |n| n >= -9007199254740991 and n <= 9007199254740991,
+        else => false,
+    };
+}
+
 pub fn requestFromValue(v: Value) ?Request {
     if (v != .object) return null;
     const method = util.strFieldObj(v.object, "method") orelse return null;
     const raw_id = v.object.get("id");
+    if (raw_id) |id| {
+        const v2 = @import("acp_v2.zig");
+        if (!validId(id) and (v2.on() or (std.mem.eql(u8, method, "initialize") and v2.negotiated(v.object.get("params")) == 2))) return null;
+    }
     return .{
         .id = if (raw_id) |id| (if (id == .null) null else id) else null,
         .method = method,
@@ -110,7 +124,8 @@ pub fn classify(arena: Allocator, line: []const u8) error{OutOfMemory}!Incoming 
     if (v != .object) return .{ .invalid = null };
     const raw_id = v.object.get("id");
     const id: ?Value = if (raw_id) |i| switch (i) {
-        .string, .integer => i,
+        .string => i,
+        .integer => if (validId(i) or (!@import("acp_v2.zig").on() and util.strFieldObj(v.object, "method") == null)) i else null,
         else => null,
     } else null;
     if (v.object.get("method") == null and (v.object.contains("result") or v.object.contains("error"))) return .ignore;

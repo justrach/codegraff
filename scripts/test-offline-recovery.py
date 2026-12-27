@@ -32,7 +32,9 @@ def exercise(binary, mode, reload_saved=False):
             if mode == 'json':
                 failed = client.until(lambda event: event.get('type') == 'error', timeout=30)
             elif mode == 'acp2':
-                failed = client.until(lambda event: event.get('params', {}).get('update', {}).get('stopReason') == '_error', timeout=30)
+                failed = client.until(lambda event: event.get('params', {}).get('update', {}).get('stopReason') == 'error', timeout=30)
+                update = failed['params']['update']
+                assert update['state'] == 'idle' and 'network error:' in update['error']['message'], update
             else:
                 failed = client.until(lambda event: event.get('id') == identifier, timeout=30)
                 assert 'error' in failed, failed

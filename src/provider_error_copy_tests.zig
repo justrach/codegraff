@@ -275,7 +275,7 @@ test "#1756: ACP v1 keeps error.data clean while ACP v2 emits structured graff/e
     try testing.expectEqualStrings(formatted.text, v1_err.get("message").?.string);
     try testing.expect(v1_err.get("data") == null);
 
-    // ACP v2: state_update _error carries both graff/error and structured graff/errorDetail.
+    // ACP v2: state_update error carries both graff/error and structured graff/errorDetail.
     acp_v2.gate = true;
     var out_v2: Io.Writer.Allocating = .init(a);
     try acp_engine.handleLine(&d, a, &out_v2.writer, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"initialize\",\"params\":{\"protocolVersion\":2}}");
@@ -292,7 +292,7 @@ test "#1756: ACP v1 keeps error.data clean while ACP v2 emits structured graff/e
         const params = msg.object.get("params") orelse continue;
         const upd = params.object.get("update") orelse continue;
         const stop = upd.object.get("stopReason") orelse continue;
-        if (stop != .string or !std.mem.eql(u8, stop.string, "_error")) continue;
+        if (stop != .string or !std.mem.eql(u8, stop.string, "error")) continue;
         const meta = upd.object.get("_meta").?.object;
         try testing.expectEqualStrings(formatted.text, meta.get("graff/error").?.string);
         const det = meta.get("graff/errorDetail").?.object;

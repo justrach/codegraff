@@ -13,19 +13,19 @@ import zipfile
 
 import release_tui
 
-VERSION = "0.0.3.11"
+VERSION = "0.0.3.13"
 TAG = f"v{VERSION}"
 RELEASE_URL = f"https://github.com/justrach/firelang/releases/download/{TAG}/"
 CACHE = Path(".zig-cache") / f"fire-kits-{TAG}"
 TARGETS = release_tui.TARGETS
 # Only native kits with authenticated upstream release asset digests belong here.
 SHA256 = {
-    "aarch64-macos": "ea6826ba716f09be24ac1ffdbadfc9daa32fd6bcf2409d9e8ff78719600bccdf",
-    "x86_64-macos": "8cc7b3d56ffe08c099671795c0afe56e6b32b1b9b950e5e69d6afb7ce73cdb12",
-    "x86_64-linux": "732bed660a12b200719b45e6df1f01726a3934b245967a0eca3828ee1a06b897",
-    "aarch64-linux": "d6599253eed6c8e8c6c61e4dba30431577c6e4648a37f2ca02ed75424bb59e83",
-    "x86_64-windows": "3343100a22c11ec568437d53af67c0c595d86e0d1300cd2f250519b4013b59bc",
-    "aarch64-windows": "6dcf0eae5d6522634494781d23f58bb4e935bb497a9c9e2b9b3a0813b152a377",
+    "aarch64-macos": "9fc1fc8e5b86a63227ef62ad87d2e551334b9ba00870c66cf67bb96e83af7473",
+    "x86_64-macos": "7e2f88e1058e535a65477f24305a15bf1a237859d7940259f2646a64eb978c6b",
+    "x86_64-linux": "d895992d202aa6e55a7502e20e2b2c8b7e8e0f54944da30ba35ebd72ae00bec5",
+    "aarch64-linux": "0f736c15043ef79b6ee65d8ed32141eccf9fdaf3ab6dd511ef7be82b8ca59132",
+    "x86_64-windows": "56053e430e05da2983347a1aa3f157bf11e862fcdf94b3b0ba5f39bb0ec87b7a",
+    "aarch64-windows": "4361a2fdb0122a08e70584699706dea821d5e61615066953db4173372eaee115",
 }
 TOOLS = ("fgrep", "ffd", "fdu", "fjq", "fawk")
 MAX_MEMBER_BYTES = 8 * 1024 * 1024

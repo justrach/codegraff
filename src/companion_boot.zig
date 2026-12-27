@@ -88,6 +88,19 @@ pub fn connectCompanion(io: Io, arena: Allocator, registry: *mcp.Registry, flags
                 break;
             }
             if (speak) sink.emit(io, dimNotice(try std.fmt.allocPrint(arena, "companion: connecting {s}...", .{c.bin})));
+            // Project configuration, -w and registry overrides can rule out
+            // speculative startup, not the deadline on the actual handshake.
+            if (flags.oneshot_prompt != null and !boot_prewarm.pending()) {
+                boot_prewarm.startWithin(io, registry.gpa, .{
+                    .name = c.server,
+                    .command = c.bin,
+                    .args = &.{"--mcp"},
+                    .home = registry.home,
+                    .stdio_probe = registry.stdio_probe,
+                    .lazy_stdio = registry.lazy_stdio,
+                    .show_diagnostics = registry.show_diagnostics,
+                }, boot_prewarm.budgetMs(environ_map));
+            }
             if (boot_prewarm.connect(registry, c.server, c.bin, &.{"--mcp"})) |adopted| {
                 // `.late`: over the boot budget, so this is a hand-off and
                 // not a catalog. Never let it pass as a connect — say it, on

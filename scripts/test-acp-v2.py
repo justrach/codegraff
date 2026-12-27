@@ -275,6 +275,55 @@ def resume_v1(binary):
         assert FIRST_PROMPT in restored_context and FIRST_REPLY in restored_context, restored_context
 
 
+def negotiation(binary):
+    with wire.sandbox() as (root, work, _, port), wire.Acp(binary, root, work, port) as acp:
+        wire.error(acp.setup(), -32600)
+        unsupported = wire.error(acp.call('initialize', {'protocolVersion': 0, 'info': {'name': 'test', 'version': '1'}}, validate=False), -32022)
+        assert unsupported['data'] == {'requested': 0, 'supported': [1, 2]}
+        acp.initialize(2)
+        for bad in [None, 1.25, 2 ** 53, -(2 ** 53)]:
+            acp.send_raw(json.dumps({'jsonrpc': '2.0', 'method': 'session/new', 'id': bad,
+                                     'params': {'cwd': str(work)}}).encode())
+            row = acp.until(lambda m: 'error' in m)
+            assert row['id'] is None
+            wire.error(row, -32600)
+        wire.result(acp.setup())
+        wire.error(acp.call('initialize', {'protocolVersion': 1}, validate=False), -32600)
+
+
+def insertion_retries(binary):
+    with wire.sandbox(wire.Model([{'text': 'ok'}], hold=[0])) as (root, work, model, port):
+        with wire.Acp(binary, root, work, port) as acp:
+            acp.initialize(2)
+            sid = wire.result(acp.setup())['sessionId']
+            for bad in ['', 123, 'é' * 256]:
+                wire.error(acp.call('session/prompt', {'sessionId': sid, 'prompt': [wire.TEXT('test')],
+                                                       'idempotencyKey': bad}, validate=False), -32602)
+            wire.error(acp.call('session/prompt', {'sessionId': sid, 'prompt': [{'type': 'audio'}]}, validate=False), -32602)
+            key = 'é' * 255
+            reply = wire.result(acp.response(acp.prompt(sid, 'test', key)))
+            assert model.entered[0].wait(5)
+            try:
+                assert wire.result(acp.response(acp.prompt(sid, 'test', key))) == reply
+            finally:
+                model.release[0].set()
+            assert wire.idle(acp, sid)['stopReason'] == 'end_turn'
+            saved = {**reply, '_meta': {'graff/turnOutcome': {'stopReason': 'end_turn'}}}
+            assert wire.result(acp.response(acp.prompt(sid, 'test', key))) == saved
+            assert len(wire.updates(acp.seen, sid, 'user_message')) == 1
+            wire.result(acp.call('session/close', {'sessionId': sid}))
+            wire.error(acp.response(acp.prompt(sid, 'test', key)), -32002)
+        with wire.Acp(binary, root, work, port) as resumed:
+            resumed.initialize(2)
+            wire.error(resumed.call('session/resume', {'sessionId': sid, 'cwd': str(work),
+                                                       'replayFrom': {'type': 'bogus'}}, validate=False), -32602)
+            wire.result(resumed.setup('session/resume', sessionId=sid))
+            assert wire.result(resumed.response(resumed.prompt(sid, 'test', key))) == saved
+            wire.result(resumed.call('session/close', {'sessionId': sid}))
+            assert not wire.updates(resumed.seen, sid, 'user_message')
+        assert len([r for r in model.requests if r.get('tools')]) == 1
+
+
 def main():
     if os.name != "posix":
         print("ACP v2 wire integration: POSIX only")
@@ -284,6 +333,8 @@ def main():
         v2(binary, Path(temporary).resolve())
     with tempfile.TemporaryDirectory(prefix="graff-acp-v1-") as temporary:
         v1(binary, Path(temporary).resolve())
+    negotiation(binary)
+    insertion_retries(binary)
     resume_v2(binary)
     resume_v1(binary)
     print("ACP v2 wire integration: ok")

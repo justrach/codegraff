@@ -26,6 +26,21 @@ fn steerAcpPrompt(ctx: *anyopaque, arena: Allocator, out: *Io.Writer, output_loc
     const sid = @import("util.zig").strFieldObj(params.object, "sessionId") orelse return false;
     if (!std.mem.eql(u8, sid, self.session_id)) return false;
     const explicit = std.mem.eql(u8, req.method, "_session/steering");
+    // The pump borrows the dispatcher's active key only while a steer target
+    // is installed. A different keyed submission waits for ordered admission.
+    if (!explicit and @import("acp_v2.zig").on()) if (params.object.get("idempotencyKey")) |key| {
+        if (key != .null) {
+            const v2_prompt = @import("acp_v2_prompt.zig");
+            const d = self.dispatch orelse return false;
+            const active = d.active_key orelse return false;
+            if (v2_prompt.invalid(params, true) != null or !std.mem.eql(u8, &active, &v2_prompt.keyDigest(sid, key.string))) return false;
+            output_lock.lockUncancelable(self.root.io);
+            defer output_lock.unlock(self.root.io);
+            if (req.id != null) proto.writeResult(out, req.id, .{ .messageId = &v2_prompt.keyedId(active) }) catch return true;
+            out.flush() catch {};
+            return true;
+        }
+    };
     const can_steer = followups.applies(self.root.provider) and (explicit or !followups.queue);
     if (lifecycle.handleLive(self, arena, out, output_lock, req, text, can_steer)) |handled| return handled;
     if (@import("subagent_steer.zig").isSubagentSteer(text)) {

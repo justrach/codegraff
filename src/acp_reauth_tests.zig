@@ -109,7 +109,11 @@ fn assertV2Failure(a: std.mem.Allocator, output: []const u8, expect: V2Expect) !
         const meta = update.object.get("_meta") orelse continue;
         if (meta.object.get("graff/error") == null) continue;
         try std.testing.expectEqualStrings("idle", update.object.get("state").?.string);
-        try std.testing.expectEqualStrings("_error", update.object.get("stopReason").?.string);
+        try std.testing.expectEqualStrings("error", update.object.get("stopReason").?.string);
+        const err = update.object.get("error").?.object;
+        const code: i64 = if (expect == .reauth) -32000 else -32603;
+        try std.testing.expectEqual(code, err.get("code").?.integer);
+        try std.testing.expectEqualStrings(meta.object.get("graff/error").?.string, err.get("message").?.string);
         switch (expect) {
             .reauth => |expected| {
                 try assertLogin(meta.object.get("graff/reauth").?.object, expected, "graff");

@@ -41,6 +41,7 @@ pub const PendingStart = struct {
     future: Io.Future(StartOutcome) = .{ .any_future = null, .result = .{} },
     ready: ?*std.atomic.Value(bool) = null,
     await_entered: ?*Io.Event = null,
+    queued_at: ?Io.Timestamp = null, // cache restoration overlaps the rest of boot
 
     pub fn finished(self: *const PendingStart) bool {
         return if (self.ready) |flag| flag.load(.acquire) else true;
@@ -119,6 +120,7 @@ pub fn initWithMerged(gpa: Allocator, io: Io, config_path: []const u8, global_pa
         var ctx = startCtx(&reg);
         ctx.ready = flag;
         const args = .{ ctx, e.name, e.cfg };
+        const queued_at = Io.Timestamp.now(io, .awake);
         const fut = io.concurrent(startServerTask, args) catch blk: {
             if (defer_join) {
                 gpa.destroy(flag);
@@ -126,7 +128,7 @@ pub fn initWithMerged(gpa: Allocator, io: Io, config_path: []const u8, global_pa
             }
             break :blk io.async(startServerTask, args);
         };
-        futures[started] = .{ .future = fut, .ready = flag };
+        futures[started] = .{ .future = fut, .ready = flag, .queued_at = queued_at };
         started_names[started] = e.name;
         started += 1;
     }
@@ -241,13 +243,14 @@ fn queueLocked(reg: *Registry, name: []const u8, cfg: std.json.ObjectMap) bool {
     armRetryAbort(reg);
     var ctx = startCtx(reg);
     ctx.ready = flag;
+    const queued_at = Io.Timestamp.now(reg.io, .awake);
     const fut = reg.io.concurrent(startServerTask, .{ ctx, n, cfg }) catch {
         reg.gpa.destroy(flag);
         reg.gpa.free(next);
         return false;
     };
     @memcpy(next[0..old.len], old);
-    next[old.len] = .{ .future = fut, .ready = flag };
+    next[old.len] = .{ .future = fut, .ready = flag, .queued_at = queued_at };
     @memcpy(names[0..old.len], reg.pending_names);
     names[old.len] = n;
     if (old.len > 0) reg.gpa.free(old);
@@ -352,8 +355,8 @@ pub fn oneshotSkipsImportedMcp(oneshot: bool, lean: bool, project_servers: usize
 /// No model request waits out a deferred MCP handshake (ADR 0035), but each
 /// merges the ones already finished, the first included: a dormant server
 /// restored from cache that merged later would change the catalog mid-session
-/// and throw away the prompt cache (ADR 0221; mcp_pages.settle gives the first
-/// request 100 ms for it). `/mcp` and teardown may wait.
+/// and throw away the prompt cache (ADR 0221; mcp_pages.settle counts from
+/// when the start was queued). `/mcp` and teardown may wait.
 pub fn joinBeforeRequest(reg: *Registry) bool {
     const admin = reg.admin.lock(reg.io);
     defer admin.release(reg.io);

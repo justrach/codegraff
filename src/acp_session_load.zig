@@ -114,6 +114,9 @@ pub fn load(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Request
     const sid = util.strFieldObj(params.object, "sessionId") orelse return reject(w, req, "Invalid session ID");
     if (util.strFieldObj(params.object, "cwd") == null) return reject(w, req, "Invalid session workspace");
     if (!session.validSessionName(sid)) return reject(w, req, "Invalid session ID");
+    if (v2.on()) if (params.object.get("replayFrom")) |from| {
+        if (from != .null and !replayFromStart(params)) return reject(w, req, "Invalid replayFrom cursor");
+    };
     const env = d.workspace orelse return reject(w, req, "Session loading is unavailable");
     // The client's cwd becomes the session's; naming the checkout that owns a
     // `-w` or auto-isolated tree keeps that tree (acp_workspace.adopt).

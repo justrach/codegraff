@@ -2,6 +2,15 @@
 
 Status: accepted 2026-11-12
 
+Updated: the one-shot budget runs from launch, not from the later join.
+The POSIX default now matches the 100 ms MCP restore window; Windows keeps
+1500 ms. A project config, worktree or registry override that precludes an
+early start now uses the same bounded attempt at the normal connect point
+with the resolved registry settings. A slow companion can miss the initial
+catalog; the previous 250 ms window remains available via
+`GRAFF_MCP_COMPANION_BOOT_MS=250`. The measurements below describe the
+original policy.
+
 ## Context
 
 [ADR 0337](0337-a-one-shot-prewarms-the-companion-handshake.md) prewarms the

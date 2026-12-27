@@ -12,7 +12,7 @@ const schema =
 ;
 
 pub const specs = [_]ToolSpec{
-    .{ .name = "fgrep", .desc = "Fire text search: flags, regex, file(s). -F literal, -n line numbers, -c count.", .schema = schema },
+    .{ .name = "fgrep", .desc = "Fire text search: flags, pattern, file(s). Basic regex by default; use -E for a|b, grouping and +, -F for literals, -P for Perl patterns. -n line numbers, -c count.", .schema = schema },
     .{ .name = "ffd", .desc = "Fire file search: flags, pattern, directory.", .schema = schema },
     .{ .name = "fdu", .desc = "Fire disk usage: flags, paths. -s for totals.", .schema = schema },
     .{ .name = "fjq", .desc = "Fire JSON query: flags, jq filter, file. -r for raw strings.", .schema = schema },
@@ -87,7 +87,20 @@ pub fn exec(ctx: tools.ToolCtx, call: tools.ToolCall) !tools.ToolOutput {
     const run = try jobs.runCappedWithOptions(gpa, ctx.io, argv, tools.bash_stdout_cap, tools.bash_stderr_cap, bash.subagent_deadline_ms, opts);
     defer gpa.free(run.stdout);
     defer gpa.free(run.stderr);
-    const out = try bash.formatCapped(gpa, call.name, run);
+    const out = try formatResult(gpa, call.name, run);
     tools.runShellPostHooks(ctx, policy, out, call.name);
     return out;
+}
+
+fn formatResult(gpa: std.mem.Allocator, name: []const u8, run: jobs.CappedRun) !tools.ToolOutput {
+    // #2061: only direct fgrep uses status 1 for no selected lines. Preserve
+    // output from -c and -L, including the normal capture limit notices.
+    var result = run;
+    if (std.mem.eql(u8, name, "fgrep") and run.term == .exited and run.term.exited == 1 and
+        !run.cancelled and !run.timed_out and run.stderr.len == 0 and !run.stderr_truncated)
+    {
+        if (run.stdout.len == 0 and !run.stdout_truncated) return .{ .text = try gpa.dupe(u8, "No matches.") };
+        result.term = .{ .exited = 0 };
+    }
+    return bash.formatCapped(gpa, name, result);
 }
