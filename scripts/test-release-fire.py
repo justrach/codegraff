@@ -31,7 +31,7 @@ KITS = {
 }
 
 
-def fixture(target, *, version="0.0.3.11", omit=None, link=False, extra=None, go=False, tamper=False):
+def fixture(target, *, version="0.0.3.13", omit=None, link=False, extra=None, go=False, tamper=False):
     filename = f"fire-tools-{version}-" + KITS[target]
     windows = filename.endswith(".zip")
     prefix = filename.split(".zip" if windows else ".tar.gz")[0]
@@ -94,7 +94,7 @@ class ReleaseFireTests(unittest.TestCase):
                  mock.patch.dict(release_fire.SHA256, {target: hashlib.sha256(data).hexdigest()}), \
                  mock.patch.object(release_tui, "_open_download", return_value=io.BytesIO(data)) as download:
                 relative = release_fire.prepare_bundle(self.root, target)
-                self.assertEqual(relative, Path(".zig-cache/fire-kits-v0.0.3.11") / (target + ".bundle"))
+                self.assertEqual(relative, Path(".zig-cache/fire-kits-v0.0.3.13") / (target + ".bundle"))
                 bundle = self.root / relative
                 expected = bundle.read_bytes()
                 self.assert_bundle(expected, payloads)
@@ -105,7 +105,7 @@ class ReleaseFireTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "failed SHA-256 verification"):
                     release_fire.prepare_bundle(self.root, target)
                 download.assert_called_once_with(
-                    "https://github.com/justrach/firelang/releases/download/v0.0.3.11/" + filename)
+                    "https://github.com/justrach/firelang/releases/download/v0.0.3.13/" + filename)
 
     @mock.patch.dict(release_fire.SHA256, {}, clear=True)
     def test_unpinned_releases_have_no_kit_or_download(self):

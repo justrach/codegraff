@@ -91,6 +91,10 @@ pub const Dispatch = struct {
     // Optional durable admission before v2 acknowledges insertion or v1 runs.
     before_prompt: ?ExtraFn = null,
     admitted_id: ?[]const u8 = null,
+    claim_prompt: ?*const fn (Io, []const u8, [32]u8) anyerror!v2_prompt.Insertion = null,
+    active_key: ?[32]u8 = null,
+    initialized: bool = false,
+    received_after_init: bool = false,
     config: ?ConfigFn = null,
     set_config: ?SetConfigFn = null,
     /// The `model` option; only T3 Code's profile offers it (acp_model_option.zig).
@@ -339,6 +343,20 @@ fn respondInitialize(w: *Io.Writer, req: proto.Request, can_load: bool) !void {
     });
 }
 
+fn rejectUnsupportedVersion(w: *Io.Writer, req: proto.Request) !bool {
+    const p = req.params orelse return false;
+    // Legacy clients can use 0 as an unspecified version. The v2 request
+    // envelope includes info even when the requested version is unsupported.
+    if (p != .object or !v2.gateOpen() or !p.object.contains("info")) return false;
+    const version = p.object.get("protocolVersion") orelse return false;
+    if (version != .integer or version.integer < 0 or version.integer > 65535) {
+        try respondError(w, req, proto.err_invalid_params, "Invalid protocol version");
+    } else if (version.integer == 0) {
+        if (req.id != null) try proto.writeErrorData(w, req.id, -32022, "Unsupported protocol version", .{ .requested = 0, .supported = .{ 1, 2 } });
+    } else return false;
+    return true;
+}
+
 /// Credential-free ACP bootstrap. Initialize is byte-for-byte the full
 /// engine response; every request that needs a live Agent is auth-gated.
 pub fn handlePreAuthLine(arena: Allocator, w: *Io.Writer, line: []const u8) !void {
@@ -346,6 +364,7 @@ pub fn handlePreAuthLine(arena: Allocator, w: *Io.Writer, line: []const u8) !voi
     if (try proto.rejectMalformed(w, incoming)) return;
     const req = if (incoming == .request) incoming.request else return;
     if (std.mem.eql(u8, req.method, "initialize")) {
+        if (try rejectUnsupportedVersion(w, req)) return;
         v2.negotiate(req.params, 0);
         @import("acp_compaction.zig").noteInitialize(req.params);
         return respondInitialize(w, req, false);
@@ -358,6 +377,9 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
     if (try proto.rejectMalformed(w, incoming)) return;
     const req = if (incoming == .request) incoming.request else return;
     if (std.mem.eql(u8, req.method, "initialize")) {
+        if (d.received_after_init) return respondError(w, req, proto.err_invalid_request, "Already initialized");
+        if (try rejectUnsupportedVersion(w, req)) return;
+        d.initialized = true;
         v2.negotiate(req.params, d.seed);
         @import("acp_t3.zig").note(req.params);
         @import("acp_elicit.zig").configure(req.params);
@@ -367,6 +389,9 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         d.background_subagents = supportsBackgroundSubagents(req.params); // preserve the client latch; only v1 publishes extension events
         return respondInitialize(w, req, d.load_session != null);
     }
+    if (!d.initialized and d.load_session != null and v2.gateOpen())
+        return respondError(w, req, proto.err_invalid_request, "Initialize first");
+    if (v2.on()) d.received_after_init = true;
     if (std.mem.eql(u8, req.method, "authenticate"))
         return respondError(w, req, err_method_not_found, "terminal auth is out of band: re-spawn graff login");
     if (std.mem.eql(u8, req.method, "session/new")) {
@@ -425,7 +450,7 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
     }
     if (v2.on() and std.mem.eql(u8, req.method, "session/close")) {
         if (d.workspace) |env| if (d.session_id) |sid| @import("acp_v2_activity.zig").close(env.io, sid);
-        return respond(w, req, struct {}{});
+        return closeSession(d, w, req, true);
     }
     // v1 `session/resume` is `session/load` without the replay (ADR 0382).
     if (std.mem.eql(u8, req.method, if (v2.on()) "session/resume" else "session/load") or
@@ -463,6 +488,10 @@ pub fn handleLine(d: *Dispatch, arena: Allocator, w: *Io.Writer, line: []const u
         const options = configOptions(d, arena) catch |err| return respondError(w, req, err_internal, @errorName(err));
         if (v2.on()) return respond(w, req, .{ .configOptions = v2_setup.configOptions(options) });
         return respond(w, req, .{ .configOptions = options });
+    }
+    if (v2.on() and std.mem.eql(u8, req.method, "session/prompt")) {
+        if (v2_prompt.invalid(req.params, d.load_session != null)) |why|
+            return respondError(w, req, proto.err_invalid_params, why);
     }
     if (d.before_prompt) |admit| {
         if (std.mem.eql(u8, req.method, "session/prompt") or std.mem.eql(u8, req.method, "_session/steering") or

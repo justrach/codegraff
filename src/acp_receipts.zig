@@ -71,6 +71,37 @@ fn directory(io: Io, base: Io.Dir, sid: []const u8, comptime create: bool) !Io.D
     return dir;
 }
 
+/// A v2 insertion is independent of the opt-in turn recovery journal. The
+/// session-scoped message ID is a digest, never client text or a path. An
+/// exclusive create arbitrates simultaneous submissions across processes.
+pub fn claimPrompt(io: Io, sid: []const u8, digest: [32]u8) !@import("acp_v2_prompt.zig").Insertion {
+    const dir = try directory(io, .cwd(), sid, true);
+    defer dir.close(io);
+    const name = "insert-" ++ std.fmt.bytesToHex(digest, .lower);
+    const file = dir.createFile(io, name, .{ .exclusive = true, .permissions = modes.private_file }) catch |err| switch (err) {
+        error.PathAlreadyExists => {
+            const st = try dir.statFile(io, name, .{ .follow_symlinks = false });
+            try checkFile(st);
+            if (st.size == 0) return .{ .prior = "_unknown" };
+            var buf: [32]u8 = undefined;
+            if (st.size > buf.len) return error.BadReceiptJournal;
+            const saved = try dir.openFile(io, name, .{ .follow_symlinks = false, .resolve_beneath = true });
+            defer saved.close(io);
+            if (!sameFile(st, try saved.stat(io))) return error.BadReceiptJournal;
+            const n = try saved.readPositionalAll(io, &buf, 0);
+            for ([_][]const u8{ "end_turn", "max_turn_requests", "cancelled", "error" }) |reason| {
+                if (std.mem.eql(u8, buf[0..n], reason)) return .{ .prior = reason };
+            }
+            return .{ .prior = "_unknown" };
+        },
+        else => return err,
+    };
+    // Creation is the insertion point: a concurrent retry can already see
+    // it, so a directory sync failure must not turn it into a rejection.
+    syncDirectory(io, dir) catch {};
+    return .{ .inserted = file };
+}
+
 fn checkFile(st: Io.File.Stat) !void {
     if (st.kind != .file or st.nlink != 1) return error.UnsafeReceiptFile;
     if (builtin.os.tag != .windows and st.permissions.toMode() & 0o077 != 0) return error.InsecurePermissions;

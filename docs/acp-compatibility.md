@@ -132,7 +132,8 @@ an explicit new instruction to continue. No commands are replayed on load.
 | Surface | v2 behavior | Coverage |
 | --- | --- | --- |
 | Initialization | `protocolVersion: 2`, `info`, and object-marker `capabilities.session` (`prompt.image`/`embeddedContext`, `mcp.stdio`/`http`); graff extensions in `capabilities._meta`. `authMethods` uses `methodId`, and the terminal login is listed only when the client sends `capabilities.auth.terminal`. | `src/acp_v2.zig`, `scripts/test-acp-v2.py` |
-| Prompt lifecycle | `session/prompt` is answered with `{messageId}` once the user message is inserted, before the turn runs. Then `user_message` (same ID), `state_update` `running`, the turn's updates, and `state_update` `idle` with `stopReason`. A turn that fails after acceptance idles with `stopReason: "_error"` and `_meta["graff/error"]`. Agent-started turns (peer mail) use the same updates with no request. | `src/acp_v2_prompt.zig`, `scripts/test-acp-v2.py` |
+| Prompt lifecycle | `session/prompt` is answered with `{messageId}` once the user message is inserted, before the turn runs. Then `user_message` (same ID), `state_update` `running`, the turn's updates, and `state_update` `idle` with `stopReason`. A turn that fails after acceptance idles with `stopReason: "error"`, a JSON-RPC `error` and `_meta["graff/error"]`. Agent-started turns (peer mail) use the same updates with no request. | `src/acp_v2_prompt.zig`, `scripts/test-acp-v2.py` |
+| Prompt retries | In the CLI, send an optional `idempotencyKey` (1–255 characters) on `session/prompt`. A recorded retry in the same session returns the original `messageId`, including after resume, without another model call. Use a new key for a new submission. Don't combine with Graff's receipt IDs. Omitted or null means unkeyed. | `src/acp_v2_prompt.zig`, `scripts/test-acp-v2.py` |
 | Messages | Every chunk has a `messageId`. A new ID starts when output switches between thought and text or after a tool event, so later text never appends above an earlier tool row. | `src/acp_v2.zig` |
 | Tool calls | No `tool_call`: the first `tool_call_update` for an ID creates the row. Child tools and text are scoped to the child's session, not appended to the parent tool row. | `src/acp_stream.zig`, `src/acp_child_stream.zig` |
 | Live subagents | A parent `subagent_update` announces each direct worker before its own updates. Delegation, delivered feedback, accepted early findings and successful reports use `session_message` on both sessions, with linked message IDs. A first-ready handoff links the producing worker to the consumer and includes only the selected result field. A client can send `session/cancel` for a worker advertising `capabilities.cancel`; that does not cancel the parent or siblings. No v1 `subagents` capability or vendor notification is required. | `scripts/test-acp-v2-workers.py` |
@@ -142,8 +143,8 @@ an explicit new instruction to continue. No commands are replayed on load.
 | Sessions | `session/close` cancels any running turn and answers `{}`. `session/resume` restores a saved session without replay, and replays root history only for `replayFrom: {type: "start"}`. A successful replay ends with one root `replay_complete` update before the response; failed or no-replay resumes have no barrier. Every successful resume sends the current foreground state and live background list before the response, after any replay barrier. A fresh process reports idle with no live children; it does not reconstruct child-session histories. | `src/acp_session_load.zig`, `scripts/test-acp-v2.py` |
 
 Not yet: stable message IDs across replay (replayed messages get fresh IDs),
-`session/list`, `auth/login` / `auth/logout`, `plan_update`, structured diffs,
-terminal updates, JSON-RPC batches and replay of child-session history after a
+`auth/login` / `auth/logout`, `plan_update`, structured diffs,
+terminal updates and replay of child-session history after a
 process restart. Live v2 child updates do not change the default v1 wire.
 
 ## Client acceptance checklist

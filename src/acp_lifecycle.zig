@@ -72,7 +72,7 @@ pub fn admit(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Reques
     if (params != .object) return reject(w, req, error.InvalidSessionName);
     const obj = params.object;
     const discard = eql(u8, req.method, "graff/discard");
-    if (!status and !discard and !opted(obj)) return false;
+    if (!status and !discard and (!opted(obj) or (v2.on() and field(obj, "idempotencyKey") != null))) return false;
     const sid = field(obj, "sessionId") orelse return reject(w, req, error.InvalidSessionName);
     if (d.closed or d.session_id == null or !eql(u8, d.session_id.?, sid) or !eql(u8, sid, live.root.session_name)) {
         if (req.id != null) try proto.writeUnknownSession(w, req.id, sid);

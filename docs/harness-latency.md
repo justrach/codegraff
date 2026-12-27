@@ -99,8 +99,10 @@ serializer where its formatting is needed. This preserves byte counts and
 context policy while avoiding unnecessary formatting. See [ADR 0115](adr/0115-context-estimates-count-json-bytes.md).
 Compare both payload kinds and the tool-loop fixture when changing this path.
 
-`boot_prewarm` joins a one-shot's prewarmed companion handshake with a 250 ms
-budget (`GRAFF_MCP_COMPANION_BOOT_MS`, [ADR 0339](adr/0339-a-one-shot-joins-the-companion-handshake-with-a-budget.md))
+`boot_prewarm` gives a one-shot's companion handshake 100 ms from launch
+(1500 ms on Windows), including when project settings or `-w` defer launch
+until the registry exists. Set `GRAFF_MCP_COMPANION_BOOT_MS` to adjust the
+budget ([ADR 0339](adr/0339-a-one-shot-joins-the-companion-handshake-with-a-budget.md))
 instead of awaiting it: a companion that spawns and never answers used to hold
 `c_first_request` for 20.1 s, and ends up with no companion tools either way.
 When the budget expires the attempt keeps running and merges into the registry

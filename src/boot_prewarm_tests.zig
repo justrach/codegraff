@@ -437,10 +437,8 @@ test "boot prewarm: the join budget is a real knob, not an inert one (ADR 0339)"
     try testing.expectEqual(bp.budget_cap_ms, budgetMs(&env));
     try env.put(budget_env, "999999"); // clamped: a typo cannot restore the unbounded join
     try testing.expectEqual(bp.budget_cap_ms, budgetMs(&env));
-    // The default is the ACP `attach_budget_ms` order, not the probe plus
-    // handshake caps the unbounded join used to pay. Nothing here falls back
-    // to that default except "unset/garbage/0": above the cap is the cap.
-    try testing.expectEqual(withWindows(250, 1_500), default_budget_ms);
+    // The first-request restore window, not the full probe + handshake.
+    try testing.expectEqual(withWindows(100, 1_500), default_budget_ms);
 }
 
 fn withWindows(posix: u32, windows: u32) u32 {

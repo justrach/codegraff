@@ -11,6 +11,43 @@ const acp_workspace = @import("acp_workspace.zig");
 const util = @import("util.zig");
 const v2 = @import("acp_v2.zig");
 
+pub fn invalid(params: ?std.json.Value, images: bool) ?[]const u8 {
+    const p = params orelse return "Missing prompt";
+    if (p != .object) return "Invalid prompt";
+    if (p.object.get("idempotencyKey")) |key| if (key != .null) {
+        if (key != .string or key.string.len == 0 or key.string.len > 4 * 255 or
+            (std.unicode.utf8CountCodepoints(key.string) catch return "Invalid idempotencyKey") > 255) return "Invalid idempotencyKey";
+        // The optional recovery extension has its own admission and retry contract.
+        if (p.object.contains("clientUserMessageId") or p.object.contains("expectedTurnId") or p.object.contains("resumeFromTurnId"))
+            return "Use either idempotencyKey or the Graff receipt extension";
+    };
+    const prompt = p.object.get("prompt") orelse return "Missing prompt";
+    if (prompt == .string) return null; // legacy embedded callers
+    if (prompt != .array) return "Invalid prompt";
+    for (prompt.array.items) |item| {
+        if (item != .object) return "Invalid prompt content";
+        const typ = util.strFieldObj(item.object, "type") orelse return "Missing prompt content type";
+        if (std.mem.eql(u8, typ, "text") or std.mem.eql(u8, typ, "resource") or std.mem.eql(u8, typ, "resource_link") or
+            (images and std.mem.eql(u8, typ, "image"))) continue;
+        return "Unsupported prompt content type";
+    }
+    return null;
+}
+
+pub fn keyDigest(sid: []const u8, key: []const u8) [32]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update(sid);
+    h.update("\x00");
+    h.update(key);
+    return h.finalResult();
+}
+
+pub fn keyedId(digest: [32]u8) [73]u8 {
+    return "msg_user_".* ++ std.fmt.bytesToHex(digest, .lower);
+}
+
+pub const Insertion = union(enum) { inserted: Io.File, prior: []const u8 };
+
 pub fn promptTurn(d: *engine.Dispatch, arena: Allocator, w: *Io.Writer, req: proto.Request) !void {
     d.commands = @import("acp_command_intent.zig").selected(req.params);
     const obj: ?std.json.ObjectMap = if (req.params) |p| (if (p == .object) p.object else null) else null;
@@ -28,13 +65,46 @@ pub fn promptTurn(d: *engine.Dispatch, arena: Allocator, w: *Io.Writer, req: pro
     // Before slash handling: an agent's room line must not run as a command.
     const text = try @import("acp_room.zig").frame(arena, req.params, try proto.flattenPrompt(arena, prompt));
     var id_buf: [48]u8 = undefined;
-    const message_id = d.admitted_id orelse v2.mint(&id_buf, "user");
+    var keyed_buf: [73]u8 = undefined;
+    var receipt: ?Io.File = null;
+    defer if (receipt) |file| file.close(d.workspace.?.io);
+    defer d.active_key = null;
+    const key_field = if (obj) |o| util.strFieldObj(o, "idempotencyKey") else null;
+    const message_id = if (key_field) |key| blk: {
+        const claim = d.claim_prompt orelse return engine.respondError(w, req, proto.err_invalid_params, "No session receipt store");
+        const digest = keyDigest(sid, key);
+        keyed_buf = keyedId(digest);
+        const env = d.workspace orelse return engine.respondError(w, req, proto.err_internal, "No session workspace");
+        const inserted = claim(env.io, sid, digest) catch |err|
+            return engine.respondError(w, req, proto.err_internal, @errorName(err));
+        switch (inserted) {
+            .inserted => |file| receipt = file,
+            .prior => |reason| {
+                if (req.id != null) try proto.writeResult(w, req.id, .{
+                    .messageId = &keyed_buf,
+                    ._meta = .{ .@"graff/turnOutcome" = .{ .stopReason = reason } },
+                });
+                return;
+            },
+        }
+        d.active_key = digest;
+        break :blk keyed_buf[0..];
+    } else d.admitted_id orelse v2.mint(&id_buf, "user");
     if (req.id != null) try proto.writeResult(w, req.id, .{ .messageId = message_id });
     try v2.writeUserMessage(w, sid, message_id, prompt, text);
     try v2.writeRunning(w, sid);
     try w.flush();
 
     const outcome = run(d, arena, w, sid, text, prompt);
+    // A retry has no new turn to drive an idle update. Keep only its stop
+    // reason, not the prompt or diagnostics. A torn record is never success.
+    if (receipt) |file| {
+        const reason = switch (outcome) {
+            .stop => |stop| stop,
+            .failed => "error",
+        };
+        file.writeStreamingAll(d.workspace.?.io, reason) catch {};
+    }
     engine.emitConfigChange(d, arena, w, sid, config_before) catch {};
     acp_workspace.emitChange(d.workspace, arena, w, sid) catch {};
     try engine.emitMeter(d, w, sid);
@@ -119,7 +189,7 @@ test "v2 prompt: messageId ack, user_message, running, chunks, idle end_turn" {
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\"id\":3"));
 }
 
-test "v2 prompt: a failed turn is already accepted, so it idles with _error" {
+test "v2 prompt: an accepted turn fails on the idle update, not in a second response" {
     defer v2.resetForTest();
     const Failing = struct {
         fn turn(_: *anyopaque, _: Allocator, _: []const u8) anyerror![]const u8 {
@@ -135,8 +205,14 @@ test "v2 prompt: a failed turn is already accepted, so it idles with _error" {
     out.clearRetainingCapacity();
     try engine.handleLine(&d, a, &out.writer, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"acp-0-1\",\"prompt\":\"x\"}}");
     const bytes = out.writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, bytes, "\"error\"") == null);
-    try std.testing.expect(std.mem.indexOf(u8, bytes, "\"stopReason\":\"_error\",\"_meta\":{\"graff/error\":\"ApiError\"}") != null);
+    const ack = std.mem.indexOf(u8, bytes, "\"id\":4,\"result\":{\"messageId\":\"msg_user_") orelse return error.MissingAck;
+    const running = std.mem.indexOf(u8, bytes, "\"state\":\"running\"") orelse return error.MissingRunning;
+    const idle = std.mem.indexOf(u8, bytes, "\"sessionUpdate\":\"state_update\",\"state\":\"idle\",\"stopReason\":\"error\"") orelse return error.MissingIdle;
+    try std.testing.expect(ack < running and running < idle);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\"id\":4"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\"state\":\"idle\""));
+    try std.testing.expect(std.mem.indexOf(u8, bytes[idle..], "\"error\":{\"code\":-32603,\"message\":\"ApiError\"}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes[idle..], "\"_meta\":{\"graff/error\":\"ApiError\"}") != null);
 }
 
 test "v1 prompt shape is untouched when the gate is closed" {

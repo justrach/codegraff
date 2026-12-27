@@ -58,7 +58,12 @@ def check(binary, work, server, env, bundled):
     literal = "it's $(echo literal); *.txt"
     (work / 'file with spaces').write_text(literal + '\n')
     assert direct('fgrep', '-F', literal, 'file with spaces') == (literal, False)
-    assert direct('fgrep', '-c', 'missing', 'rows.txt')[1]
+    assert direct('fgrep', '-ni', 'apple|pear', 'rows.txt') == ('No matches.', False)
+    assert direct('fgrep', '-Ein', 'other|PEAR', 'rows.txt') == ('2:pear', False)
+    assert direct('fgrep', '-P', r'^(\w+) \1$', 'rows.txt') == ('apple apple', False)
+    assert direct('fgrep', '-c', 'missing', 'rows.txt') == ('0', False)
+    assert direct('fgrep', '-E', '[', 'rows.txt')[1]
+    assert direct('fgrep', 'apple', 'missing.txt')[1]
     assert direct('fawk', 1)[1]
     assert direct('fawk', 'BEGIN {print 42}', GRAFF_NO_LOCAL_TOOLS='1')[1]
     assert not advertised()

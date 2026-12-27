@@ -103,15 +103,17 @@ or key limit, switching to an allowed metered API fallback requires confirmation
 
 ### Bundled Fire tools
 
-Stable and beta builds include native [Fire tools](https://github.com/justrach/firelang/tree/v0.0.3.11/examples/tools)
+Stable and beta builds include native [Fire tools](https://github.com/justrach/firelang/tree/v0.0.3.13/examples/tools)
 for Linux, Windows and macOS on x64 and ARM64. On macOS the tools require
 version 13 or newer. No separate compiler or runtime download is required.
 
 With a verified kit, Graff offers `fgrep`, `ffd`, `fdu`, `fjq` and `fawk` as
 direct tools in the normal root session. Each takes literal arguments, e.g.
 `fawk` with `{"args":["{print $1}","rows.txt"]}`. They use the same approvals
-as shell commands but start the executable directly. Fire `fgrep` treats its
-pattern as a regex unless you pass `-F`. Lean mode omits these extra schemas.
+as shell commands but start the executable directly. Fire `fgrep` uses basic
+regular expressions by default. Use `-E` for alternatives like `boot|startup`,
+`-F` for literal text or `-P` for Perl patterns. A direct search with no matches
+is a normal result, not a failed tool call. Lean mode omits these extra schemas.
 
 In shell commands, simple literal counts such as `grep -Fc TODO notes.txt`
 use `fgrep -F` in Graff's shell. Other standard commands keep their host meanings.

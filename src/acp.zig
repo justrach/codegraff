@@ -203,6 +203,7 @@ pub fn runAcpCommand(gpa: Allocator, io: Io, environ_map: anytype, root: *agent_
         .meter = liveMeter,
         .extra = liveModels,
         .before_prompt = @import("acp_lifecycle.zig").admit,
+        .claim_prompt = @import("acp_receipts.zig").claimPrompt,
         .mcp_servers = @import("acp_mcp_servers.zig").attach,
         .workspace = .{ .gpa = gpa, .io = io },
         .draft_subagents_enabled = std.mem.eql(u8, environ_map.get("GRAFF_ACP_DRAFT_SUBAGENTS") orelse "", "1"),

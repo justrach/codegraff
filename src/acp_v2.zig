@@ -6,6 +6,8 @@ const std = @import("std");
 const Io = std.Io;
 const Value = std.json.Value;
 const acp_auth = @import("acp_auth.zig");
+const Recovery = @import("auth_recovery.zig").Recovery;
+const Detail = @import("provider_error_copy.zig").Detail;
 
 pub const version: i64 = 2;
 
@@ -102,66 +104,49 @@ pub fn writeIdle(w: *Io.Writer, sid: []const u8, stop: []const u8) !void {
     try notify(w, sid, .{ .sessionUpdate = "state_update", .state = "idle", .stopReason = stop });
 }
 
-/// A turn that failed after its prompt was accepted: the JSON-RPC request is
-/// already answered, so the error rides the idle transition (custom `_` reason).
 pub fn writeFailed(w: *Io.Writer, sid: []const u8, message: []const u8) !void {
-    breakMessage();
-    try notify(w, sid, .{
-        .sessionUpdate = "state_update",
-        .state = "idle",
-        .stopReason = "_error",
-        ._meta = .{ .@"graff/error" = message },
-    });
+    return writeFailedDetail(w, sid, message, null, null);
 }
 
-pub fn writeFailedRecovery(w: *Io.Writer, sid: []const u8, message: []const u8, recovery: ?@import("auth_recovery.zig").Recovery) !void {
+pub fn writeFailedRecovery(w: *Io.Writer, sid: []const u8, message: []const u8, recovery: ?Recovery) !void {
     return writeFailedDetail(w, sid, message, recovery, null);
 }
 
-pub fn writeFailedDetail(
-    w: *Io.Writer,
-    sid: []const u8,
+const FailureMeta = struct {
     message: []const u8,
-    recovery: ?@import("auth_recovery.zig").Recovery,
-    detail: ?@import("provider_error_copy.zig").Detail,
-) !void {
-    if (recovery == null and detail == null) return writeFailed(w, sid, message);
-    breakMessage();
-    // ADR 0310: only a sign-in action rides `graff/reauth`, which clients read
-    // as "signed out"; a rejected API key rides `graff/recovery`.
-    if (recovery) |data| {
-        if (data.login == null) {
-            if (detail) |det| return notify(w, sid, .{
-                .sessionUpdate = "state_update",
-                .state = "idle",
-                .stopReason = "_error",
-                ._meta = .{ .@"graff/error" = message, .@"graff/recovery" = data, .@"graff/errorDetail" = det },
-            });
-            return notify(w, sid, .{
-                .sessionUpdate = "state_update",
-                .state = "idle",
-                .stopReason = "_error",
-                ._meta = .{ .@"graff/error" = message, .@"graff/recovery" = data },
-            });
+    recovery: ?Recovery,
+    detail: ?Detail,
+
+    pub fn jsonStringify(self: @This(), s: anytype) !void {
+        try s.beginObject();
+        try s.objectField("graff/error");
+        try s.write(self.message);
+        if (self.recovery) |data| {
+            // ADR 0310: clients read graff/reauth as signed out, never use it for a rejected key.
+            try s.objectField(if (data.login != null) "graff/reauth" else "graff/recovery");
+            try s.write(data);
         }
-        if (detail) |det| return notify(w, sid, .{
-            .sessionUpdate = "state_update",
-            .state = "idle",
-            .stopReason = "_error",
-            ._meta = .{ .@"graff/error" = message, .@"graff/reauth" = data, .@"graff/errorDetail" = det },
-        });
-        return notify(w, sid, .{
-            .sessionUpdate = "state_update",
-            .state = "idle",
-            .stopReason = "_error",
-            ._meta = .{ .@"graff/error" = message, .@"graff/reauth" = data },
-        });
+        if (self.detail) |detail| {
+            try s.objectField("graff/errorDetail");
+            try s.write(detail);
+        }
+        try s.endObject();
     }
+};
+
+/// After insertion the prompt has already succeeded. Report the JSON-RPC
+/// error on the idle update, never as a second response to the request.
+pub fn writeFailedDetail(w: *Io.Writer, sid: []const u8, message: []const u8, recovery: ?Recovery, detail: ?Detail) !void {
+    breakMessage();
     try notify(w, sid, .{
         .sessionUpdate = "state_update",
         .state = "idle",
-        .stopReason = "_error",
-        ._meta = .{ .@"graff/error" = message, .@"graff/errorDetail" = detail.? },
+        .stopReason = "error",
+        .@"error" = .{
+            .code = if (recovery) |data| data.rpcCode() else @import("acp_protocol.zig").err_internal,
+            .message = message,
+        },
+        ._meta = FailureMeta{ .message = message, .recovery = recovery, .detail = detail },
     });
 }
 

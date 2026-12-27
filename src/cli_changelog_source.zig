@@ -2,6 +2,8 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.118
+    \\  • Wait less for slow MCP servers. Retry keyed ACP v2 prompts without repeating a turn. Update Fire tools and report empty fgrep searches as normal results.
     \\0.302.74.117
     \\  • Close a gap in the read-only command check. Run commands in bash on Linux and stop leftover background jobs. Name missing root certificates.
     \\0.302.74.116

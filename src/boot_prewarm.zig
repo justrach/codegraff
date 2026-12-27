@@ -9,7 +9,8 @@
 //! subcommand), no `-w`, no project `.mcp.json` and no registry env override. There the
 //! registry is the empty one (`oneshotSkipsImportedMcp`), so the companion is
 //! the only server that can connect and the adopted outcome fills exactly the
-//! slot `addServer` would have. Every other case keeps the serial path.
+//! slot `addServer` would have. Other one-shots start at the normal connect
+//! point with the resolved registry settings, under the same deadline.
 //!
 //! One slot, touched only by the boot thread: `start` in `main` once
 //! credentials resolved and the banner settled the cwd (a run that exits
@@ -24,8 +25,8 @@
 //!
 //! The join is bounded (ADR 0339). A companion that is silent for the stdio
 //! probe's 5 s and the handshake's 15 s held the first request for ~20.1 s;
-//! `take` now waits `default_budget_ms` (250 ms, the ACP
-//! `attach_budget_ms` precedent) and then returns, leaving the attempt
+//! `take` waits only until the companion's startup deadline and then
+//! returns, leaving the attempt
 //! running: it merges into that registry the moment it lands, exactly where a
 //! deferred start would. `GRAFF_MCP_COMPANION_BOOT_MS` is the knob; it is
 //! read here, not in `mcp_rpc.applyHandshakeTimeoutEnv`, which
@@ -91,6 +92,7 @@ const Slot = struct {
     watch: *Watch,
     /// `budgetMs` of the environment `main` started this run with.
     budget_ms: u32 = default_budget_ms,
+    started: Io.Timestamp,
     cwd: [std.fs.max_path_bytes]u8 = undefined,
     cwd_len: usize = 0,
 };
@@ -240,12 +242,9 @@ pub const Watch = struct {
 /// prewarm could not match the registry, so it does not start.
 const registry_env = [_][]const u8{ "GRAFF_MCP_PROBE", "GRAFF_MCP_EAGER", "GRAFF_MCP_HANDSHAKE_SECS", "GRAFF_MCP_PROBE_MS" };
 
-/// How long `take` waits for the attempt before it leaves it running (ADR
-/// 0339). The ACP `attach_budget_ms` precedent: long enough for the 50 ms
-/// handshake a warm companion answers in, short enough that no first request
-/// pays a silent companion's 5 s probe + 15 s handshake. Windows takes the
-/// ACP figure too (the platform boots slower).
-pub const default_budget_ms: u32 = if (@import("builtin").os.tag == .windows) 1_500 else 250;
+/// Allow the same restore window as the first MCP request, measured from
+/// launch. Retain the larger Windows budget for slower process creation.
+pub const default_budget_ms: u32 = if (@import("builtin").os.tag == .windows) 1_500 else @import("mcp_pages.zig").first_request_budget_ms;
 
 /// The knob for that budget. Unset, unparsable or `0` mean the default, and
 /// anything above `budget_cap_ms` is clamped to it — a typo buys the cap, never
@@ -330,7 +329,7 @@ pub fn startWithin(io: Io, gpa: Allocator, spec: Spec, budget_ms: u32) void {
         return;
     };
     watch.* = .{};
-    var s: Slot = .{ .future = undefined, .owned = owned, .spec = copy, .watch = watch, .budget_ms = budget_ms };
+    var s: Slot = .{ .future = undefined, .owned = owned, .spec = copy, .watch = watch, .budget_ms = budget_ms, .started = .now(io, .awake) };
     s.cwd_len = cwdKey(io, &s.cwd);
     // Never `io.async`: run inline it would serialize the boot again.
     s.future = io.concurrent(connectTask, .{ gpa, io, copy, watch }) catch {
@@ -484,7 +483,9 @@ pub fn lateError() ?anyerror {
 /// handshake caps.
 fn awaitWithin(s: *Slot, io: Io) bool {
     if (s.watch.finished()) return true;
-    const budget: Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(@intCast(s.budget_ms)), .clock = .awake } };
+    const elapsed = @max(0, s.started.untilNow(io, .awake).toMilliseconds());
+    if (elapsed >= s.budget_ms) return false;
+    const budget: Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(s.budget_ms - elapsed), .clock = .awake } };
     s.watch.done_event.waitTimeout(io, budget) catch {}; // Timeout, or a cancelled wait
     return s.watch.finished();
 }

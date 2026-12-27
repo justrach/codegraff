@@ -10,6 +10,20 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.118
+
+### First request
+
+- Graff counts time spent starting MCP servers during boot and session setup toward the first request's wait. A slow companion no longer holds up `graff -p` when project settings, a worktree or registry overrides prevent early startup (#2062). A companion that joins late can provide tools on later requests.
+
+### ACP v2 preview
+
+- A client can retry a prompt with the same `idempotencyKey` without starting another turn, including after resuming a saved session. Graff reports failures after acceptance through the idle update and rejects invalid request IDs, unsupported prompt content and invalid replay cursors. The preview remains opt-in.
+
+### Fire tools
+
+- Upgrade the bundled Fire tools to v0.0.3.13. Direct `fgrep` searches report no matches as a normal result and keep zero counts. Use `-E` for alternatives such as `apple|pear` or `-P` for Perl patterns. Shell exit codes are unchanged (#2061).
+
 ## v0.302.74.117
 
 ### Security

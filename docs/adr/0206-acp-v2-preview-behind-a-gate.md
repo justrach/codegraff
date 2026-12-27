@@ -25,7 +25,8 @@ would silently lose turn completion.
   set of writers, so a feature cannot reach one version and miss the other.
 - A v2 prompt is acknowledged before the turn runs. Errors that happen before
   insertion are still JSON-RPC errors; a turn that fails later idles with the
-  custom stop reason `_error` and the message in `_meta["graff/error"]`.
+  standard stop reason `error` and a JSON-RPC error. The message also stays
+  in `_meta["graff/error"]` (updated by [0426](0426-first-request-and-v2-prompt-retries.md)).
 - Message IDs are minted per process (`msg_<role>_<seed>_<n>`). A new ID
   starts when output switches between thought and text, or after a tool event.
 - The draft child-session stream (ADR 0194) is a v1-era proposal and is off in
