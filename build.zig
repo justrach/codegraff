@@ -153,16 +153,16 @@ pub fn build(b: *std.Build) void {
         unit_tests.step.dependOn(&b.addFail("-Dguard-tests needs mmap and mprotect; it is not available on Windows targets").step);
     if (sanitize_thread and windows_target)
         unit_tests.step.dependOn(&b.addFail("-Dsanitize-thread is not available on Windows targets").step);
-    // The standalone grid does not pull the policy-learning engine into release builds.
-    if (!minimal) {
+    if (!minimal) for ([_]struct { name: []const u8, files: []const []const u8 }{
+        .{ .name = "roster_grid.pyz", .files = &.{ "graff-evals/roster_grid.py", "graff-evals/roster_archive.py", "graff-evals/roster_graff.py", "graff-evals/roster_fx.py", "graff-evals/reader_adapters.py", "graff-evals/subagent_split.py" } },
+        .{ .name = "benchmark.pyz", .files = &.{ "benchmarks/graff_benchmark.py", "scripts/eval/mock_model.py" } },
+    }) |app| {
         const pack = b.addSystemCommand(&.{"python3"});
         pack.addFileArg(b.path("scripts/pack-roster-grid.py"));
-        const archive = pack.addOutputFileArg("roster_grid.pyz");
-        for ([_][]const u8{ "roster_grid", "roster_archive", "roster_graff", "roster_fx", "reader_adapters", "subagent_split" }) |name|
-            pack.addFileArg(b.path(b.fmt("graff-evals/{s}.py", .{name})));
-        app_mod.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
-        unit_tests.root_module.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
-    }
+        const archive = pack.addOutputFileArg(app.name);
+        for (app.files) |file| pack.addFileArg(b.path(file));
+        for ([_]*std.Build.Module{ app_mod, unit_tests.root_module }) |mod| mod.addAnonymousImport(app.name, .{ .root_source_file = archive });
+    };
     for ([_]*std.Build.Module{ app_mod, unit_tests.root_module }) |mod| {
         mod.addOptions("build_options", opts);
         if (tui_bundle) |path| mod.addAnonymousImport("graff_tui_bundle", .{ .root_source_file = path });

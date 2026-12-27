@@ -129,8 +129,10 @@ offline and unbundled. To include the pinned kit on Apple Silicon:
 bundle=$(python3 scripts/release_fire.py aarch64-macos) && zig build -Dfire-bundle="$bundle"
 ```
 
-For offline testing with a trusted local native archive, see the
-[Fire benchmarks](benchmarks/README.md#firelang-shell-tools-offline).
+Run `graff benchmark` with Python 3.9+ to measure startup and compare direct Fire
+calls with host commands on synthetic files. It uses a local scripted model,
+not your account. See [benchmarking Graff](benchmarks/README.md#benchmarking-graff)
+for JSON reports, comparisons and testing a local kit.
 
 ### Fullscreen terminal UI
 

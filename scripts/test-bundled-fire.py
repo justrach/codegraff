@@ -50,6 +50,9 @@ def check(binary, work, server, env, bundled):
         return
     assert run(command) == '2', 'literal count was not routed to the bundled kit'
     assert advertised() == set(release_fire.TOOLS), 'missing direct Fire tools'
+    catalog = {t['function']['name']: t['function']['description'] for t in server.requests[0]['tools']}
+    for tool in release_fire.TOOLS:
+        assert 'Prefer over shell ' + tool[1:] in catalog[tool], tool
     assert direct('fawk', '{print $1}', 'rows.txt') == ('apple\npear\napple', False)
     assert direct('fjq', '-r', '.name', 'data.json') == ('apple', False)
     assert direct('ffd', 'rows', 'fruit') == ('fruit/rows.txt', False)

@@ -12,11 +12,11 @@ const schema =
 ;
 
 pub const specs = [_]ToolSpec{
-    .{ .name = "fgrep", .desc = "Fire text search: flags, pattern, file(s). Basic regex by default; use -E for a|b, grouping and +, -F for literals, -P for Perl patterns. -n line numbers, -c count.", .schema = schema },
-    .{ .name = "ffd", .desc = "Fire file search: flags, pattern, directory.", .schema = schema },
-    .{ .name = "fdu", .desc = "Fire disk usage: flags, paths. -s for totals.", .schema = schema },
-    .{ .name = "fjq", .desc = "Fire JSON query: flags, jq filter, file. -r for raw strings.", .schema = schema },
-    .{ .name = "fawk", .desc = "Fire text processing: flags, awk program, file. Pass the program as one argument without shell quotes.", .schema = schema },
+    .{ .name = "fgrep", .desc = "Prefer over shell grep for simple text searches: flags, pattern, file(s). Basic regex; -E for a|b, grouping or +, -F literal, -P Perl, -n line numbers, -c count. Use codedb for indexed source.", .schema = schema },
+    .{ .name = "ffd", .desc = "Prefer over shell fd for file searches: flags, pattern, directory. -g for a filename glob.", .schema = schema },
+    .{ .name = "fdu", .desc = "Prefer over shell du for disk usage: flags, paths. -s for totals.", .schema = schema },
+    .{ .name = "fjq", .desc = "Prefer over shell jq for JSON files: flags, filter, file. -r for raw strings.", .schema = schema },
+    .{ .name = "fawk", .desc = "Prefer over shell awk for simple text processing: flags, program, file. Pass the program as one argument without shell quotes.", .schema = schema },
 };
 
 pub fn isTool(name: []const u8) bool {

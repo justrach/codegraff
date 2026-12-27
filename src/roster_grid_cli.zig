@@ -1,4 +1,4 @@
-//! Launch the embedded roster grid without depending on a source checkout.
+//! Launch the standalone grid and benchmark zipapps without a source checkout.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -65,7 +65,24 @@ fn python(init: std.process.Init, arena: std.mem.Allocator) !?[]const u8 {
     return null;
 }
 
+pub fn benchmark(init: std.process.Init, args: []const []const u8, json: bool) !bool {
+    if (comptime @import("build_options").minimal) std.process.fatal("benchmark needs a full graff build", .{});
+    const policy = @import("no_local_tools.zig");
+    if (policy.enabled or policy.envEnables(init.environ_map.get("GRAFF_NO_LOCAL_TOOLS") orelse ""))
+        std.process.fatal("benchmark needs local tools", .{});
+    const code = launch(init, args, "benchmark.pyz", json) catch |err| switch (err) {
+        error.Python39NotFound => std.process.fatal("benchmark requires Python 3.9 or newer", .{}),
+        else => std.process.fatal("benchmark: {s}", .{@errorName(err)}),
+    };
+    if (code != 0) std.process.exit(code);
+    return true;
+}
+
 pub fn run(init: std.process.Init, args: []const []const u8) !u8 {
+    return launch(init, args, "roster_grid.pyz", false);
+}
+
+fn launch(init: std.process.Init, args: []const []const u8, comptime app: []const u8, json: bool) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
     const interpreter = try python(init, arena) orelse return error.Python39NotFound;
@@ -76,20 +93,21 @@ pub fn run(init: std.process.Init, args: []const []const u8) !u8 {
     const root = if (std.fs.path.isAbsolute(temp)) temp else if (builtin.os.tag == .windows) return error.TemporaryDirectoryNotFound else "/tmp";
     var random: [16]u8 = undefined;
     io.random(&random);
-    const name = try std.fmt.allocPrint(arena, "graff-roster-grid-{s}", .{std.fmt.bytesToHex(random, .lower)});
+    const name = try std.fmt.allocPrint(arena, "graff-" ++ app ++ "-{s}", .{std.fmt.bytesToHex(random, .lower)});
     const dir = try std.fs.path.join(arena, &.{ root, name });
     const permissions: Io.Dir.Permissions = if (builtin.os.tag == .windows) .default_dir else .fromMode(0o700);
     // Exclusive creation avoids following or reusing an attacker-controlled directory.
     try Io.Dir.cwd().createDir(io, dir, permissions);
     defer Io.Dir.cwd().deleteTree(io, dir) catch {};
-    const archive = try std.fs.path.join(arena, &.{ dir, "grid.pyz" });
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = archive, .data = @embedFile("roster_grid.pyz") });
+    const archive = try std.fs.path.join(arena, &.{ dir, app });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = archive, .data = @embedFile(app) });
     const self = try std.process.executablePathAlloc(io, arena);
     defer arena.free(self);
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(arena);
     // Do not resolve the interpreter through a PATH containing the cwd.
     try argv.appendSlice(arena, &.{ interpreter, "-I", "-S", archive, "--graff", self });
+    if (json) try argv.append(arena, "--json");
     try argv.appendSlice(arena, args);
     var child = try std.process.spawn(io, .{ .argv = argv.items, .stdin = .inherit, .stdout = .inherit, .stderr = .inherit });
     const term = try child.wait(io);

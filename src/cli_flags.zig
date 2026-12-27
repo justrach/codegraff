@@ -142,7 +142,7 @@ pub fn inRange(comptime T: type, text: []const u8, min: T, max: T) ?T {
 /// Commands whose own arguments, flags included, pass through unparsed once
 /// the command word is seen (`graff mcp add x -- cmd --flag`,
 /// `graff worktree remove <name> --discard`).
-const passthrough = [_][]const u8{ "mcp", "computer", "learn", "peer", "bot", "keys", "harness-tree", "worktree" };
+const passthrough = [_][]const u8{ "mcp", "computer", "learn", "peer", "bot", "keys", "harness-tree", "worktree", "benchmark" };
 
 pub fn passesThrough(command: []const u8) bool {
     for (passthrough) |c| if (std.mem.eql(u8, c, command)) return true;
