@@ -100,6 +100,38 @@ test "runScript reads a fixture via speculated read_file and prints it" {
     try std.testing.expect(std.mem.indexOf(u8, nested.text, "hello-rlm") != null);
 }
 
+test "Segmenter yields a line only after the newline, then flushes the tail" {
+    const gpa = std.testing.allocator;
+    var seg: @import("spec_ptc.zig").Segmenter = .{};
+    defer seg.deinit(gpa);
+    const none = try seg.feed(gpa, "a = read_file(\"x\")");
+    defer gpa.free(none);
+    try std.testing.expectEqual(@as(usize, 0), none.len);
+    const one = try seg.feed(gpa, "\nb = read_file(\"y\")\n");
+    defer {
+        for (one) |s| gpa.free(s);
+        gpa.free(one);
+    }
+    try std.testing.expectEqual(@as(usize, 2), one.len);
+    try std.testing.expectEqualStrings("a = read_file(\"x\")", one[0]);
+    try std.testing.expectEqualStrings("b = read_file(\"y\")", one[1]);
+}
+
+test "RLM positional read_file windows share the keyword call key" {
+    const ptc = @import("spec_ptc.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const named = (try ptc.extractCall(a, "read_file(path=\"note.txt\", start_line=1, end_line=12)")).?;
+    const window = try ptc.extractCall(a, "x = read_file(\"note.txt\", 1, 12)");
+    try std.testing.expect(window != null);
+    try std.testing.expectEqualStrings(try named.key(a), try window.?.key(a));
+    // A malformed range must not quietly turn into a whole-file read.
+    try std.testing.expect(try ptc.extractCall(a, "read_file(\"note.txt\", true, 12)") == null);
+    try std.testing.expect(try ptc.extractCall(a, "read_file(\"note.txt\", 1, \"12\")") == null);
+    try std.testing.expect(try ptc.extractCall(a, "bash(\"cmd\", 1, 12)") == null);
+}
+
 test "runScript saves a bound result with write_file(path, name) for the shell" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;

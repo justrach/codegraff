@@ -144,6 +144,8 @@ fn skipResult(self: *Agent, call: ToolCall) ExecResult {
 pub fn takeOutput(self: *Agent, call: ToolCall, output: ToolOutput, handle_threshold: usize, handle_target: tool_handle.Target) !ExecResult {
     if (!self.sub) if (output.pending_shell_job_id) |jid| self.pending_turn_shell_jobs.add(jid);
     self.read_miss.noteOutput(call.name, call.input, output.text, output.is_error);
+    if (!self.sub and std.mem.eql(u8, call.name, "rlm"))
+        @import("rlm_read_lesson.zig").observe(self, output);
     // Only the owner publishes the newly useful continuation schema, after the
     // batch joins. Ephemeral spawns leave the catalog's stable prefix alone.
     const fold = @import("native_fold.zig");

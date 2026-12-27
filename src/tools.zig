@@ -88,6 +88,7 @@ pub const json_args = @import("json_args.zig");
 
 pub const ToolOutput = struct {
     journal_op: u32 = 0, // acknowledged when the owner collects the result
+    read_lesson: @import("rlm_read_lesson.zig").Evidence = .none,
     not_started: bool = false, // explicit refusal before dispatch
     text: []u8 = &.{}, // gpa-owned
     background_agent_id: ?u32 = null, // native spawn receipt; never parse a display label for a job id

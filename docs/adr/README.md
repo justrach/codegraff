@@ -442,6 +442,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0422](0422-look-at-the-page.md) | Give page-building workers the renderer and design skill, and have the page audit name contrast, font, clipping and structure defects. |
 | [0425](0425-bash-on-linux.md) | Run model commands in bash on Linux when it is installed, name the shell in the tool description, refuse brace expansion in the read-only gate, and find servers through `/proc` instead of `lsof`. |
 | [0426](0426-first-request-and-v2-prompt-retries.md) | The first request counts MCP restore time from enqueue. A keyed ACP v2 retry reuses the inserted message instead of starting another turn. |
+| [0427](0427-verified-rlm-read-corrections.md) | A verified RLM read correction can teach a fixed syntax hint without retaining arguments or results. |
 
 ## When to write one
 

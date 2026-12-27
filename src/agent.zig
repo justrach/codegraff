@@ -69,9 +69,8 @@ pub const Agent = struct {
     arena: Allocator,
     async_tools_armed: bool = false,
     async_tools: ?*@import("agent_async_tools.zig").State = null,
-    /// #124: per-turn parse garbage (SSE envelopes, isStreamEnd) lives here and
-    /// is reset each request() so the root session arena stays bounded. Null on
-    /// subagents/one-shots (scratchAlloc() falls back to arena).
+    /// #124: per-request parse scratch. Null on subagents and one-shots,
+    /// which fall back to the session arena.
     scratch_arena: ?*std.heap.ArenaAllocator = null,
     /// Optional allocator for a temporary request transaction. compact() points
     /// this at its arena so failed summaries do not leak message rewrites or
@@ -126,6 +125,7 @@ pub const Agent = struct {
     lsp_registry: @import("lsp_config.zig").Registry = .{},
     tools_used: trace.ToolSink = .{}, // external tool calls this agent made (per turn for the root)
     tool_calls_this_turn: u64 = 0,
+    read_lesson: @import("rlm_read_lesson.zig").Tracker = .{},
     read_miss: @import("read_miss.zig").Tracker = .{}, // #1116: same-prefix / incrementing read_file misses
     tool_repeat: @import("tool_repeat.zig").Tracker = .{}, // #1706: identical batches in a row end the turn
     health: @import("task_health.zig").State = .{},

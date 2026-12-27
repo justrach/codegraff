@@ -10,6 +10,13 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.119
+
+### RLM file reads
+
+- `read_file(path, start_line, end_line)` accepts inclusive integer bounds in RLM scripts. A valid positional range no longer stops the rest of the batch (#2065).
+- An incomplete positional range now shows the expected syntax. If the next request successfully corrects it, Graff can save a fixed syntax hint in the project's learned playbook. The hint contains no file names, arguments or results.
+
 ## v0.302.74.118
 
 ### First request

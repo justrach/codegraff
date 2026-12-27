@@ -47,6 +47,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.yielded = null;
     if (!self.sub) self.pending_turn_shell_jobs.reset();
     self.read_miss.reset();
+    self.read_lesson = .{};
     const deferred_notice = @import("session_recovery.zig").beginTurn(self);
     defer if (deferred_notice) |notice| {
         self.health.gaps.notice = notice;

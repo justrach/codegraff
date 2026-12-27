@@ -123,6 +123,7 @@ pub fn runScript(ctx: ToolCtx, code: []const u8) !ToolOutput {
     var printed: std.ArrayList(u8) = .empty;
     defer printed.deinit(ctx.gpa);
 
+    var evidence: @import("rlm_read_lesson.zig").Evidence = .none;
     var barrier = false;
     for (stmts) |stmt| {
         if (!barrier and try order.leading(arena, stmt) == null) {
@@ -131,12 +132,14 @@ pub fn runScript(ctx: ToolCtx, code: []const u8) !ToolOutput {
             while (old.next()) |out| ctx.gpa.free(out.text);
             claimed.clearRetainingCapacity();
         }
-        if (try evalStmt(ctx, arena, stmt, binds.items, &claimed, &printed, &binds)) |err| {
+        if (try evalStmt(ctx, arena, stmt, binds.items, &claimed, &printed, &binds, &evidence)) |err| {
             return err;
         }
     }
-    if (printed.items.len == 0) return .{ .text = try ctx.gpa.dupe(u8, "(rlm: script produced no print())") };
-    return .{ .text = try printed.toOwnedSlice(ctx.gpa) };
+    return .{
+        .text = if (printed.items.len == 0) try ctx.gpa.dupe(u8, "(rlm: script produced no print())") else try printed.toOwnedSlice(ctx.gpa),
+        .read_lesson = evidence,
+    };
 }
 
 fn speculate(ctx: ToolCtx, arena: Allocator, calls: []const spec_ptc.Call, claimed: *std.StringHashMap(ToolOutput)) !void {
@@ -312,6 +315,7 @@ fn evalStmt(
     claimed: *std.StringHashMap(ToolOutput),
     printed: *std.ArrayList(u8),
     bind_out: *std.ArrayList(Binding),
+    evidence: *@import("rlm_read_lesson.zig").Evidence,
 ) !?ToolOutput {
     // ADR 0240: an each() with no name to bind prints its result.
     const trimmed = std.mem.trim(u8, stmt, " \t");
@@ -330,7 +334,7 @@ fn evalStmt(
         .ok => return null,
         .fail => |e| return .{ .text = e, .is_error = true },
     }
-    const call = try spec_ptc.extractCallBound(arena, stmt, binds);
+    const call = try spec_ptc.extractChecked(arena, stmt, binds, evidence);
     if (call) |c| {
         const key = try c.key(arena);
         const cached = claimed.get(key);
@@ -342,6 +346,11 @@ fn evalStmt(
         } else try echoText(ctx, printed, maybeSlim(arena, out.text)); // ADR 0240: an unbound call prints its result
         return null;
     }
+    if (evidence.* == .missing_end) return .{
+        .text = try ctx.gpa.dupe(u8, "rlm: incomplete read_file range. " ++ @import("rlm_read_lesson.zig").hint),
+        .is_error = true,
+        .read_lesson = evidence.*,
+    };
     if (printArgs(stmt)) |inner| {
         var status: ?ToolOutput = null;
         const text = try renderPrint(ctx, arena, inner, binds, claimed, &status);
