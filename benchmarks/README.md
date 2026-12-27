@@ -34,6 +34,39 @@ and what both mean for an engineering budget is
 - macOS for `memory.py` (it uses BSD `/usr/bin/time -l`).
 - Python 3.
 
+## Benchmarking Graff
+
+```sh
+graff benchmark
+graff benchmark --rounds 12 --json > before.json
+# After changing builds on the same machine:
+graff benchmark --rounds 12 --compare before.json
+```
+
+The full CLI embeds a benchmark requiring Python 3.9+, not a source checkout.
+It creates a temporary home, synthetic data and a scripted model on an ephemeral
+loopback port. It does not send prompts to a provider. Each startup sample is a
+new process: `fresh` has an empty home and `warm` reuses it. Neither flushes the
+OS disk cache. The two times are spawn to first parsed request and spawn to exit
+for a short, tool-free answer.
+
+The task runs fixed calls in sequence, once through the host shell and once
+through direct Fire tools. Pair order alternates after two warmups. `Task (wall)`
+includes a fresh process, the entire scripted conversation and shutdown. Tool
+medians use Graff's whole-millisecond events. A zero is below the timer's
+resolution, not an infinite speedup. Each answer must also reach the next
+request intact. Result bytes exclude arguments, schema and transcript overhead;
+the 4-byte token approximation is not provider usage. This measures execution,
+not how often a live model would choose each tool.
+
+Comparisons use installed POSIX tools (`grep`, `fd`, `du`, `jq`, `awk`); missing
+pairs are omitted. Windows only reports startup. An unbundled build or an
+existing `GRAFF_FIRE_TOOLS` setting gives host-only results. For a bundled build
+from a Graff shell, use `env -u GRAFF_FIRE_TOOLS ./zig-out/bin/graff benchmark`
+to test the binary's own verified kit rather than inheriting an override.
+Compare the same build mode, platform, tool set and workload. JSON reports
+contain samples and medians; `--compare` adds signed changes from the baseline.
+
 ## Firelang shell tools (offline)
 
 Use a trusted **native** [Fire tools kit](https://github.com/justrach/firelang/tree/main/examples/tools)

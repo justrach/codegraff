@@ -10,6 +10,14 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.120
+
+### Offline benchmark
+
+- Run `graff benchmark` to measure startup and scripted tool tasks without an API key. Save a report with `--json` and compare a later run with `--compare FILE`. The full CLI needs Python 3.9 or newer for this command.
+- Bundled Fire tools now describe when to use them instead of a shell command.
+- Includes the RLM file-range fix and verified syntax hints from v0.302.74.119 (#2065).
+
 ## v0.302.74.119
 
 ### RLM file reads

@@ -84,6 +84,8 @@ pub const usage_text =
     \\  graff update --beta [--check]   install the newest beta for the next launch
     \\  graff title <prompt>            print the AI tab-title for a prompt (test title styles)
     \\  graff changelog                  release history (what's new in each version)
+    \\  graff benchmark [--json]         offline startup, tool and task timings (Python 3.9+)
+    \\                                   --rounds N for pairs, --compare FILE for an earlier JSON report
     \\
     \\flags:
     \\  --model <name|provider/model>

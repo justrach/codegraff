@@ -45,6 +45,7 @@ pub const commands = [_]Command{
     .{ .name = "repl", .kind = .subcommand },
     .{ .name = "tui", .kind = .subcommand_unless_print },
     .{ .name = "changelog", .kind = .subcommand_unless_print },
+    .{ .name = "benchmark", .kind = .subcommand_unless_print, .available = !build_options.minimal },
     .{ .name = "worktree", .kind = .subcommand },
     .{ .name = "harness-tree", .kind = .subcommand },
     .{ .name = "extensions", .kind = .subcommand },

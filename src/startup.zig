@@ -270,6 +270,7 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
         try hw.interface.flush();
         return true;
     }
+    if (flags.is_subcommand and std.mem.eql(u8, flags.positionals.items[0], "benchmark")) return @import("roster_grid_cli.zig").benchmark(init, flags.positionals.items[1..], main_mod.json_mode);
     if (flags.oneshot_prompt == null and flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "tui"))
         std.process.fatal("use graff tui [arguments]: put tui before its flags", .{});
     router_config.load(io, arena) catch |err|

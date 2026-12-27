@@ -31,6 +31,8 @@ const cases = [_]Case{
     .{ .argv = "doctor --json", .positionals = &.{"doctor"}, .want = .{ .command = "doctor" } },
     .{ .argv = "logout chatgpt", .positionals = &.{ "logout", "chatgpt" }, .want = .{ .command = "logout" } },
     .{ .argv = "changelog", .positionals = &.{"changelog"}, .want = .{ .command = "changelog" } },
+    .{ .argv = "benchmark --json", .positionals = &.{ "benchmark", "--json" }, .want = .{ .command = "benchmark" } },
+    .{ .argv = "-p benchmark", .positionals = &.{"benchmark"}, .print = true, .want = .prompt },
     // -p always means a prompt, even a one-word one.
     .{ .argv = "-p status", .positionals = &.{"status"}, .print = true, .want = .prompt },
     .{ .argv = "-p updte", .positionals = &.{"updte"}, .print = true, .want = .prompt },
