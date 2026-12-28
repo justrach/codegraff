@@ -67,6 +67,18 @@ maxToolCalls, maxModelCalls, dedupeToolCalls, args }`.
 Also exported: `MODELS` and `PROVIDERS`. `Harness` and `HarnessOptions` remain
 deprecated aliases of `Graff` and `GraffOptions`.
 
+## DeepSeek Coding Plan
+
+Run `graff login` with your subscribed account, then select
+`model: "codegraff/deepseek-v4.1-flash-1214"` in the native SDK. Leave client
+tags enabled and `GRAFF_HOST_APP` unset so the SDK can identify itself.
+
+The [$100 monthly plan](https://codegraff.com/coding-plan#deepseek) shares up to
+2.4B tokens across the SDK and app: 2,052M cached input, 228M uncached input
+and 120M output. The provider measures cache hits. Each request must fit all
+three remaining limits; there is no paid overflow. Without a plan, regular
+pay-as-you-go rates apply.
+
 ## Runtime controls and cancellation
 
 Turns and acknowledged controls are serialized per session, so overlapping calls

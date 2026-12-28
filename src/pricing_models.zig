@@ -135,6 +135,7 @@ pub const rows = [_]ModelInfo{
     // with the anthropic rows above)
     .{ .provider = "codegraff", .name = "claude-opus-4.8", .context = 1_000_000 },
     .{ .provider = "codegraff", .name = "claude-sonnet-4.6", .context = 1_000_000 },
+    .{ .provider = "codegraff", .name = "deepseek-v4.1-flash-1214", .context = 1_040_000, .supports_reasoning = true },
     .{ .provider = "codegraff", .name = "deepseek-v4-pro", .context = 1_000_000 },
     .{ .provider = "codegraff", .name = "deepseek-v4-flash", .context = 1_000_000 },
     .{ .provider = "codegraff", .name = "minimax-m3", .context = 1_000_000 },

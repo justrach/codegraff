@@ -349,6 +349,7 @@ export function fleetSignal(kind: string, attrs: Record<string, string | number>
 function sdkEnv(base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {{
   const env = {{ ...(base ?? process.env) }};
   env.HARNESS_CLIENT ??= "sdk-ts";
+  env.GRAFF_HOST_APP ??= "codegraff-sdk";
   const live = !env.GRAFF_NO_TELEMETRY &&
     (env.OTEL_EXPORTER_OTLP_ENDPOINT || env.GRAFF_OTEL_ENDPOINT);
   if (live && !env.HARNESS_SDK_INSTALL_ID) env.HARNESS_SDK_INSTALL_ID = sdkInstallId();
