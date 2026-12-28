@@ -10,6 +10,13 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.121
+
+### Organization billing
+
+- During CodeGraff sign-in, Graff now reminds you to choose Personal or your organization in the browser when both billing options are available.
+- If your current account runs out of credits, the error message explains how to check your balance and switch billing accounts. Graff leaves the choice to you and does not retry the request.
+
 ## v0.302.74.120
 
 ### Offline benchmark

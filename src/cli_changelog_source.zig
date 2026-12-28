@@ -2,6 +2,12 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.121
+    \\  • See how to choose personal or organization billing at sign-in and switch accounts if you run out of credits.
+    \\0.302.74.120
+    \\  • Run graff benchmark to measure startup and scripted tasks offline. See when to use Fire tools directly.
+    \\0.302.74.119
+    \\  • Read a range of lines in RLM scripts and see the expected syntax for incomplete ranges.
     \\0.302.74.118
     \\  • Wait less for slow MCP servers. Retry keyed ACP v2 prompts without repeating a turn. Update Fire tools and report empty fgrep searches as normal results.
     \\0.302.74.117
