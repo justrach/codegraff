@@ -75,7 +75,7 @@ pub fn refreshMcp(self: *Agent) bool {
     if (self.sub) return false;
     const registry = self.registry orelse return false;
     if (!registry.catalog_dirty.swap(false, .acq_rel)) return false;
-    invalidateRootTools(self);
+    if (!@import("catalog_deltas.zig").defersRebuild(self)) invalidateRootTools(self);
     return true;
 }
 

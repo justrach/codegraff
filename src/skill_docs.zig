@@ -179,6 +179,10 @@ pub fn scanAll(io: Io, arena: Allocator) []const Skill {
     return collect(io, arena, g_home).items;
 }
 
+pub fn scanCurrent(io: Io, arena: Allocator, lean: bool) []const Skill {
+    return if (lean) projectSkills(io, arena, "") else scan(io, arena, g_home);
+}
+
 fn scan(io: Io, arena: Allocator, home: ?[]const u8) []const Skill {
     var list = collect(io, arena, home);
     applyDisabled(io, arena, &list);
@@ -312,9 +316,13 @@ pub fn promptCatalog(arena: Allocator, list: []const Skill) []const u8 {
     }.lessThan);
     var aw: Io.Writer.Allocating = .init(arena);
     aw.writer.writeAll("# Skills\nName + trigger only. `skill name=` loads the body. `skill` with no name re-lists, including any added this session.\n") catch return "";
+    const omit_desc = @import("skill_deltas.zig").omit_descriptions;
     for (order) |i| {
         const sk = list[i];
-        aw.writer.print("- {s} ({s}): {s}\n", .{ sk.name, sk.source.label(), util.utf8Prefix(sk.desc, desc_cap) }) catch return "";
+        if (omit_desc)
+            aw.writer.print("- {s} ({s})\n", .{ sk.name, sk.source.label() }) catch return ""
+        else
+            aw.writer.print("- {s} ({s}): {s}\n", .{ sk.name, sk.source.label(), util.utf8Prefix(sk.desc, desc_cap) }) catch return "";
     }
     return @import("context_limits.zig").applySectionAlloc(arena, "skill catalog", aw.writer.buffered(), @import("context_limits.zig").skill_catalog_bytes, "call `skill` with no name for the full list");
 }
@@ -343,9 +351,14 @@ pub fn render(gpa: Allocator, io: Io, sk: Skill) ![]u8 {
     errdefer aw.deinit();
     try aw.writer.print("# skill: {s} ({s})\n\n", .{ sk.name, sk.source.label() });
     try aw.writer.writeAll(util.utf8Prefix(body, body_cap));
-    if (body.len > body_cap)
-        try aw.writer.print("\n\n[body truncated at {d} KB — read the rest from {s}]", .{ body_cap / 1024, sk.path });
-    if (sk.dir.len > 0) {
+    const hide_path = @import("skill_deltas.zig").pathless_host and sk.source != .project;
+    if (body.len > body_cap) {
+        if (hide_path)
+            try aw.writer.print("\n\n[body truncated at {d} KB]", .{body_cap / 1024})
+        else
+            try aw.writer.print("\n\n[body truncated at {d} KB — read the rest from {s}]", .{ body_cap / 1024, sk.path });
+    }
+    if (sk.dir.len > 0 and !hide_path) {
         @import("skill_read_roots.zig").remember(io, sk.dir);
         try aw.writer.print("\n\n[this skill lives in {s}/ — read anything it references from there with read_file]", .{sk.dir});
     }

@@ -82,6 +82,9 @@ pub fn resetConversationSteering(root: *Agent) void {
     @import("rlm_spec.zig").resetBindsSession(root.io);
     @import("python_repl.zig").resetSession(root.io);
     @import("native_fold.zig").resetSession();
+    @import("async_compact.zig").cancelAndJoin(root);
+    @import("catalog_deltas.zig").reset();
+    @import("skill_deltas.zig").reset();
     root.invalidateRootTools();
     @import("subagent_ledger.zig").reset(root.gpa); // #753: handles belong to the conversation
 }

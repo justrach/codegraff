@@ -141,7 +141,12 @@ pub fn writeResponsesInput(self: *Agent, s: *std.json.Stringify, from: usize) !v
 }
 
 const Replay = struct {
-    seen: std.StringHashMapUnmanaged(void) = .empty,
+    seen: std.StringHashMapUnmanaged(u64) = .empty,
+
+    fn toolFp(arena: Allocator, tool: Value) u64 {
+        const bytes = std.json.Stringify.valueAlloc(arena, tool, .{}) catch return 0;
+        return std.hash.Wyhash.hash(0x6164, bytes);
+    }
 
     pub fn filter(self: *Replay, arena: Allocator, m: Value, preserve: bool) !?Value {
         if (!isItem(m)) return m;
@@ -150,7 +155,12 @@ const Replay = struct {
         var kept = std.json.Array.init(arena);
         for (tools.array.items) |tool| {
             const name = toolName(tool);
-            if (name.len != 0 and (try self.seen.getOrPut(arena, name)).found_existing) continue;
+            const fp = toolFp(arena, tool);
+            if (name.len != 0) {
+                const gop = try self.seen.getOrPut(arena, name);
+                if (gop.found_existing and gop.value_ptr.* == fp) continue;
+                gop.value_ptr.* = fp;
+            }
             if (!preserve) try kept.append(tool);
         }
         if (preserve or kept.items.len == tools.array.items.len) return m;
@@ -161,21 +171,34 @@ const Replay = struct {
     }
 };
 
-fn announced(arena: Allocator, messages: []const Value, name: []const u8) bool {
-    for (messages) |m| if (isItem(m)) {
+/// True when the latest announcement of `name` matches `want_json` byte-for-byte.
+fn announcedCurrent(arena: Allocator, messages: []const Value, name: []const u8, want_json: []const u8) bool {
+    var i = messages.len;
+    while (i != 0) {
+        i -= 1;
+        const m = messages[i];
+        if (!isItem(m)) continue;
         if (m.object.get("tools")) |list| if (list == .array) {
-            for (list.array.items) |t| if (std.mem.eql(u8, toolName(t), name)) return true;
+            var j = list.array.items.len;
+            while (j != 0) {
+                j -= 1;
+                const t = list.array.items[j];
+                if (!std.mem.eql(u8, toolName(t), name)) continue;
+                const got = std.json.Stringify.valueAlloc(arena, t, .{}) catch return false;
+                return std.mem.eql(u8, got, want_json);
+            }
         };
         // A chat announcement carries one definition per line.
         const c = m.object.get("content") orelse continue;
         if (c != .string) continue;
-        var lines = std.mem.splitScalar(u8, c.string, '\n');
+        var lines = std.mem.splitBackwardsScalar(u8, c.string, '\n');
         while (lines.next()) |line| {
             if (!std.mem.startsWith(u8, line, "{")) continue;
             const t = std.json.parseFromSliceLeaky(Value, arena, line, .{}) catch continue;
-            if (std.mem.eql(u8, toolName(t), name)) return true;
+            if (!std.mem.eql(u8, toolName(t), name)) continue;
+            return std.mem.eql(u8, line, want_json);
         }
-    };
+    }
     return false;
 }
 
@@ -200,7 +223,8 @@ fn inTail(tail: []const Value, name: []const u8) bool {
     return false;
 }
 
-/// Before a request: announce each loaded tool the history does not carry yet.
+/// Before a request: announce each loaded tool whose latest definition is not
+/// yet in history (including tools updated by `notifications/tools/list_changed`).
 /// On any other route, remove the announcements instead. Other wires do not
 /// know them, and there the catalog tail carries the loaded tools.
 pub fn sync(self: *Agent) void {
@@ -209,7 +233,10 @@ pub fn sync(self: *Agent) void {
     const arena = self.messageMutationAlloc();
     const tail = tailEntries(self, arena) catch return;
     var fresh = std.json.Array.init(arena);
-    for (tail) |t| if (!announced(arena, self.messages.items, toolName(t))) fresh.append(t) catch return;
+    for (tail) |t| {
+        const want = std.json.Stringify.valueAlloc(arena, t, .{}) catch return;
+        if (!announcedCurrent(arena, self.messages.items, toolName(t), want)) fresh.append(t) catch return;
+    }
     if (fresh.items.len == 0) return;
     const item = announcement(arena, self.provider, fresh) catch return;
     self.messages.append(item) catch {};

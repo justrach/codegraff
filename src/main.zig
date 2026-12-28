@@ -588,7 +588,7 @@ test { // ── Unit tests (`zig build test`): pull in tests from imported modu
     _ = .{ @import("goal_flow.zig"), @import("shell_identity.zig") };
     _ = .{ @import("goal_todo.zig"), @import("todo_cancel.zig") };
     _ = @import("goal_pacing.zig");
-    _ = .{ @import("turn_idle.zig"), @import("agent_board_store.zig"), @import("agent_board.zig"), @import("acp_idle.zig"), @import("presence_record.zig") };
+    _ = .{ @import("turn_idle.zig"), @import("agent_board_store.zig"), @import("agent_board.zig"), @import("acp_idle.zig"), @import("presence_record.zig"), @import("async_compact.zig"), @import("async_compact_parse.zig"), @import("async_compact_tests.zig"), @import("catalog_deltas.zig"), @import("catalog_deltas_tests.zig"), @import("skill_deltas.zig") };
     _ = .{ @import("acp_agents.zig"), @import("repo_context_tests.zig"), @import("session_select.zig"), @import("worker_roster.zig") };
     _ = .{ @import("subagent_activity.zig"), @import("subagent_steer.zig"), @import("subagent_interactive.zig"), @import("subagent_recovery.zig"), @import("subagent_retained.zig"), @import("subagent_resume.zig"), @import("subagent_history.zig"), @import("subagent_history_copy.zig"), @import("subagent_history_tests.zig"), @import("subagent_run_tests.zig"), @import("subagent_plan_ladder_tests.zig"), @import("subagent_pin_note_tests.zig"), @import("workflow_synthesis.zig"), @import("subagent_readonly.zig"), @import("subagent_handback.zig"), @import("subagent_failure.zig") };
     _ = .{ @import("acp_agent_activity.zig"), @import("acp_subagent_live.zig"), @import("acp_subagent_reason_tests.zig"), @import("subagent_reason.zig"), @import("acp_line_writer.zig"), @import("acp_early.zig") };

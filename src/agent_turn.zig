@@ -148,6 +148,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
         defer @import("agent_length_cutoff.zig").discardEmptyReply(self, root, reply_start);
         const done = try length.step(self, root);
         @import("compaction_notice.zig").afterReply(self, reply_start); // a server compaction in this reply
+        if (done == null) @import("async_compact.zig").maybeStart(self);
         if (done == null) if (self.tool_repeat.stopText()) |stop| { // #1706: every wire's tool batch lands here
             try self.say("{s}\n", .{stop});
             _ = @import("tool_call_repair.zig").endsTurn(self, stop);
@@ -194,6 +195,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
                         @import("turn_lifecycle.zig").phase(self, .settling);
                     }
                 }
+                @import("async_compact.zig").maybeStart(self);
                 settleFinal(self);
                 return review_deadline.finish(text);
             }

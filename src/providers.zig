@@ -90,6 +90,7 @@ pub fn applyProviderInner(root: *Agent, arena: Allocator, p: Provider, persist: 
     // ADR 0256: attempt_completion's description follows the model family.
     const gemini = @import("gemini_turns.zig");
     if (gemini.family(root.provider.model) != gemini.family(p.model)) root.invalidateRootTools();
+    if (!same_selection) @import("async_compact.zig").invalidate(root);
     @import("jev_tool.zig").updateProvider(root, p);
     if (same_format and p.kind == .responses) _ = @import("codex_tool_search.zig").sanitizeForProvider(root);
     if (root.reasoning == .none and !@import("effort_route.zig").supportsOff(p.id, p.model)) {

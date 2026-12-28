@@ -29,6 +29,7 @@ pub fn handleRemove(io: Io, gpa: Allocator, arena: Allocator, name: []const u8, 
         if (!std.mem.eql(u8, sk.name, name)) continue;
         if (skills_companions.saveSkillSetting(io, gpa, name, false)) {
             _ = skill_docs.reload(io, arena);
+            @import("skill_deltas.zig").noteManualChange();
             try out.print("{s}✓ {s} disabled{s} — the skill tool no longer serves it; it leaves the startup catalog next session\n", .{ style.green, name, style.reset });
         } else {
             try out.print("{s}could not write {s} — {s} is still active{s}\n", .{ style.yellow, policy.settings_path, name, style.reset });
@@ -46,6 +47,7 @@ pub fn handleAdd(io: Io, gpa: Allocator, arena: Allocator, name: []const u8, out
         if (!std.mem.eql(u8, sk.name, name)) continue;
         if (skills_companions.saveSkillSetting(io, gpa, sk.name, true)) {
             _ = skill_docs.reload(io, arena);
+            @import("skill_deltas.zig").noteManualChange();
             try out.print("{s}✓ {s} enabled{s} — loadable with the skill tool now\n", .{ style.green, sk.name, style.reset });
         } else {
             try out.print("{s}could not write {s} — {s} stays disabled{s}\n", .{ style.yellow, policy.settings_path, sk.name, style.reset });

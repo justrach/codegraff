@@ -221,6 +221,10 @@ pub fn parse(init: std.process.Init) !Flags {
                     const ab = @import("agent_board.zig");
                     ab.enabled = true;
                     ab.cli_set = true;
+                } else if (std.mem.eql(u8, name, "--async-compact")) {
+                    const ac = @import("async_compact.zig");
+                    ac.enabled = true;
+                    ac.cli_set = true;
                 } else if (std.mem.eql(u8, name, "--rlm")) {
                     @import("rlm.zig").setFromCli(true); // ADR 0022: default RLM; last flag wins vs --old
                 } else if (std.mem.eql(u8, name, "--old")) {

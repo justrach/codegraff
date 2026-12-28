@@ -10,6 +10,19 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.123
+
+### Preemptive background compaction
+
+- Add opt-in, root-only `--async-compact` (`GRAFF_ASYNC_COMPACT=1` or `.harness/settings.json` `"async_compaction": true`; trigger percent via `GRAFF_ASYNC_COMPACT_PCT` / `"async_compaction_pct"`, default 85% of `compactAt`, clamped 50–98).
+- Prepare compaction off the foreground path from an isolated snapshot across Responses (`/responses/compact` and stateless in-stream SSE), Anthropic Claude (cache-preserving fork omitting tail `cache_control`), OpenAI Chat (cache-preserving fork keeping session reasoning effort), xAI Responses, and Google Interactions, adopting atomically with concurrent delta turns preserved.
+
+### Cache-friendly catalog and skill deltas
+
+- Freeze `load_tool_schemas`'s listing after the first root request under `g_stable_catalog`, delivering mid-session MCP `notifications/tools/list_changed` updates, deferred joins, namespace withdrawals, and unchanged restores as compact `<context key="mcp/catalog_delta">` notices instead of rewriting `tools`.
+- Evict modified or removed cached schemas via `mcp_schema_gate.evict`, re-announce updated definitions on `additional_tools` routes, deliver live skill additions/edits as budgeted `<context key="core/skills_delta">` notices without mutating `skill_docs.g_skills`, and fold live inventories on compaction.
+- Add opt-in `GRAFF_OMIT_SKILL_DESCRIPTIONS` (`"omit_skill_descriptions": true`) and `GRAFF_PATHLESS_HOST_SKILLS` (`"pathless_host_skills": true`), plus `GRAFF_CATALOG_DELTAS=0` and `GRAFF_SKILL_CATALOG_DELTAS=0` opt-outs.
+
 ## v0.302.74.122
 
 ### Startup and MCP cold start

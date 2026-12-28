@@ -61,6 +61,7 @@ pub const table = [_]Flag{
     .{ .name = "--no-local-tools" },
     .{ .name = "--clock-sleep" },
     .{ .name = "--agent-board" },
+    .{ .name = "--async-compact" },
     .{ .name = "--rlm" },
     .{ .name = "--old", .aliases = &.{"--no-rlm"} },
     .{ .name = "--orchestrator", .arg = .inline_optional },

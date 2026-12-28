@@ -214,7 +214,7 @@ pub fn buildBody(self: *Agent, tools_in: ?[]const u8, force_tool: bool, stream: 
             var session_key: [96]u8 = undefined; // #1284: OpenRouter's sticky session + Anthropic breakpoint
             try @import("openrouter_cache.zig").write(&s, self.provider.id, self.provider.model, http_headers.requestCacheKey(self.io, self.label, self, self.provider, &session_key), @import("cache_ttl.zig").control(self));
             // Provider-specific thinking controls and reasoning effort.
-            const chat_compact = self.compaction_request and !self.server_compaction_request and !@import("compact_mix.zig").synthSessionEffort();
+            const chat_compact = self.compaction_request and !self.server_compaction_request and !@import("compact_mix.zig").synthSessionEffort() and !@import("async_compact.zig").keepPrefixEffort();
             try @import("zai_wire.zig").writeChatExtras(&s, self.provider.id, self.provider.model, self.sendReasoningEffort(), @import("effort_route.zig").chatCompactionOrWireEffort(self.provider.id, self.provider.model, @tagName(effective_reasoning), chat_compact));
             // --output-schema: structured outputs (xAI docs' response_format).
             // A provider that rejected json_schema (#543, deepseek) degrades

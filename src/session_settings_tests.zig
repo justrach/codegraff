@@ -70,6 +70,12 @@ const knobs = [_]Knob{
     .{ .name = "GRAFF_JOB_IDLE_STOP_MINS", .value = "0" },
     .{ .name = "GRAFF_HEARTBEAT_SECS", .value = "600" },
     .{ .name = "GRAFF_ORCHESTRATOR", .value = "auto" },
+    .{ .name = "GRAFF_ASYNC_COMPACT", .value = "1" },
+    .{ .name = "GRAFF_ASYNC_COMPACT_PCT", .value = "75" },
+    .{ .name = "GRAFF_CATALOG_DELTAS", .value = "1" },
+    .{ .name = "GRAFF_SKILL_CATALOG_DELTAS", .value = "1" },
+    .{ .name = "GRAFF_OMIT_SKILL_DESCRIPTIONS", .value = "1" },
+    .{ .name = "GRAFF_PATHLESS_HOST_SKILLS", .value = "1" },
 };
 
 /// A stand-in for the process environment that records which names were asked
@@ -130,6 +136,18 @@ const Saved = struct {
     orch_mode: @import("orchestrator_mode.zig").Mode,
     orch_cli: bool,
     orch_env: bool,
+    async_compact: bool,
+    async_compact_cli: bool,
+    async_compact_env: bool,
+    async_compact_pct_env: bool,
+    async_compact_pct: u8,
+    catalog_deltas: bool,
+    skill_deltas: bool,
+    skill_deltas_env: bool,
+    omit_skill_desc: bool,
+    omit_skill_env: bool,
+    pathless_host: bool,
+    pathless_env: bool,
 
     fn capture() Saved {
         return .{
@@ -169,6 +187,18 @@ const Saved = struct {
             .orch_mode = @import("orchestrator_mode.zig").g_mode,
             .orch_cli = @import("orchestrator_mode.zig").cli_set,
             .orch_env = @import("orchestrator_mode.zig").env_set,
+            .async_compact = @import("async_compact.zig").enabled,
+            .async_compact_cli = @import("async_compact.zig").cli_set,
+            .async_compact_env = @import("async_compact.zig").env_set,
+            .async_compact_pct_env = @import("async_compact.zig").pct_env_set,
+            .async_compact_pct = @import("async_compact.zig").trigger_pct,
+            .catalog_deltas = @import("catalog_deltas.zig").enabled,
+            .skill_deltas = @import("skill_deltas.zig").deltas_enabled,
+            .skill_deltas_env = @import("skill_deltas.zig").deltas_env_set,
+            .omit_skill_desc = @import("skill_deltas.zig").omit_descriptions,
+            .omit_skill_env = @import("skill_deltas.zig").omit_env_set,
+            .pathless_host = @import("skill_deltas.zig").pathless_host,
+            .pathless_env = @import("skill_deltas.zig").pathless_env_set,
         };
     }
 
@@ -210,6 +240,18 @@ const Saved = struct {
         @import("orchestrator_mode.zig").g_mode = s.orch_mode;
         @import("orchestrator_mode.zig").cli_set = s.orch_cli;
         @import("orchestrator_mode.zig").env_set = s.orch_env;
+        @import("async_compact.zig").enabled = s.async_compact;
+        @import("async_compact.zig").cli_set = s.async_compact_cli;
+        @import("async_compact.zig").env_set = s.async_compact_env;
+        @import("async_compact.zig").pct_env_set = s.async_compact_pct_env;
+        @import("async_compact.zig").trigger_pct = s.async_compact_pct;
+        @import("catalog_deltas.zig").enabled = s.catalog_deltas;
+        @import("skill_deltas.zig").deltas_enabled = s.skill_deltas;
+        @import("skill_deltas.zig").deltas_env_set = s.skill_deltas_env;
+        @import("skill_deltas.zig").omit_descriptions = s.omit_skill_desc;
+        @import("skill_deltas.zig").omit_env_set = s.omit_skill_env;
+        @import("skill_deltas.zig").pathless_host = s.pathless_host;
+        @import("skill_deltas.zig").pathless_env_set = s.pathless_env;
     }
 };
 

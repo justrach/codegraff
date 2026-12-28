@@ -498,6 +498,7 @@ pub fn autocompactForRequest(self: *Agent, recovery_meter: u64, server_arm: bool
         return compactBeforeRequest(self, self.provider.nearContextLimit(recovery_meter));
     }
     if (pruneIf(self, true)) return;
+    if (@import("async_compact.zig").tryAdopt(self)) return;
     // No blob yet: the server compacts in-stream at the same threshold, so
     // trust it at the ordinary compactAt line; a forced pass (server-side on
     // first-party routes, see serverOnly) is reserved for genuinely near the

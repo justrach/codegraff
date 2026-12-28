@@ -144,9 +144,8 @@ pub fn buildSystemPrompt(
     if (!lean) {
         skill_docs.g_skills = skill_docs.load(io, arena, fleet.g_home);
         const skill_catalog = skill_docs.promptCatalog(arena, skill_docs.g_skills);
-        if (skill_catalog.len > 0) {
-            sys_normal = try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ sys_normal, skill_catalog });
-        }
+        if (skill_catalog.len > 0) sys_normal = try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ sys_normal, skill_catalog });
+        @import("skill_deltas.zig").noteBaked(io, skill_docs.g_skills, fleet.g_home, false, skill_catalog);
         for (skill_docs.g_skills) |sk| if (sk.source == .project) {
             skill_docs.g_workspace_skills = true;
         };
@@ -157,7 +156,9 @@ pub fn buildSystemPrompt(
         if (local.len > 0) {
             skill_docs.g_skills = local;
             skill_docs.g_workspace_skills = true;
-            sys_normal = try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ sys_normal, skill_docs.promptCatalog(arena, local) });
+            const local_cat = skill_docs.promptCatalog(arena, local);
+            sys_normal = try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ sys_normal, local_cat });
+            @import("skill_deltas.zig").noteBaked(io, local, fleet.g_home, true, local_cat);
         }
     }
     // Workspace-varying segments (AGENTS.md, repo_map, --append-system-prompt)

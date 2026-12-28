@@ -445,6 +445,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0427](0427-verified-rlm-read-corrections.md) | A verified RLM read correction can teach a fixed syntax hint without retaining arguments or results. |
 | [0428](0428-real-home-startup-optimizations.md) | Resolve `extensions.worktreeConfig` and `branch.<name>.graff-base` in-process, reuse merged MCP config and stream-parse foreign configs, defer presence/claim sweeping off the critical path, overlap `repo_map` prewarm with boot, trim skill/fleet allocations, clone the prewarmed HTTP CA bundle into the shared WSS bundle, and replace 5ms console-drainer exit polling with an Io.Event. |
 | [0429](0429-agent-board-mcp-cold-start-and-fire-tools.md) | Shard MCP tool-list cache entries, reuse the prewarmed HTTP CA bundle, skip legacy discovery probes, dial shared MCP brokers directly over Unix sockets with per-wake arenas, remove the always-on peer messaging / Accord stack in favor of opt-in `agent_board`, and keep read-only Fire tools available and auto-approved across plan mode, Orchestrator Phase 1, `--lean`, subagents, and inherited verified bundles. |
+| [0430](0430-async-compaction-and-catalog-deltas.md) | Add opt-in root-only preemptive background compaction preserving prefix caches across provider wires, and deliver mid-session MCP tool/namespace and skill updates as cache-friendly `<context>` deltas with opt-in `omit_skill_descriptions` and `pathless_host_skills` modes. |
 
 ## When to write one
 

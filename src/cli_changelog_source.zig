@@ -2,6 +2,8 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.123
+    \\  • Add opt-in root-only background compaction (--async-compact) preserving prompt caches across providers, and deliver mid-session MCP tool/namespace and skill updates as cache-friendly context deltas (plus opt-in compact/pathless skill modes).
     \\0.302.74.122
     \\  • Faster real-HOME startup and MCP cold starts. Replace always-on peer messaging with opt-in --agent-board. Keep read-only Fire tools (fgrep, ffd, fdu, fjq) available and auto-approved in plan mode, --lean, subagents, and inherited verified bundles.
     \\0.302.74.121
