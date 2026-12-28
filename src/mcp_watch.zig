@@ -81,7 +81,11 @@ fn load(reg: *mcp.Registry, project_path: []const u8) mcp_config.Merged {
 
 /// The session connected its configured servers: from here, new ones join.
 pub fn arm(reg: *mcp.Registry, project_path: []const u8) void {
-    const merged = load(reg, project_path);
+    armWithMerged(reg, project_path, load(reg, project_path));
+}
+
+/// Same as `arm`, reusing a config already loaded by the caller.
+pub fn armWithMerged(reg: *mcp.Registry, project_path: []const u8, merged: mcp_config.Merged) void {
     var hashes: std.ArrayList(u64) = .empty;
     defer hashes.deinit(alloc);
     var it = merged.servers.iterator();
@@ -183,4 +187,29 @@ test "agents polling at once: one sees the change, one starts each new name" {
     try std.testing.expectEqual(@as(u32, 1), stamps.load(.monotonic));
     try std.testing.expectEqual(@as(u32, 3), starts.load(.monotonic));
     try std.testing.expect(isKnown(std.testing.io, "beta"));
+}
+
+test "armWithMerged seeds known servers and picks up additions on poll" {
+    if (@import("builtin").os.tag == .windows) return;
+    const io = std.testing.io;
+    resetForTest(io);
+    defer resetForTest(io);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPath(io, &buf)];
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pbuf, "{s}/mcp.json", .{dir});
+    try tmp.dir.writeFile(io, .{ .sub_path = "mcp.json", .data = "{\"mcpServers\":{\"seed\":{\"command\":\"/bin/false\"}}}" });
+    var reg = mcp.Registry.empty(std.testing.allocator, io);
+    defer reg.deinit();
+    const merged = mcp_config.load(io, arena_state.allocator(), Io.Dir.cwd(), path, null, "", false);
+    armWithMerged(&reg, path, merged);
+    try std.testing.expect(isKnown(io, "seed"));
+    try std.testing.expect(!poll(&reg));
+    try tmp.dir.writeFile(io, .{ .sub_path = "mcp.json", .data = "{\"mcpServers\":{\"seed\":{\"command\":\"/bin/false\"},\"added\":{\"command\":\"/bin/false\"}}}" });
+    _ = poll(&reg);
+    try std.testing.expect(isKnown(io, "added"));
 }

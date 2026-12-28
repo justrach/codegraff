@@ -107,7 +107,7 @@ test "prompt trim (default): each section is sent compressed with its hard requi
         "Permission to publish is not disclosure approval",         "then get explicit approval",
         "returns a sanitized draft",                                "Redact the exact payload before each write",
         "never retry an unconfirmed create",                        "Never publish secrets, even with approval",
-        "peer_message action=handoff transfers it",                 "Search open and closed issues first",
+        "agent_board action=handoff transfers it",                  "Search open and closed issues first",
         "add new evidence to a match",                              "reopen its canonical issue for an unresolved recurrence",
         "instead of filing a duplicate",                            "a comment alone does not complete that",
         "If the search fails, keep the report local",               "Never reopen a rejected, withdrawn or out-of-scope issue",

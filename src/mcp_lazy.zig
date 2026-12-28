@@ -33,6 +33,19 @@ pub const Spec = struct {
 };
 
 pub fn stdioSpec(io: Io, gpa: Allocator, a: Allocator, cfg: ObjectMap) !Spec {
+    var spec = try rawStdioSpec(gpa, a, cfg);
+    // `"shared": true`: run through the per-machine broker (mcp_share.zig).
+    const share = @import("mcp_share.zig");
+    if (share.wantsShared(cfg)) {
+        errdefer if (spec.env) |m| m.deinit();
+        const key = share.keyFor(cfg);
+        spec.argv = try share.attachArgv(a, try std.process.executablePathAlloc(io, a), try a.dupe(u8, &key), spec.argv);
+    }
+    return spec;
+}
+
+/// Build the raw command argv/env/cwd without wrapping in `graff mcp attach`.
+pub fn rawStdioSpec(gpa: Allocator, a: Allocator, cfg: ObjectMap) !Spec {
     const command_v = cfg.get("command") orelse return error.BadMcpConfig;
     if (command_v != .string) return error.BadMcpConfig;
     var argv: std.ArrayList([]const u8) = .empty;
@@ -45,12 +58,6 @@ pub fn stdioSpec(io: Io, gpa: Allocator, a: Allocator, cfg: ObjectMap) !Spec {
         }
     }
     var spec: Spec = .{ .argv = argv.items };
-    // `"shared": true`: run through the per-machine broker (mcp_share.zig).
-    const share = @import("mcp_share.zig");
-    if (share.wantsShared(cfg)) {
-        const key = share.keyFor(cfg);
-        spec.argv = try share.attachArgv(a, try std.process.executablePathAlloc(io, a), try a.dupe(u8, &key), argv.items);
-    }
     if (cfg.get("cwd")) |cwd| {
         if (cwd != .string or cwd.string.len == 0) return error.BadMcpConfig;
         spec.cwd = cwd.string;
@@ -112,11 +119,25 @@ pub fn cloneMap(a: Allocator, m: ObjectMap) Allocator.Error!ObjectMap {
     return out;
 }
 
+pub const DormantEntry = struct { server: *mcp_rpc.Server, tools: Value };
+pub const DormantLookup = struct {
+    dormant: ?DormantEntry = null,
+    era: mcp_rpc.Era = .unknown,
+    looked_up: bool = false,
+};
+
 /// A dormant server built from a cached catalog, or null when this entry must
 /// start now (not stdio, opted out, or never listed before).
-pub fn dormantFromCache(io: Io, a: Allocator, home: []const u8, name: []const u8, cfg: ObjectMap) !?struct { server: *mcp_rpc.Server, tools: Value } {
-    if (!wantsLazy(cfg)) return null;
-    const hit = mcp_cache.lookupAnyAge(io, a, home, mcp_cache.keyFor(a, cfg)) orelse return null;
+pub fn dormantFromCache(io: Io, a: Allocator, home: []const u8, name: []const u8, cfg: ObjectMap) !?DormantEntry {
+    return (try dormantFromCacheWithEra(io, a, home, name, cfg)).dormant;
+}
+
+/// Same as `dormantFromCache`, returning the cached `era` hint and whether the
+/// cache was consulted so callers skip a redundant second disk read on miss.
+pub fn dormantFromCacheWithEra(io: Io, a: Allocator, home: []const u8, name: []const u8, cfg: ObjectMap) !DormantLookup {
+    if (!wantsLazy(cfg)) return .{};
+    const looked = mcp_cache.lookupAnyAgeWithEra(io, a, home, mcp_cache.keyFor(a, cfg));
+    const hit = looked.hit orelse return .{ .era = looked.era, .looked_up = true };
     const server = try a.create(mcp_rpc.Server);
     server.* = .{
         .name = name,
@@ -125,7 +146,7 @@ pub fn dormantFromCache(io: Io, a: Allocator, home: []const u8, name: []const u8
         .protocol_version = try a.dupe(u8, hit.protocol_version),
         .initialized = false,
     };
-    return .{ .server = server, .tools = hit.tools };
+    return .{ .dormant = .{ .server = server, .tools = hit.tools }, .era = looked.era, .looked_up = true };
 }
 
 /// Spawn and handshake a dormant server before its first request. On failure
@@ -139,15 +160,47 @@ pub fn wake(reg: anytype, server: *mcp_rpc.Server) !void {
 }
 
 fn wakeInner(reg: anytype, server: *mcp_rpc.Server) !void {
+    const mcp_stream = @import("mcp_stream.zig");
+    const mcp_share = @import("mcp_share.zig");
     const dormant = server.transport.dormant;
     const cfg = dormant.cfg;
-    const a = reg.arena();
-    const spec = try stdioSpec(reg.io, reg.gpa, a, cfg);
-    defer if (spec.env) |m| m.deinit();
-    server.transport = try reg.spawnStdio(a, spec.argv, spec.env, spec.cwd);
-    server.transport.stdio.relaunch = dormant;
+    // Per-wake arena: speculative background wakes must never touch `reg.arena()`.
+    const wa = try mcp_stream.createWakeArena(reg.gpa);
+    var owned_by_transport = false;
+    errdefer if (!owned_by_transport) {
+        var slot: ?*mcp_stream.WakeArena = wa;
+        mcp_stream.freeWakeArena(&slot);
+    };
+    const a = wa.arena.allocator();
+    // Scope `spec.env` inside this block so `deinit()` runs before the
+    // transport-teardown `errdefer` below can free `wa`.
+    {
+        const spec = try rawStdioSpec(reg.gpa, a, cfg);
+        defer if (spec.env) |m| m.deinit();
+        if (mcp_share.connectShared(reg.io, a, reg.home, cfg, spec.argv, spec.env, spec.cwd)) |stream| {
+            var sock = mcp_stream.open(reg.io, a, stream) catch |err| {
+                stream.close(reg.io);
+                return err;
+            };
+            sock.relaunch = dormant;
+            sock.wake_arena = wa;
+            server.transport = .{ .socket = sock };
+        } else {
+            server.transport = try reg.spawnStdio(a, spec.argv, spec.env, spec.cwd);
+            server.transport.stdio.relaunch = dormant;
+            server.transport.stdio.wake_arena = wa;
+        }
+    }
+    owned_by_transport = true;
     errdefer {
-        mcp_stdio.stopChild(reg.io, &server.transport.stdio.child);
+        switch (server.transport) {
+            .stdio => |*s| {
+                mcp_stdio.stopChild(reg.io, &s.child);
+                mcp_stream.freeWakeArena(&s.wake_arena);
+            },
+            .socket => |*s| mcp_stream.close(reg.io, s),
+            else => {},
+        }
         server.transport = .{ .dormant = dormant };
         server.initialized = false;
     }

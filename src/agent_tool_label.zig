@@ -55,11 +55,10 @@ fn namedDetailField(name: []const u8, input: std.json.Value) ?[]const u8 {
     if (@import("python_repl.zig").isTool(name)) return "code";
     if (std.mem.eql(u8, name, "subagent")) return "description";
     if (std.mem.eql(u8, name, "imagegen")) return "prompt";
-    if (std.mem.eql(u8, name, "peer_message")) {
-        if (stringField(input, "action")) |act| {
-            if (act.len > 0 and !std.mem.eql(u8, act, "send")) return "action";
-        }
-        return "text";
+    if (std.mem.eql(u8, name, "agent_board")) {
+        if (stringField(input, "subject")) |s| if (s.len > 0) return "subject";
+        if (stringField(input, "query")) |q| if (q.len > 0) return "query";
+        return "action";
     }
     if (std.mem.eql(u8, name, "workspace")) {
         if (stringField(input, "path")) |p| if (p.len > 0) return "path";

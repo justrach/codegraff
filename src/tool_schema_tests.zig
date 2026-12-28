@@ -363,7 +363,28 @@ test "isMetaName: every orchestrator-handled meta tool, and nothing else" {
     try std.testing.expect(!schema.isMetaName("codedb"));
     // Every meta name must be a real root spec: a meta tool nothing advertises
     // is dead dispatch, and a meta name with no spec is unreachable.
+    const board = @import("agent_board.zig");
+    const saved_board = board.enabled;
+    defer board.enabled = saved_board;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
     for (schema.meta_names) |name| {
+        if (std.mem.eql(u8, name, board.tool_name)) {
+            board.enabled = false;
+            var found_off = false;
+            for (try schema.effectiveRootSpecs(a)) |t| if (std.mem.eql(u8, t.name, name)) {
+                found_off = true;
+            };
+            try std.testing.expect(!found_off);
+            board.enabled = true;
+            var found_on = false;
+            for (try schema.effectiveRootSpecs(a)) |t| if (std.mem.eql(u8, t.name, name)) {
+                found_on = true;
+            };
+            try std.testing.expect(found_on);
+            continue;
+        }
         var found = false;
         for (schema.root_specs) |t| if (std.mem.eql(u8, t.name, name)) {
             found = true;

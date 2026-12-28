@@ -205,7 +205,7 @@ test "yield_turn (#1531): stops without verifier, completion, or pause approval 
     const handoff = try call(arena, "yield_turn", "{\"message\":\"Stopping this turn; attach the screenshot to your next prompt.\"}");
     const saved_max = @import("main.zig").max_tool_calls;
     defer @import("main.zig").max_tool_calls = saved_max;
-    const idle = @import("peer_idle.zig");
+    const idle = @import("turn_idle.zig");
     const was_suppressed = idle.idleWakeSuppressed();
     const was_waiting = idle.waitingForInput();
     defer {

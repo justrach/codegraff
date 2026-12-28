@@ -108,6 +108,8 @@ pub const Registry = struct {
     task_arenas: []std.heap.ArenaAllocator = &.{},
     /// Unjoined startServer futures from a deferred --yolo boot.
     pending_starts: []mcp_boot.PendingStart = &.{},
+    /// Speculative background wake futures (`mcp_wake.zig`), joined on deinit.
+    pending_wakes: std.ArrayList(Io.Future(void)) = .empty,
     /// Set by `deinit` so a start pausing before its retry stops pausing
     /// (mcp_start.Ctx.abort). Heap-owned; created with the first start.
     retry_abort: ?*Io.Event = null,
@@ -305,7 +307,8 @@ pub const Registry = struct {
         if ((command_v == null) == (url_v == null)) return error.BadMcpConfig;
         const mcp_lazy = @import("mcp_lazy.zig");
         const nanocua_command = @import("nanocua_turn.zig").bundledCommand(reg, a, name, cfg);
-        if (reg.lazy_stdio) if (try mcp_lazy.dormantFromCache(reg.io, a, reg.home, name, cfg)) |d| {
+        const dormant_res: mcp_lazy.DormantLookup = if (reg.lazy_stdio) try mcp_lazy.dormantFromCacheWithEra(reg.io, a, reg.home, name, cfg) else .{};
+        if (dormant_res.dormant) |d| {
             const tools_before = tools.items.len;
             errdefer tools.shrinkRetainingCapacity(tools_before);
             try @import("mcp_pages.zig").appendTools(a, tools, servers.items.len, d.server, d.tools);
@@ -313,7 +316,7 @@ pub const Registry = struct {
             try servers.append(a, d.server);
             if (reg.show_diagnostics) std.debug.print("  [mcp:{s}] ready — {d} tool(s), starts on first use\n", .{ name, d.tools.array.items.len });
             return;
-        };
+        }
 
         const server = try a.create(Server);
         // Hoisted out of the `else` branch below (rather than local to it)
@@ -354,12 +357,17 @@ pub const Registry = struct {
                     .oauth_home = if (!has_authorization and reg.home.len != 0) try a.dupe(u8, reg.home) else null,
                 } },
             };
+            @import("http_warm.zig").seedClientCa(&server.transport.http.client, reg.gpa, reg.io);
         } else {
-            const spec = try mcp_lazy.stdioSpec(reg.io, reg.gpa, a, cfg);
+            const spec = try mcp_lazy.rawStdioSpec(reg.gpa, a, cfg);
             try stdio_argv.appendSlice(a, spec.argv);
             stdio_env_map = spec.env;
             stdio_cwd = spec.cwd;
-            server.* = .{ .name = name, .transport = try spawnStdio(reg, a, stdio_argv.items, stdio_env_map, stdio_cwd) };
+            const transport: @import("mcp_rpc.zig").Transport = if (@import("mcp_share.zig").connectShared(reg.io, a, reg.home, cfg, stdio_argv.items, stdio_env_map, stdio_cwd)) |stream|
+                .{ .socket = try @import("mcp_stream.zig").open(reg.io, a, stream) }
+            else
+                try spawnStdio(reg, a, stdio_argv.items, stdio_env_map, stdio_cwd);
+            server.* = .{ .name = name, .transport = transport };
         }
 
         server.nanocua_command = nanocua_command;
@@ -377,8 +385,10 @@ pub const Registry = struct {
         // 2025-11-25 session on first tools/call. Live stdio still handshakes.
         const cache_key = mcp_cache.keyFor(a, cfg);
         const now_ms = util.unixMs(reg.io);
-        const looked = if (server.transport == .http)
+        const looked: mcp_cache.Lookup = if (server.transport == .http)
             mcp_cache.lookupAnyAgeWithEra(reg.io, a, reg.home, cache_key)
+        else if (dormant_res.looked_up)
+            .{ .era = dormant_res.era }
         else
             mcp_cache.lookup(reg.io, a, reg.home, cache_key, now_ms);
         const era_hint = looked.era;
@@ -398,8 +408,8 @@ pub const Registry = struct {
             const listed = switch (server.transport) {
                 .dormant => unreachable, // only built above, from a cache hit
                 .http => try mcp_rpc.connectHttp(server, a, a, era_hint),
-                .stdio => stdio_listed: {
-                    if (!reg.stdio_probe) break :stdio_listed try mcp_rpc.connectStdio(server, a, a, reg.io);
+                .stdio, .socket => stdio_listed: {
+                    if (!reg.stdio_probe or era_hint == .legacy) break :stdio_listed try mcp_rpc.connectStdio(server, a, a, reg.io);
                     switch (try mcp_rpc.probeStdioResilient(server, a, reg.io)) {
                         .modern => break :stdio_listed try mcp_rpc.finishModernStdio(server, a, a, reg.io),
                         .legacy => |reason| {
@@ -408,8 +418,12 @@ pub const Registry = struct {
                         },
                         .closed => {
                             server.probe_fallback = .server_exited;
-                            if (reg.spawn_watch) |w| w.forget(); // before the child is reaped
-                            mcp_stdio.stopChild(reg.io, &server.transport.stdio.child);
+                            if (server.transport == .socket) {
+                                @import("mcp_stream.zig").close(reg.io, &server.transport.socket);
+                            } else {
+                                if (reg.spawn_watch) |w| w.forget(); // before the child is reaped
+                                mcp_stdio.stopChild(reg.io, &server.transport.stdio.child);
+                            }
                             server.transport = try spawnStdio(reg, a, stdio_argv.items, stdio_env_map, stdio_cwd);
                             break :stdio_listed try mcp_rpc.connectStdio(server, a, a, reg.io);
                         },
@@ -423,7 +437,7 @@ pub const Registry = struct {
             break :blk all.tools;
         };
         try @import("mcp_pages.zig").appendTools(a, tools, server_index, server, tools_v);
-        if (server.transport == .stdio) server.transport.stdio.relaunch = .{ .cfg = try mcp_lazy.cloneMap(a, cfg) }; // ADR 0270
+        if (@import("mcp_stream.zig").isLocal(server.transport)) @import("mcp_stream.zig").setRelaunch(&server.transport, .{ .cfg = try mcp_lazy.cloneMap(a, cfg) }); // ADR 0270
         mcp_rpc.bindNotes(server);
         @import("mcp_pages.zig").listen(server, a); // modern stdio: ask for tools/list_changed
         try servers.append(a, server);
@@ -449,6 +463,7 @@ pub const Registry = struct {
     pub fn deinit(reg: *Registry) void {
         if (reg.retry_abort) |event| event.set(reg.io); // exit does not wait out a retry pause
         _ = mcp_boot.joinPending(reg);
+        @import("mcp_wake.zig").joinPending(reg);
         if (reg.retry_abort) |event| reg.gpa.destroy(event);
         reg.retry_abort = null;
         const budget: mcp_teardown.Budget = .init(reg.io, mcp_teardown.teardown_grace);

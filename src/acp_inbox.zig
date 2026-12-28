@@ -402,11 +402,9 @@ pub const Inbox = struct {
     }
 
     fn tickPump(self: *Inbox) void {
-        const accord = @import("presence_accord.zig");
         while (true) {
             var n: u32 = 0;
             while (n < 4) : (n += 1) {
-                if (accord.takePing()) break;
                 self.io.sleep(.fromMilliseconds(50), .awake) catch return;
                 if (self.eof.load(.monotonic)) return;
             }

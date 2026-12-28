@@ -10,6 +10,23 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.122
+
+### Startup and MCP cold start
+
+- Resolve `extensions.worktreeConfig` and `branch.<name>.graff-base` in-process, reuse merged MCP config, defer stale presence/claim sweeping off the critical path, overlap `repo_map` prewarm with boot, clone the prewarmed HTTP CA bundle into shared WSS/MCP clients, and replace 5 ms console-drainer exit polling with an event wait.
+- Shard MCP tool-list cache entries per server, skip redundant cache reads and legacy `server/discover` probes, dial shared stdio MCP brokers directly over Unix sockets with stepped backoff and a 600 s idle TTL, and isolate speculative background wakes in per-wake arenas.
+
+### Opt-in `agent_board`
+
+- Remove the always-on legacy peer messaging stack (`peer_message`, `daddy`, Accord listeners, `/tell`, `/daddy`, `/peek`, and `graff peer`) while keeping lightweight worktree collision detection and repository-scoped artifact claims.
+- Add opt-in, pull-only `agent_board` (`--agent-board`, `GRAFF_AGENT_BOARD=1`, or `.harness/settings.json` `"agent_board": true`) backed by a `flock`-guarded JSONL store under the repository's common `.graff/board` directory. Subscribed updates surface as advisory notices on active turns without waking idle sessions.
+
+### Direct Fire tools
+
+- Keep read-only direct Fire tools (`fgrep`, `ffd`, `fdu`, `fjq`) available and advertised in plan mode, Orchestrator Phase 1, `--lean` one-shots, subagents, and child `graff` processes that inherit the verified `GRAFF_FIRE_TOOLS` directory (`fawk` stays limited to unrestricted root sessions).
+- Auto-approve in-cwd read-only Fire calls directly from their structured `args` array (rejecting `--pre` on `fgrep` and `-x`/`--exec`/`--exec-batch` on `ffd`) so regex alternation and quoted patterns run without shell-parsing ambiguity.
+
 ## v0.302.74.121
 
 ### Organization billing

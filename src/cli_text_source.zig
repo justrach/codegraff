@@ -116,6 +116,7 @@ pub const usage_text =
     \\  --context-limit name=N          cap a named prefix: skill_catalog_bytes|mcp_schema_bytes|agents_md_bytes
     \\  --no-autocommit                 with -w, don't auto-commit each turn (default on; land work with `graff worktree merge`)
     \\  --clock-sleep                   advertise the root-only clock_sleep tool (GRAFF_CLOCK_SLEEP=1)
+    \\  --agent-board                   advertise the shared agent_board tool (GRAFF_AGENT_BOARD=1)
     \\  --yolo           skip all permission prompts for the session
     \\  --rlm            advertise the rlm REPL (default; persistent binds, subagent(), llm_query, mid-stream spec-ptc; GRAFF_RLM=1)
     \\  --old, --no-rlm  restore the pre-rlm structured-only catalog (GRAFF_OLD=1 or GRAFF_RLM=0)

@@ -155,7 +155,7 @@ pub const full_prompt =
     \\
     \\
     \\Publication work on a claimed branch, issue, commit, or PR is owned by
-    \\one live session — acknowledge a handoff with peer_message action=handoff;
+    \\one live session — acknowledge a handoff with agent_board action=handoff;
     \\polling for a missing PR does not transfer it.
     \\
     \\When making git commits on behalf of the user, commit as the USER's own git

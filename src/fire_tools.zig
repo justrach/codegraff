@@ -13,11 +13,18 @@ pub fn directory() ?[]const u8 {
     return verified_dir;
 }
 
+/// Test hook to exercise direct Fire catalog/gate logic without disk bundles.
+pub fn setTestDir(dir: ?[]const u8) ?[]const u8 {
+    if (!builtin.is_test) unreachable;
+    const prev = verified_dir;
+    verified_dir = dir;
+    return prev;
+}
+
 /// Run before the sanitized child environment becomes shared and immutable.
 pub fn configure(io: Io, gpa: Allocator, arena: Allocator, env: *std.process.Environ.Map) void {
     verified_dir = null;
     if (comptime !@import("build_options").bundled_fire) return;
-    if (env.get(variable) != null) return;
     if (builtin.os.tag == .macos) {
         // The pinned macOS kits require macOS 13 or newer.
         var buf: [64]u8 = undefined;
@@ -26,7 +33,21 @@ pub fn configure(io: Io, gpa: Allocator, arena: Allocator, env: *std.process.Env
         if (major < 13) return;
     }
     const home = @import("keys_cli.zig").homeEnv(env) orelse return;
-    const kit = @import("fire_install.zig").materialize(io, gpa, arena, home, @embedFile("graff_fire_bundle")) catch return;
+    const bundle = @embedFile("graff_fire_bundle");
+    const fire_install = @import("fire_install.zig");
+    if (env.get(variable)) |existing| {
+        const expected = fire_install.expectedPath(io, arena, home, bundle) orelse return;
+        // Canonicalize existing (e.g. /var vs /private/var) without creating anything.
+        var ex_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const ex_canon = if (std.fs.path.isAbsolute(existing))
+            ex_buf[0..(Io.Dir.realPathFileAbsolute(io, existing, &ex_buf) catch return)]
+        else
+            return;
+        // Inheriting our exact verified kit keeps Fire active in child graff
+        // processes; any other value (0, /explicit) remains an opt-out.
+        if (!eq(u8, ex_canon, expected)) return;
+    }
+    const kit = fire_install.materialize(io, gpa, arena, home, bundle) catch return;
     env.put(variable, kit) catch return;
     verified_dir = kit;
 }

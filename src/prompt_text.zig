@@ -163,7 +163,7 @@ pub const claim_ownership_note =
     \\
     \\
     \\Publication work on a claimed branch, issue, commit, or PR is owned by
-    \\one live session — acknowledge a handoff with peer_message action=handoff;
+    \\one live session — acknowledge a handoff with agent_board action=handoff;
     \\polling for a missing PR does not transfer it.
 ;
 

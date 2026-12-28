@@ -224,50 +224,38 @@ fn loadDir(io: Io, arena: Allocator, list: *std.ArrayList(Skill), dir_path: []co
     var it = dir.iterate();
     while (it.next(io) catch null) |entry| switch (entry.kind) {
         .file => {
-            if (!std.mem.endsWith(u8, entry.name, ".md")) continue;
-            // A bare SKILL.md directly in the skills dir has no name of its own.
-            if (std.ascii.eqlIgnoreCase(entry.name, "SKILL.md")) continue;
-            const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, entry.name }) catch continue;
-            mergeFile(io, arena, list, dir_path, path, entry.name[0 .. entry.name.len - ".md".len], source);
+            if (!std.mem.endsWith(u8, entry.name, ".md") or std.ascii.eqlIgnoreCase(entry.name, "SKILL.md")) continue;
+            mergeFromDir(io, arena, list, dir, dir_path, entry.name, entry.name[0 .. entry.name.len - ".md".len], source, false);
         },
-        // A symlinked skill directory is common when skills are shared between
-        // checkouts; the SKILL.md read below decides whether it's really one.
         .directory, .sym_link => {
-            const skill_dir = std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, entry.name }) catch continue;
-            const path = std.fmt.allocPrint(arena, "{s}/SKILL.md", .{skill_dir}) catch continue;
-            mergeFile(io, arena, list, skill_dir, path, entry.name, source);
+            var rel_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const rel = std.fmt.bufPrint(&rel_buf, "{s}/SKILL.md", .{entry.name}) catch continue;
+            mergeFromDir(io, arena, list, dir, dir_path, rel, entry.name, source, true);
         },
         else => {},
     };
 }
 
-fn mergeFile(io: Io, arena: Allocator, list: *std.ArrayList(Skill), dir_path: []const u8, path: []const u8, raw_name: []const u8, source: Source) void {
-    // Prefix only: name + description for the prompt. The body stays on disk
-    // until `skill name=` / render, same as ADR 0007 and OpenCode's catalog.
-    const data = readHead(io, arena, path) orelse return;
-    // raw_name points into the directory iterator's buffer, which the next
-    // entry overwrites — the parsed skill has to own it.
-    const fallback = arena.dupe(u8, raw_name) catch return;
-    const p = parseDoc(fallback, data);
-    if (p.body.len == 0) return; // an empty playbook is not a skill
-    insert(arena, list, .{
-        .name = p.name,
-        .desc = p.desc,
-        .body = "",
-        .dir = dir_path,
-        .path = path,
-        .source = source,
-    });
+fn mergeFromDir(io: Io, arena: Allocator, list: *std.ArrayList(Skill), dir: Io.Dir, dir_path: []const u8, rel: []const u8, raw_name: []const u8, source: Source, is_subdir: bool) void {
+    var buf: [head_cap]u8 = undefined;
+    const data = dir.readFile(io, rel, &buf) catch return;
+    const p = parseDoc(raw_name, data);
+    if (p.body.len == 0) return;
+    const name = arena.dupe(u8, p.name) catch return;
+    const desc = arena.dupe(u8, p.desc) catch return;
+    const skill_dir = if (is_subdir) (std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, raw_name }) catch return) else dir_path;
+    const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, rel }) catch return;
+    insert(arena, list, .{ .name = name, .desc = desc, .body = "", .dir = skill_dir, .path = path, .source = source });
 }
 
-/// The first `head_cap` bytes of a SKILL.md, never the whole file. The
-/// catalog used `readFileAlloc(.limited(head_cap))`, which fails with
-/// StreamTooLong at the cap instead of truncating, so every playbook over
-/// 8 KB silently vanished from the catalog and `skill <name>` could not load
-/// it (#730). A truncating read keeps the catalog cheap and the skill present.
-fn readHead(io: Io, arena: Allocator, path: []const u8) ?[]const u8 {
-    const buf = arena.alloc(u8, head_cap) catch return null;
-    return Io.Dir.cwd().readFile(io, path, buf) catch null;
+fn mergeFile(io: Io, arena: Allocator, list: *std.ArrayList(Skill), dir_path: []const u8, path: []const u8, raw_name: []const u8, source: Source) void {
+    var buf: [head_cap]u8 = undefined;
+    const data = Io.Dir.cwd().readFile(io, path, &buf) catch return;
+    const p = parseDoc(raw_name, data);
+    if (p.body.len == 0) return;
+    const name = arena.dupe(u8, p.name) catch return;
+    const desc = arena.dupe(u8, p.desc) catch return;
+    insert(arena, list, .{ .name = name, .desc = desc, .body = "", .dir = dir_path, .path = path, .source = source });
 }
 
 /// Append, or replace the same-named skill from a lower tier.

@@ -2,6 +2,8 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.122
+    \\  • Faster real-HOME startup and MCP cold starts. Replace always-on peer messaging with opt-in --agent-board. Keep read-only Fire tools (fgrep, ffd, fdu, fjq) available and auto-approved in plan mode, --lean, subagents, and inherited verified bundles.
     \\0.302.74.121
     \\  • See how to choose personal or organization billing at sign-in and switch accounts if you run out of credits.
     \\0.302.74.120

@@ -1,50 +1,12 @@
 /-!
-Peer and ACP lifecycle contracts.
+ACP lifecycle contracts.
 
 The Zig and NanoHarness tests exercise concrete delivery. This model captures
-the delivery decisions in `peer_scope.zig`, `peer_idle.zig`, and the
-ACP stream's distinction between a tool starting and finishing. File I/O,
+the ACP stream's distinction between a tool starting and finishing. File I/O,
 string classification, and wire serialization are outside the model.
 -/
 
 namespace Graff.PeerAcp
-
-/-- The decision after a request has been classified as session inspection. -/
-def admitsPeerWrite (explicitReadOnly inferredAuthorization fyi : Bool) : Bool :=
-  !explicitReadOnly && (inferredAuthorization || fyi)
-
-theorem explicit_read_only_blocks_every_peer_write (authorization fyi : Bool) :
-    admitsPeerWrite true authorization fyi = false := rfl
-
-inductive TurnState where
-  | active | idle | settled | yielded
-deriving DecidableEq
-
-inductive Mail where
-  | fyi | room | addressed
-deriving DecidableEq
-
-/-- Normal mail only. Explicit supervisor control uses a separate rule. -/
-def mayWake (turn : TurnState) (mail : Mail) (alreadyExposed : Bool) : Bool :=
-  !alreadyExposed && (match turn, mail with
-    | .idle, .room | .idle, .addressed | .settled, .addressed => true
-    | _, _ => false)
-
-theorem fyi_never_starts_turn (turn : TurnState) (seen : Bool) :
-    mayWake turn .fyi seen = false := by
-  cases turn <;> cases seen <;> rfl
-
-theorem active_turn_preserves_human_authority (mail : Mail) (seen : Bool) :
-    mayWake .active mail seen = false := by
-  cases mail <;> cases seen <;> rfl
-
-theorem settled_task_wakes_for_addressed_mail_only (mail : Mail) (seen : Bool) :
-    mayWake .settled mail seen = true ↔ mail = .addressed ∧ seen = false := by
-  cases mail <;> cases seen <;> decide
-
-theorem yielded_task_waits_for_human (mail : Mail) (seen : Bool) :
-    mayWake .yielded mail seen = false := by
-  cases mail <;> cases seen <;> rfl
 
 inductive StreamEvent where
   | text | toolStart | terminal | other

@@ -498,6 +498,19 @@ fn matches(reg: *const mcp.Registry, s: *const Slot) bool {
     return n > 0 and std.mem.eql(u8, now[0..n], s.cwd[0..s.cwd_len]);
 }
 
+/// Start all post-workspace boot prewarms (companion for `-p`, repo map for
+/// interactive/ACP/JSON sessions; ADR 0337, ADR 0427).
+pub fn startAfterWorkspace(io: Io, gpa: Allocator, environ_map: anytype, flags: args.Flags) void {
+    startCompanion(io, gpa, environ_map, flags);
+    @import("repo_map.zig").startPrewarm(io, gpa, environ_map, flags);
+}
+
+/// Join/stop every unadopted boot prewarm on exit paths.
+pub fn discardAll(io: Io) void {
+    discard(io);
+    @import("repo_map.zig").discardPrewarm(io);
+}
+
 /// Stop, join and tear down a prewarm nobody adopted. No-op when the slot is
 /// empty, so every exit path may call it — and no-op for an attempt `take`
 /// handed to the live registry, which is still running on purpose (ADR 0339).

@@ -16,6 +16,7 @@ const credential_store = @import("credential_store.zig");
 const util = @import("util.zig");
 
 const rel_path = ".codegraff/mcp-list-cache.json";
+const shard_dir = ".codegraff/mcp-cache";
 const default_ttl_ms: u64 = 60 * 60 * 1000;
 const min_ttl_ms: u64 = 60 * 1000;
 const max_ttl_ms: u64 = 24 * 60 * 60 * 1000;
@@ -72,19 +73,23 @@ fn envHash(arena: Allocator, env: std.json.ObjectMap) u64 {
 }
 
 /// Drop one server's cached catalog so its next start lists tools afresh
-/// (`graff mcp reconnect`). Best-effort, under the same lock as `store`.
+/// (`graff mcp reconnect`). Clears the per-server shard and any legacy entry.
 pub fn forget(io: Io, _: Allocator, home: []const u8, key: []const u8) void {
     if (key.len == 0 or home.len == 0) return;
     var tmp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer tmp.deinit();
     const a = tmp.allocator();
+    const sp = shardPath(a, home, key);
+    if (sp.len > 0) Io.Dir.cwd().deleteFile(io, sp) catch {};
     const path = cachePath(a, home);
     if (path.len == 0) return;
+    const data = readFile(io, a, home) orelse return;
+    if (std.mem.indexOfAny(u8, key, "\\\"") == null and std.mem.indexOf(u8, data, key) == null) return;
     const lock_path = std.fmt.allocPrint(a, "{s}.lock", .{path}) catch return;
     const lock = Io.Dir.cwd().createFile(io, lock_path, .{ .truncate = false, .lock = .exclusive }) catch return;
     defer lock.close(io);
-    const data = readFile(io, a, home) orelse return;
-    var root_map = parseRoot(a, data) orelse return;
+    const fresh = readFile(io, a, home) orelse return;
+    var root_map = parseRoot(a, fresh) orelse return;
     const servers = root_map.get("servers") orelse return;
     if (servers != .object) return;
     var servers_map = servers.object;
@@ -101,10 +106,61 @@ fn cachePath(arena: Allocator, home: []const u8) []const u8 {
     return std.fmt.allocPrint(arena, "{s}/" ++ rel_path, .{home}) catch "";
 }
 
-fn readFile(io: Io, arena: Allocator, home: []const u8) ?[]const u8 {
-    const path = cachePath(arena, home);
+fn shardPath(arena: Allocator, home: []const u8, key: []const u8) []const u8 {
+    if (home.len == 0 or key.len == 0) return "";
+    const hash = std.hash.Wyhash.hash(0x6d637063, key);
+    return std.fmt.allocPrint(arena, "{s}/" ++ shard_dir ++ "/{x:0>16}.json", .{ home, hash }) catch "";
+}
+
+fn readPath(io: Io, arena: Allocator, path: []const u8) ?[]const u8 {
     if (path.len == 0) return null;
     return Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(2 * 1024 * 1024)) catch null;
+}
+
+fn readFile(io: Io, arena: Allocator, home: []const u8) ?[]const u8 {
+    return readPath(io, arena, cachePath(arena, home));
+}
+
+/// Extract one server object from a legacy monolithic `mcp-list-cache.json`
+/// without DOM-parsing unrelated entries.
+fn extractLegacyServerEntry(arena: Allocator, data: []const u8, target_key: []const u8) ?std.json.ObjectMap {
+    if (std.mem.indexOfAny(u8, target_key, "\\\"") == null and std.mem.indexOf(u8, data, target_key) == null) return null;
+    var scanner: std.json.Scanner = .initCompleteInput(arena, data);
+    defer scanner.deinit();
+    if ((scanner.next() catch return null) != .object_begin) return null;
+    while (true) {
+        const tok = scanner.peekNextTokenType() catch return null;
+        if (tok == .object_end) return null;
+        if (tok != .string) return null;
+        const key = switch (scanner.nextAlloc(arena, .alloc_if_needed) catch return null) {
+            .string, .allocated_string => |s| s,
+            else => return null,
+        };
+        if (!std.mem.eql(u8, key, "servers")) {
+            scanner.skipValue() catch return null;
+            continue;
+        }
+        if ((scanner.peekNextTokenType() catch return null) != .object_begin) return null;
+        _ = scanner.next() catch return null;
+        while (true) {
+            const ktok = scanner.peekNextTokenType() catch return null;
+            if (ktok == .object_end) return null;
+            if (ktok != .string) return null;
+            const skey = switch (scanner.nextAlloc(arena, .alloc_if_needed) catch return null) {
+                .string, .allocated_string => |s| s,
+                else => return null,
+            };
+            if (!std.mem.eql(u8, skey, target_key)) {
+                scanner.skipValue() catch return null;
+                continue;
+            }
+            const val = Value.jsonParse(arena, &scanner, .{
+                .allocate = .alloc_always,
+                .max_value_len = std.json.default_max_value_len,
+            }) catch return null;
+            return if (val == .object) val.object else null;
+        }
+    }
 }
 
 fn parseRoot(arena: Allocator, data: []const u8) ?std.json.ObjectMap {
@@ -154,24 +210,27 @@ pub fn lookupAnyAgeWithEra(io: Io, arena: Allocator, home: []const u8, key: []co
 
 fn lookupWith(io: Io, arena: Allocator, home: []const u8, key: []const u8, now_ms: i64, any_age: bool) Lookup {
     var out: Lookup = .{};
-    if (key.len == 0) return out;
+    if (key.len == 0 or home.len == 0) return out;
     var tmp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer tmp.deinit();
     const a = tmp.allocator();
-    const data = readFile(io, a, home) orelse return out;
-    if (std.mem.indexOfAny(u8, key, "\\\"") == null and std.mem.indexOf(u8, data, key) == null) return out;
-    const root = parseRoot(a, data) orelse return out;
-    const servers = root.get("servers") orelse return out;
-    if (servers != .object) return out;
-    const entry = servers.object.get(key) orelse return out;
-    if (entry != .object) return out;
-    const era_s = if (entry.object.get("era")) |v| (if (v == .string) v.string else "") else "";
+    const entry_obj: std.json.ObjectMap = blk: {
+        if (readPath(io, a, shardPath(a, home, key))) |sdata| {
+            if (parseRoot(a, sdata)) |obj| {
+                const stored_key = if (obj.get("key")) |v| (if (v == .string) v.string else "") else "";
+                if (std.mem.eql(u8, stored_key, key)) break :blk obj;
+            }
+        }
+        const data = readFile(io, a, home) orelse return out;
+        break :blk extractLegacyServerEntry(a, data, key) orelse return out;
+    };
+    const era_s = if (entry_obj.get("era")) |v| (if (v == .string) v.string else "") else "";
     out.era = eraFrom(era_s);
-    const fetched = if (entry.object.get("fetched_unix_ms")) |v|
+    const fetched = if (entry_obj.get("fetched_unix_ms")) |v|
         (if (v == .integer) v.integer else 0)
     else
         0;
-    const ttl = if (entry.object.get("ttl_ms")) |v|
+    const ttl = if (entry_obj.get("ttl_ms")) |v|
         (if (v == .integer and v.integer > 0) @as(u64, @intCast(v.integer)) else default_ttl_ms)
     else
         default_ttl_ms;
@@ -180,8 +239,8 @@ fn lookupWith(io: Io, arena: Allocator, home: []const u8, key: []const u8, now_m
         if (@as(u64, @intCast(now_ms - fetched)) > ttl) return out;
     }
     if (out.era == .unknown) return out;
-    const ver_raw = if (entry.object.get("protocol_version")) |v| (if (v == .string) v.string else "?") else "?";
-    const tools_raw = entry.object.get("tools") orelse return out;
+    const ver_raw = if (entry_obj.get("protocol_version")) |v| (if (v == .string) v.string else "?") else "?";
+    const tools_raw = entry_obj.get("tools") orelse return out;
     if (tools_raw != .array) return out;
     const ver = arena.dupe(u8, ver_raw) catch return out;
     const tools = @import("mcp_lazy.zig").cloneValue(arena, tools_raw) catch return out;
@@ -234,37 +293,21 @@ pub fn store(
     var tmp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer tmp.deinit();
     const a = tmp.allocator();
-    const path = cachePath(a, home);
+    const path = shardPath(a, home, key);
     if (path.len == 0) return;
     if (std.fs.path.dirname(path)) |dir| Io.Dir.cwd().createDirPath(io, dir) catch {};
-    // Servers connect concurrently (and sessions run side by side): without a
-    // lock two read-modify-writes race and the later one drops the other's
-    // entry, so that server looks uncached and starts eagerly next time.
-    const lock_path = std.fmt.allocPrint(a, "{s}.lock", .{path}) catch return;
-    const lock = Io.Dir.cwd().createFile(io, lock_path, .{ .truncate = false, .lock = .exclusive }) catch return;
-    defer lock.close(io);
-
-    var root_map: std.json.ObjectMap = .empty;
-    if (readFile(io, a, home)) |data| {
-        if (parseRoot(a, data)) |existing| root_map = existing;
-    }
-    var servers_map: std.json.ObjectMap = .empty;
-    if (root_map.get("servers")) |s| if (s == .object) {
-        servers_map = s.object;
-    };
 
     var entry: std.json.ObjectMap = .empty;
+    entry.put(a, "key", .{ .string = key }) catch return;
     entry.put(a, "era", .{ .string = eraName(era) }) catch return;
     entry.put(a, "protocol_version", .{ .string = protocol_version }) catch return;
     entry.put(a, "fetched_unix_ms", .{ .integer = now_ms }) catch return;
     entry.put(a, "ttl_ms", .{ .integer = @intCast(ttl) }) catch return;
     entry.put(a, "tools", tools.?) catch return;
-    servers_map.put(a, key, .{ .object = entry }) catch return;
-    root_map.put(a, "servers", .{ .object = servers_map }) catch return;
 
     var aw: Io.Writer.Allocating = .init(a);
     var s: std.json.Stringify = .{ .writer = &aw.writer };
-    s.write(Value{ .object = root_map }) catch return;
+    s.write(Value{ .object = entry }) catch return;
     credential_store.replaceFile(io, Io.Dir.cwd(), path, aw.writer.buffered(), .default_file) catch {};
 }
 
@@ -421,4 +464,38 @@ test "HTTP cache hit skips handshake; stdio legacy still initializes" {
     try std.testing.expect(!handshakeOnCacheHit(.modern, false));
     try std.testing.expect(!handshakeOnCacheHit(.legacy, true));
     try std.testing.expect(handshakeOnCacheHit(.legacy, false));
+}
+
+test "mcp_cache: shards per server, falls back to legacy file via scanner, and forgets both" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const home = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+
+    var res: std.json.ObjectMap = .empty;
+    try res.put(a, "tools", .{ .array = std.json.Array.init(a) });
+    store(io, a, home, "cmd:alpha", .modern, "2026-07-28", .{ .object = res }, 1_000);
+    store(io, a, home, "cmd:beta", .legacy, "2025-11-25", .{ .object = res }, 2_000);
+    _ = try Io.Dir.cwd().statFile(io, shardPath(a, home, "cmd:alpha"), .{});
+    _ = try Io.Dir.cwd().statFile(io, shardPath(a, home, "cmd:beta"), .{});
+    try std.testing.expectEqual(mcp_rpc.Era.modern, lookupAnyAgeWithEra(io, a, home, "cmd:alpha").era);
+    try std.testing.expectEqual(mcp_rpc.Era.legacy, lookupAnyAgeWithEra(io, a, home, "cmd:beta").era);
+
+    try tmp.dir.createDirPath(io, ".codegraff");
+    try tmp.dir.writeFile(io, .{ .sub_path = rel_path, .data =
+        \\{"servers":{"cmd:alpha":{"era":"legacy","protocol_version":"2025-11-25","fetched_unix_ms":1,"ttl_ms":60000,"tools":[]},"cmd:old":{"era":"legacy","protocol_version":"2025-11-25","fetched_unix_ms":1000,"ttl_ms":60000,"tools":[{"name":"t"}]}}}
+    });
+    // Shard wins over legacy file; legacy-only key loads via streaming scanner.
+    try std.testing.expectEqual(mcp_rpc.Era.modern, lookupAnyAgeWithEra(io, a, home, "cmd:alpha").era);
+    const old_hit = lookupAnyAge(io, a, home, "cmd:old") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 1), old_hit.tools.array.items.len);
+
+    // forget removes both shard and legacy entries.
+    forget(io, a, home, "cmd:alpha");
+    forget(io, a, home, "cmd:old");
+    try std.testing.expect(lookupAnyAge(io, a, home, "cmd:alpha") == null);
+    try std.testing.expect(lookupAnyAge(io, a, home, "cmd:old") == null);
 }

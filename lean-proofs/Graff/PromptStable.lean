@@ -260,8 +260,8 @@ theorem note_shares_root_key (forking : Bool) :
   cases forking <;> native_decide
 
 /-- `mcp_preload.namedServers` must never run on a synthetic compaction request:
-    `persists_note` names `peer_message` in prose, which would otherwise preload
-    `peer_message` into `tools` on the summary call and invalidate the forked prefix. -/
+    prose mentioning a folded native tool would otherwise preload it into
+    `tools` on the summary call and invalidate the forked prefix. -/
 def preloadEligible (sub compactionRequest : Bool) (callsThisTurn : Nat) : Bool :=
   !sub && !compactionRequest && decide (callsThisTurn ≤ 1)
 

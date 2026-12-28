@@ -32,7 +32,6 @@
       "agent_message",
       "subagent_resume",
       "learn_candidate",
-      "peer_message",
       "workspace",
       "yield_turn"
     ],
@@ -96,7 +95,6 @@
         "agent_output",
         "agent_message",
         "subagent_resume",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -164,7 +162,6 @@
         "agent_message",
         "subagent_resume",
         "learn_candidate",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -232,7 +229,6 @@
         "agent_output",
         "agent_message",
         "subagent_resume",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -301,7 +297,6 @@
         "agent_message",
         "subagent_resume",
         "learn_candidate",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -368,7 +363,6 @@
         "agent_output",
         "agent_message",
         "subagent_resume",
-        "peer_message",
         "workspace",
         "yield_turn",
         "imagegen"
@@ -434,7 +428,6 @@
         "agent_message",
         "subagent_resume",
         "learn_candidate",
-        "peer_message",
         "workspace",
         "yield_turn",
         "imagegen"
@@ -500,7 +493,6 @@
         "agent_output",
         "agent_message",
         "subagent_resume",
-        "peer_message",
         "workspace",
         "yield_turn",
         "imagegen"
@@ -567,7 +559,6 @@
         "agent_message",
         "subagent_resume",
         "learn_candidate",
-        "peer_message",
         "workspace",
         "yield_turn",
         "imagegen"
@@ -1013,7 +1004,6 @@
         "agent_output",
         "agent_message",
         "subagent_resume",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -1081,7 +1071,6 @@
         "agent_message",
         "subagent_resume",
         "learn_candidate",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -1149,7 +1138,6 @@
         "agent_output",
         "agent_message",
         "subagent_resume",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -1218,7 +1206,6 @@
         "agent_message",
         "subagent_resume",
         "learn_candidate",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -1285,7 +1272,6 @@
         "agent_output",
         "agent_message",
         "subagent_resume",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -1353,7 +1339,6 @@
         "agent_message",
         "subagent_resume",
         "learn_candidate",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -1421,7 +1406,6 @@
         "agent_output",
         "agent_message",
         "subagent_resume",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],
@@ -1490,7 +1474,6 @@
         "agent_message",
         "subagent_resume",
         "learn_candidate",
-        "peer_message",
         "workspace",
         "yield_turn"
       ],

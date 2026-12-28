@@ -50,7 +50,6 @@ const kimi_catalog = @import("kimi_catalog.zig");
 const providers = @import("providers.zig");
 const command_catalog = @import("command_catalog.zig");
 const side_question = @import("side_question.zig"); // #415 /btw
-const peer_channel = @import("peer_channel.zig"); // #469 /tell + the /sessions "live now" section
 const route_set = @import("route_set.zig"); // /routes: user-defined priced model lanes
 const serde = @import("serde.zig");
 
@@ -489,13 +488,9 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
         return true;
     }
     if (try @import("commands_resume.zig").tryHandle(root, keys, arena, line, out)) return true;
-    if ((comptime bo.extras) and std.mem.startsWith(u8, line, "/tell") and (line.len == 5 or line[5] == ' ' or line[5] == '\t')) return peer_channel.tellCommand(root, arena, line, out); // #469
-    if ((comptime bo.extras) and try @import("daddy.zig").slashCommand(root, arena, line, out)) return true;
-    if ((comptime bo.extras) and std.mem.startsWith(u8, line, "/peek") and (line.len == 5 or line[5] == ' ' or line[5] == '\t')) return peer_channel.peekCommand(root, arena, line, out); // #469
     if ((comptime bo.extras) and std.mem.startsWith(u8, line, "/routes") and (line.len == 7 or line[7] == ' ' or line[7] == '\t')) return route_set.command(root, keys, arena, line, out); // user-defined priced lanes
     if (std.mem.eql(u8, line, "/sessions")) {
         try session_list.writeSaved(root, arena, out);
-        try peer_channel.writeLiveSection(root, arena, out); // #469: co-resident live sessions, with goals
         try out.flush();
         return true;
     }

@@ -65,6 +65,7 @@ test "spec/tool_catalog: implementation matches executable semantics" {
     const saved_rlm = rlm.available;
     const saved_orch = orch_mode.handoff_active;
     const saved_unharnessed = unharnessed.g_enabled;
+    const saved_board = @import("agent_board.zig").enabled;
     defer {
         no_local_tools.enabled = saved_local;
         no_local_tools.lean = saved_lean;
@@ -76,6 +77,7 @@ test "spec/tool_catalog: implementation matches executable semantics" {
         rlm.sync();
         orch_mode.handoff_active = saved_orch;
         unharnessed.g_enabled = saved_unharnessed;
+        @import("agent_board.zig").enabled = saved_board;
     }
     // The 64-cell kernel is the structured catalog (`--old`). rlm is a
     // session overlay (ADR 0022) and must not grow this cube.
@@ -83,6 +85,7 @@ test "spec/tool_catalog: implementation matches executable semantics" {
     rlm.sync();
     orch_mode.handoff_active = false;
     unharnessed.g_enabled = false;
+    @import("agent_board.zig").enabled = false;
     // `eval` under lean is a scored-run overlay (ADR 0394), outside the cube.
     no_local_tools.eval_configured = false;
 

@@ -172,11 +172,12 @@ test "a tool is read-only only when its annotations say readOnlyHint: true (ADR 
 /// real request. A server without subscriptions answers with an error that
 /// is skipped the same way.
 pub fn listen(server: *Server, a: Allocator) void {
-    if (server.era != .modern or server.transport != .stdio) return;
+    const mcp_stream = @import("mcp_stream.zig");
+    if (server.era != .modern or !mcp_stream.isLocal(server.transport)) return;
     const id = server.next_id;
     server.next_id += 1;
     const line = mcp_protocol.buildRequest(a, id, "subscriptions/listen", "{\"notifications\":{\"toolsListChanged\":true}}", true) catch return;
-    mcp_stdio.writeRequest(&server.transport.stdio.stdin_writer.interface, line) catch {};
+    mcp_stdio.writeRequest(mcp_stream.writer(&server.transport), line) catch {};
 }
 
 /// Before each model request: merge finished deferred handshakes, then

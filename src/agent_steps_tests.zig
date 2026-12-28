@@ -190,7 +190,7 @@ test "yield_turn (#1531): every wire returns the handoff after recording the too
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const idle = @import("peer_idle.zig");
+    const idle = @import("turn_idle.zig");
     const was_suppressed = idle.idleWakeSuppressed();
     const was_waiting = idle.waitingForInput();
     defer {

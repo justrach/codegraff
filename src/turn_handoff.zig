@@ -37,7 +37,7 @@ pub fn handle(self: *Agent, call: tools.ToolCall) !tools.ExecResult {
         self.emit(.{ .type = "text", .text = message });
     } else try self.say("{s}\n", .{message});
     self.yielded = message;
-    @import("peer_idle.zig").noteHandoff();
+    @import("turn_idle.zig").noteHandoff();
     return .{ .text = "turn yielded; task remains unfinished and conversation stays open", .is_error = false };
 }
 

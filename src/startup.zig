@@ -453,13 +453,6 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
         return true;
     }
 
-    // `graff peer <list|send|inbox>`: the device's agent rooms for any agent
-    // with a shell (Claude Code, Codex, scripts), not only graff sessions.
-    if ((comptime build_options.extras) and flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "peer")) {
-        try @import("peer_cli.zig").command(gpa, io, arena, init.environ_map.get("HOME") orelse "", init.environ_map.get("GRAFF_PEER_NAME"), flags.positionals.items[1..]);
-        return true;
-    }
-
     // `graff bot …`: standing roles with memory and routines (ADR 0333).
     if ((comptime build_options.extras) and flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "bot")) {
         try @import("bot_cli.zig").command(gpa, io, arena, init.environ_map, flags.positionals.items[1..]);

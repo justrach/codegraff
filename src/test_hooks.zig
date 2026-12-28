@@ -134,11 +134,6 @@ const playbook_reflect = @import("playbook_reflect.zig");
 // the same way, so neither pulls its tests in without these.
 const compact_note = @import("compact_note.zig");
 const compact_note_glue = @import("compact_note_glue.zig");
-const peer_context = @import("peer_context.zig"); // ADR 0004 / #563 slice F
-const peer_context_compact_test = @import("peer_context_compact_test.zig");
-const peer_inbox = @import("peer_inbox.zig"); // Claude-style list/inbox pull
-const peer_target = @import("peer_target.zig"); // exact DM / goal targeting
-const session_peer = @import("session_peer.zig"); // ADR 0014 room cursor + inbox
 const presence_mutate = @import("presence_mutate.zig"); // shared-tree classifiers
 const workspace_switch = @import("workspace_switch.zig"); // ADR 0006 mid-session worktree switch
 const result_read = @import("result_read.zig"); // overflow handle pager
@@ -299,11 +294,6 @@ test {
     _ = playbook_reflect;
     _ = compact_note;
     _ = compact_note_glue;
-    _ = peer_context;
-    _ = peer_context_compact_test;
-    _ = peer_inbox;
-    _ = peer_target;
-    _ = session_peer;
     _ = presence_mutate;
     _ = workspace_switch;
     _ = result_read;

@@ -90,11 +90,11 @@ def handoff(graff):
         env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
         env.update(HOME=temp, PATH=str(work / "bin") + os.pathsep + os.environ["PATH"], LMSTUDIO_API_KEY="local",
                    GRAFF_NO_TELEMETRY="1", GRAFF_FLEET="off", GRAFF_NO_SMOLIFY="1", GRAFF_NO_CODEDB_GUARD="1",
-                   GRAFF_ACCORD="0", GRAFF_AUTO_ISOLATE="0", NO_COLOR="1")
+                   GRAFF_AGENT_BOARD="1", GRAFF_AUTO_ISOLATE="0", NO_COLOR="1")
         prepare_review(work, ['notes.md'])
         acquired, primed, transferred = (threading.Event() for _ in range(3))
         def peer(action, kind="publication", key="fixture", **extra):
-            return {"tool": "peer_message", "arguments": dict(action=action, kind=kind, key=key, **extra)}
+            return {"tool": "agent_board", "arguments": dict(action=action, kind=kind, key=key, **extra)}
         class Peers(ScriptedModel):
             def next_reply(self, body):
                 if 'committed_inputs' in json.dumps(body):

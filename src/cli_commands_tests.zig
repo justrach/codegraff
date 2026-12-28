@@ -111,7 +111,7 @@ test "isSubcommand keeps the pre-0364 is_subcommand set" {
     }
     try std.testing.expect(cmds.isSubcommand("tui", false));
     try std.testing.expect(!cmds.isSubcommand("tui", true));
-    for ([_][]const u8{ "plugins", "servers", "doctor", "peer", "bot", "keys", "refresh", "route", "status", "hi" }) |w|
+    for ([_][]const u8{ "plugins", "servers", "doctor", "bot", "keys", "refresh", "route", "status", "hi" }) |w|
         try std.testing.expect(!cmds.isSubcommand(w, false));
 }
 

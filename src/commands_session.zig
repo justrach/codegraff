@@ -529,6 +529,7 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
     }
     if (std.mem.eql(u8, line, "/plan")) {
         main_mod.plan_mode = !main_mod.plan_mode;
+        root.invalidateRootTools();
         if (main_mod.plan_mode) {
             try out.print("plan mode {s}on{s} — read-only: the agent explores and proposes; writes/edits/mutating bash are denied. /plan again to execute.\n", .{ style.accent, style.reset });
         } else {

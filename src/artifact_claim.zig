@@ -46,22 +46,12 @@ pub fn mutationKind(cmd: []const u8) Kind {
 }
 
 pub fn refuseText(arena: Allocator, kind: Kind, key: []const u8, owner: Owner) []const u8 {
-    return std.fmt.allocPrint(arena, "artifact claim held: {s} {s} owner=\"{s}\" pid {d}. NOT performed. Asked them on Accord to handoff or release.", .{ @tagName(kind), if (key.len > 0) key else "(worktree)", owner.session, owner.pid }) catch "artifact claim held: the action was NOT performed";
+    return std.fmt.allocPrint(arena, "artifact claim held: {s} {s} owner=\"{s}\" pid {d}. NOT performed. Coordinate via agent_board (when enabled) to handoff or release.", .{ @tagName(kind), if (key.len > 0) key else "(worktree)", owner.session, owner.pid }) catch "artifact claim held: the action was NOT performed";
 }
 
-/// JSONL is durable; Accord is the live poke (ADR 0134 / 0144). Do not make
-/// the model broker a handoff in the user's chat.
-fn pingOwner(io: Io, arena: Allocator, owner: Owner, kind: Kind, key: []const u8) void {
-    if (builtin.is_test) return;
-    const text = std.fmt.allocPrint(arena, "need {s} {s} handed off or released — a publish is blocked", .{ @tagName(kind), if (key.len > 0) key else "worktree" }) catch return;
-    _ = presence.postTo(io, arena, text, owner.session);
-    _ = presence.postToDevice(io, arena, text, owner.session, false);
-}
+fn pingOwner(_: Io, _: Allocator, _: Owner, _: Kind, _: []const u8) void {}
 
-fn announceLive(io: Io, arena: Allocator, ledger: *const Ledger) void {
-    const json = persistJson(arena, ledger) catch return;
-    @import("presence_accord.zig").liveClaim(io, json);
-}
+fn announceLive(_: Io, _: Allocator, _: *const Ledger) void {}
 
 // --- process-global ledger (one worktree, many tests swap it) ---
 
@@ -289,7 +279,8 @@ pub fn handleToolIn(arena: Allocator, io: Io, action: []const u8, kind_s: []cons
     }
     if (std.mem.eql(u8, action, "handoff")) {
         if (to_session.len == 0) return .{ .text = "handoff needs session (the receiver)", .is_error = true };
-        const receiver = switch (@import("peer_target.zig").resolvePeer(if (builtin.is_test) g_test_peers orelse presence.liveAllPeers(io, arena) else presence.liveAllPeers(io, arena), to_session)) {
+        const peers = if (builtin.is_test) g_test_peers orelse presence.liveAllPeers(io, arena) else presence.liveAllPeers(io, arena);
+        const receiver = switch (resolvePeer(peers, to_session)) {
             .one => |p| p,
             .none => return .{ .text = "handoff receiver is not a live peer", .is_error = true },
             .ambiguous => return .{ .text = "handoff receiver is ambiguous", .is_error = true },
@@ -322,6 +313,26 @@ pub fn handleToolIn(arena: Allocator, io: Io, action: []const u8, kind_s: []cons
         return .{ .text = "no claim", .is_error = false };
     }
     return .{ .text = "action must be claim, release, handoff, or status", .is_error = true };
+}
+
+fn resolvePeer(peers: []const @import("worktree_lease.zig").Owner, target: []const u8) union(enum) {
+    none,
+    ambiguous,
+    one: @import("worktree_lease.zig").Owner,
+} {
+    const trimmed = std.mem.trim(u8, target, " \t\r\n");
+    if (trimmed.len == 0) return .none;
+    const pid_match = std.fmt.parseInt(i32, trimmed, 10) catch null;
+    var found: ?@import("worktree_lease.zig").Owner = null;
+    for (peers) |p| {
+        const hit = (p.title.len > 0 and std.mem.eql(u8, p.title, trimmed)) or
+            (p.session_id.len > 0 and std.mem.eql(u8, p.session_id, trimmed)) or
+            (pid_match != null and p.pid == pid_match.?);
+        if (!hit) continue;
+        if (found != null) return .ambiguous;
+        found = p;
+    }
+    return if (found) |f| .{ .one = f } else .none;
 }
 
 fn persistPath(io: Io, arena: Allocator, cwd: []const u8) ?[]const u8 {

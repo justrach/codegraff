@@ -88,13 +88,14 @@ fn live(server: *const Server) View {
     return .{
         .published = true,
         .kind = switch (server.transport) {
-            .stdio => .stdio,
+            .stdio, .socket => .stdio,
             .http => .http,
             .dormant => .dormant,
         },
         .protocol_version = server.protocol_version,
         .launch_cfg = switch (server.transport) {
             .stdio => |s| if (s.relaunch) |r| r.cfg else null,
+            .socket => |s| if (s.relaunch) |r| r.cfg else null,
             .dormant => |d| d.cfg,
             .http => null,
         },

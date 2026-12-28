@@ -387,10 +387,10 @@ test "#492: direct-call auto-loads sync stale catalogs on non-additional_tools p
     try root_agent.ensureRootTools(.anthropic);
     try testing.expect(!try agent_catalog.syncLoadedTools(&root_agent, false));
 
-    _ = native_fold.gateExec(testing.allocator, "peer_message", false);
+    _ = native_fold.gateExec(testing.allocator, "workspace", false);
     try testing.expect(additional_tools.staleCatalog(&root_agent));
     try testing.expect(try agent_catalog.syncLoadedTools(&root_agent, false));
-    try testing.expect(std.mem.indexOf(u8, root_agent.toolsJson(), "\"name\":\"peer_message\"") != null);
+    try testing.expect(std.mem.indexOf(u8, root_agent.toolsJson(), "\"name\":\"workspace\"") != null);
     try testing.expect(!additional_tools.staleCatalog(&root_agent));
 
     // 2. Subagent (`sub = true`): autoLoad on root's registry refreshes worker_tools idempotently without duplicating entries.

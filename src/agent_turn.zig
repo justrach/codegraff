@@ -24,8 +24,8 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.async_tools_armed = !self.sub and self.eval_cmd == null;
     defer self.async_tools_armed = false;
     defer @import("agent_async_tools.zig").reset(self);
-    if (!self.sub) @import("peer_idle.zig").noteTurnStart();
-    defer if (!self.sub) @import("peer_idle.zig").noteTurnEnd();
+    if (!self.sub) @import("turn_idle.zig").noteTurnStart();
+    defer if (!self.sub) @import("turn_idle.zig").noteTurnEnd();
     var pending_work = empty_completion.PendingWork.begin(self);
     var eval_reminded = false;
     var bounced_answer: empty_completion.BounceAnswer = .{};
@@ -208,7 +208,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
 /// reopening it. A yielded turn is a handoff, already latched harder; a
 /// stopped tool loop did not finish the task and settles nothing.
 fn settleFinal(self: *Agent) void {
-    if (!self.sub) @import("peer_idle.zig").noteFinalAnswer();
+    if (!self.sub) @import("turn_idle.zig").noteFinalAnswer();
 }
 
 /// #1686: the previous compaction left the context over the line; wait for

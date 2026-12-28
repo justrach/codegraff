@@ -87,6 +87,17 @@ fn verify(io: Io, dir: Dir, name: []const u8, hash: [32]u8, executable: bool) !v
     if (!std.mem.eql(u8, &h.finalResult(), &hash)) return error.BadFireCache;
 }
 
+/// Compute the expected verified cache path for `bundle` under `home` without
+/// creating or modifying any directory on disk.
+pub fn expectedPath(io: Io, arena: Allocator, home: []const u8, bundle: []const u8) ?[]const u8 {
+    if (!std.fs.path.isAbsolute(home)) return null;
+    if (!std.mem.startsWith(u8, bundle, "GF02")) return null;
+    const key = std.fmt.bytesToHex(digest(bundle), .lower);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const base = buf[0..(Dir.realPathFileAbsolute(io, home, &buf) catch return null)];
+    return std.fs.path.join(arena, &.{ base, ".harness", "fire-tools", &key }) catch null;
+}
+
 pub fn materialize(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, bundle: []const u8) ![]const u8 {
     if (!std.fs.path.isAbsolute(home)) return error.AbsoluteHomeRequired;
     const kit = try parse(bundle);

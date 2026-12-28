@@ -29,7 +29,7 @@ const shutdown_trace = @import("shutdown_trace.zig"); // #364: teardown phase st
 const protocol_seq = @import("protocol_seq.zig"); // #330: the --json event sequence survives a resume
 const http_headers = @import("http_headers.zig"); // the k3/codex prompt-cache key survives one too
 const session_transcript = @import("session_transcript.zig"); // #441: the append-only history this file's rewrites discard
-const session_peer = @import("session_peer.zig"); // ADR 0014: room cursor + inbox ride the session file
+const session_wake = @import("session_wake.zig");
 const tool_call_args = @import("tool_call_args.zig"); // #752: quarantine truncated tool-call arguments on resume
 const Agent = agent_mod.Agent;
 const Keys = provider_mod.Keys;
@@ -113,7 +113,7 @@ pub fn sessionTitle(root: *Agent) []const u8 {
     if (root.session_title) |title| return title;
     for (root.messages.items) |m| {
         if (m != .object) continue;
-        if (!session_peer.isHumanUserTurn(m)) continue;
+        if (!session_wake.isHumanUserTurn(m)) continue;
         if (m.object.get("content")) |c| switch (c) {
             .string => |text| {
                 const trimmed = std.mem.trim(u8, text, " \t\r\n");
@@ -155,7 +155,7 @@ pub fn hasMeaningfulState(root: *Agent) bool {
     if (@import("compaction_window.zig").latestBlob(root.messages.items) != null) return true;
     for (root.messages.items) |m| {
         if (m != .object) continue;
-        if (@import("session_wake.zig").isHandoff(m) or session_peer.isHumanUserTurn(m)) return true;
+        if (session_wake.isHandoff(m) or session_wake.isHumanUserTurn(m)) return true;
     }
     return false;
 }
@@ -203,7 +203,6 @@ fn fingerprint(root: *Agent, name: []const u8) u64 {
     f.json(Value{ .array = root.messages });
     @import("session_catalog.zig").mixFingerprint(root, &f);
     f.text(@import("session_prompt.zig").snapshot(root) orelse "");
-    session_peer.mixFingerprint(&f);
     subagent_ledger.mixFingerprint(root.io, &f);
     return f.final();
 }
@@ -292,7 +291,7 @@ fn queueSave(root: *Agent, arena: Allocator, dir: Io.Dir, name: []const u8) !u64
     // #441: the same observation point, one line per new message, appended to a
     // file this function's in-place rewrite of `messages` can never reach.
     session_transcript.record(root, dir, name);
-    const saved_msgs = try session_peer.messagesForSave(scratch, root.messages.items);
+    const saved_msgs = try session_wake.messagesForSave(scratch, root.messages.items);
     var snapshot = try @import("session_snapshot.zig").prepare(std.heap.page_allocator, saved_msgs.items);
     errdefer snapshot.deinit();
     const metadata = try @import("session_serialize.zig").metadata(root, std.heap.page_allocator, scratch, saved_msgs, snapshot.message_bytes, sessionTitle(root));
@@ -516,7 +515,6 @@ pub fn loadSession(root: *Agent, keys: *Keys, arena: Allocator, name: []const u8
     root.last_request_write_failed = false;
     root.fallback_active = false;
     root.fallback_blocked = false;
-    session_peer.restore(root, obj);
     subagent_ledger.restore(root.gpa, root.io, obj.get("background_agents"));
     const subagent = @import("subagent.zig");
     if (subagent_ledger.nextId() > subagent.g_agent_jobs.next_id)

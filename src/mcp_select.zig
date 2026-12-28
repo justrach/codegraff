@@ -387,12 +387,12 @@ test "mcp_search_tools never loads or prints a matching native's schema (#1425)"
     const saved = native_fold.enabled;
     defer native_fold.enabled = saved;
     native_fold.enabled = true;
-    native_fold.unloadForTest("peer_message");
-    defer native_fold.unloadForTest("peer_message");
+    native_fold.unloadForTest("workspace");
+    defer native_fold.unloadForTest("workspace");
     var agent: FakeAgent = .{ .arena = a, .gpa = std.testing.allocator, .io = std.testing.io };
-    const input = try std.json.parseFromSliceLeaky(Value, a, "{\"query\":\"peer message\"}", .{ .allocate = .alloc_always });
+    const input = try std.json.parseFromSliceLeaky(Value, a, "{\"query\":\"workspace\"}", .{ .allocate = .alloc_always });
     const r = loadBoth(&agent, .{ .id = "c1", .name = search_name, .input = input });
-    try std.testing.expect(!native_fold.isLoaded("peer_message"));
+    try std.testing.expect(!native_fold.isLoaded("workspace"));
     try std.testing.expectEqual(@as(usize, 0), agent.rebuilds);
     try std.testing.expect(std.mem.indexOf(u8, r.text, "native tool schema") == null);
     try std.testing.expect(std.mem.indexOf(u8, r.text, "no MCP servers are connected") != null);

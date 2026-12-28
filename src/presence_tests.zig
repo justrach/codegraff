@@ -1,4 +1,4 @@
-//! Presence registry and room-cursor regressions.
+//! Presence registry and shared-tree collision regressions.
 const std = @import("std");
 const builtin = @import("builtin");
 const presence = @import("presence.zig");
@@ -6,25 +6,11 @@ const proc_identity = @import("proc_identity.zig");
 const no_local_tools = @import("no_local_tools.zig");
 const Owner = @import("worktree_lease.zig").Owner;
 const Peers = presence.Peers;
-const resetRoomCursorForTest = presence.resetRoomCursorForTest;
-const adoptRoomCursor = presence.adoptRoomCursor;
-const roomCursor = presence.roomCursor;
 const formatRecord = presence.formatRecord;
 const listPeers = presence.listPeers;
 const unackedPeer = presence.unackedPeer;
 const ackKey = presence.ackKey;
 const gateCheck = presence.gateCheck;
-
-test "roomCursor adopt/reset: resume continues from the saved byte offset" {
-    resetRoomCursorForTest();
-    defer resetRoomCursorForTest();
-    adoptRoomCursor(.{ .chan = 4096, .device = 128 });
-    const cur = roomCursor();
-    try std.testing.expectEqual(@as(u64, 4096), cur.chan);
-    try std.testing.expectEqual(@as(u64, 128), cur.device);
-    resetRoomCursorForTest();
-    try std.testing.expectEqual(@as(u64, 0), roomCursor().chan);
-}
 
 test "listPeers: probes liveness, reaps the provably dead, keeps the alive" {
     // Windows: the live self-record probes .gone on the runner (OpenProcess on own pid fails there) — skip until diagnosed on a real Windows box.

@@ -20,12 +20,25 @@ pub const max_restarts: u8 = 2;
 /// cannot restart (HTTP, no launch config, budget spent), so the caller
 /// withdraws its tools. The caller holds the server's call lock (ADR 0387).
 pub fn closeForRestart(reg: *Registry, out_alloc: Allocator, server: *Server, reason: []const u8) !?[]u8 {
-    if (server.transport != .stdio) return null;
-    const relaunch = server.transport.stdio.relaunch orelse return null;
-    if (relaunch.restarts >= max_restarts) return null;
-    mcp_stdio.stopChild(reg.io, &server.transport.stdio.child);
+    const relaunch = switch (server.transport) {
+        .stdio => |*s| blk: {
+            const r = s.relaunch orelse return null;
+            if (r.restarts >= max_restarts) return null;
+            mcp_stdio.stopChild(reg.io, &s.child);
+            @import("mcp_stream.zig").freeWakeArena(&s.wake_arena);
+            break :blk r;
+        },
+        .socket => |*s| blk: {
+            const r = s.relaunch orelse return null;
+            if (r.restarts >= max_restarts) return null;
+            @import("mcp_stream.zig").close(reg.io, s);
+            break :blk r;
+        },
+        else => return null,
+    };
     server.transport = .{ .dormant = .{ .cfg = relaunch.cfg, .restarts = relaunch.restarts + 1 } };
     server.initialized = false;
+    server.wake_queued.store(false, .release);
     return try std.fmt.allocPrint(out_alloc, "MCP service connection closed or failed ({s}). The tool may not have completed; it was not retried automatically. The service starts again on its next call; anything it held (open pages, sessions, caches) is gone.", .{reason});
 }
 

@@ -110,7 +110,7 @@ pub fn beforeHuman(root: *Agent) void {
     const items = root.messages.items;
     if (items.len == 0) return;
     const last = items[items.len - 1];
-    if (@import("messages.zig").userPromptText(last) == null or @import("peer_context.zig").isPeerInject(last)) return;
+    if (@import("messages.zig").userPromptText(last) == null or @import("session_wake.zig").isLegacyPeerInject(last)) return;
     lock();
     const snapshot = recent;
     mutex.store(false, .release);

@@ -61,6 +61,41 @@ pub fn fileName(buf: *[48]u8, identity: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, "startup-{x:0>16}.claim", .{std.hash.Wyhash.hash(0x1200, identity)}) catch unreachable;
 }
 
+/// Remove expired `startup-*.claim` files whose recorded owner is no longer held.
+pub fn sweepExpired(io: Io, dir_path: []const u8, now_ms: i64, stop: ?*const std.atomic.Value(bool)) void {
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |entry| {
+        if (stop) |s| if (s.load(.acquire)) return;
+        if (entry.kind != .file) continue;
+        if (!std.mem.startsWith(u8, entry.name, "startup-") or !std.mem.endsWith(u8, entry.name, ".claim")) continue;
+        var buf: [128]u8 = undefined;
+        const text = dir.readFile(io, entry.name, &buf) catch continue;
+        const c = parse(text) orelse continue;
+        if (now_ms - c.ms < window_ms) continue;
+        if (proc_identity.stateOf(io, c.owner) == .held) continue;
+        dir.deleteFile(io, entry.name) catch {};
+    }
+}
+
+test "sweepExpired removes only expired dead claims" {
+    if (@import("builtin").os.tag == .windows) return;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_path = pbuf[0..try tmp.dir.realPath(io, &pbuf)];
+    const now: i64 = 1_000_000;
+    try tmp.dir.writeFile(io, .{ .sub_path = "startup-0000000000000001.claim", .data = "graff-owner 1 pid=999999 start=1 ms=1000\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "startup-0000000000000002.claim", .data = "graff-owner 1 pid=999999 start=1 ms=995000\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "other.claim", .data = "graff-owner 1 pid=999999 start=1 ms=1000\n" });
+    sweepExpired(io, dir_path, now, null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "startup-0000000000000001.claim", .{}));
+    _ = try tmp.dir.statFile(io, "startup-0000000000000002.claim", .{});
+    _ = try tmp.dir.statFile(io, "other.claim", .{});
+}
+
 test "the first session takes the claim; a fresh live claim is contended; a stale one is retaken" {
     if (@import("builtin").os.tag == .windows) return;
     const io = std.testing.io;

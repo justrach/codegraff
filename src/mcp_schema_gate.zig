@@ -461,6 +461,7 @@ pub fn handleLoad(agent: anytype, input: Value) ExecResult {
     // Re-render the catalog so the provider sees the real schema too, not just
     // the copy in this tool result.
     if (r.loaded > 0) {
+        for (catalog) |t| if (isLoaded(t.qualified_name)) @import("mcp_wake.zig").wakeServer(reg, t.serverName());
         agent.invalidateRootTools();
         agent.ensureRootTools(agent.provider.kind) catch {};
     }

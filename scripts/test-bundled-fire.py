@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'benchmarks'))
 from fire_graff import ScriptedModel, shell, trial
 
 
-def check(binary, work, server, env, bundled):
+def check(binary, work, server, port, env, bundled):
     def run(command, **extra):
         [(text, failed, _)] = trial(binary, work, dict(env, **extra), server, [shell(command)])
         if failed:
@@ -89,6 +89,30 @@ def check(binary, work, server, env, bundled):
     assert run('grep -c apple rows.txt') == 'host'
     assert run(command + ' | cat') == 'host'
     assert run(command, GRAFF_FIRE_TOOLS='/explicit') == 'host'
+    # Inheriting the exact verified kit keeps direct Fire tools active.
+    inherited = list(trial(binary, work, dict(env, GRAFF_FIRE_TOOLS=str(kit)), server, [{'tool': 'fgrep', 'arguments': {'args': ['-Ein', 'PEAR', 'rows.txt']}}]))
+    assert inherited[0][0].strip() == '2:pear' and not inherited[0][1], inherited
+    assert {t['function']['name'] for t in server.requests[0]['tools']} & set(release_fire.TOOLS) == set(release_fire.TOOLS)
+    # Default -p lean mode keeps direct Fire tools, and in-cwd fgrep with regex | runs without --yolo.
+    import subprocess
+    lean_server = ScriptedModel([{'tool': 'fgrep', 'arguments': {'args': ['-Ein', 'missing|PEAR', 'rows.txt']}}, {'text': 'done'}])
+    lean_port = lean_server.start(0)
+    try:
+        (work / '.graff/.config.router').write_text(json.dumps({
+            'id': 'localbench', 'base_url': f'http://127.0.0.1:{lean_port}/v1',
+            'env_key': 'LOCALBENCH_API_KEY', 'default_model': 'mock',
+        }))
+        proc = subprocess.run([str(binary), '--model', 'localbench', '-p', 'find pear'], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        lean_names = {t['function']['name'] for t in lean_server.requests[0]['tools']}
+        assert {'fgrep', 'ffd', 'fdu', 'fjq'} <= lean_names, lean_names
+        assert any('2:pear' in str(m.get('content')) for r in lean_server.requests[1:] for m in r.get('messages', [])), lean_server.requests
+    finally:
+        lean_server.stop()
+        (work / '.graff/.config.router').write_text(json.dumps({
+            'id': 'localbench', 'base_url': f'http://127.0.0.1:{port}/v1',
+            'env_key': 'LOCALBENCH_API_KEY', 'default_model': 'mock',
+        }))
     assert run('fjq -r .name data.json') == 'apple'
     assert run("fawk '{print $1}' rows.txt") == 'apple\npear\napple'
     assert 'rows.txt' in run('ffd rows fruit')
@@ -125,7 +149,7 @@ def main():
                 'id': 'localbench', 'base_url': f'http://127.0.0.1:{port}/v1',
                 'env_key': 'LOCALBENCH_API_KEY', 'default_model': 'mock',
             }))
-            check(args.binary.resolve(), work, server, env, bundled)
+            check(args.binary.resolve(), work, server, port, env, bundled)
         finally:
             server.stop()
 

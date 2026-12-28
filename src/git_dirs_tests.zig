@@ -162,11 +162,35 @@ test "git_dirs: fixture matrix matches git rev-parse byte for byte" {
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = p.at(a, base, "symwt/.git"), .data = gitfile });
     try expectRow(io, a, p.at(a, base, "symwt"), .fallback);
 
-    // Repository format extensions: older git may refuse the repo.
+    // Repository format extensions: worktreeConfig is handled in-process
+    // (validating config.worktree when present); other extensions defer to git.
     const ext = p.at(a, base, "ext");
     try std.testing.expect(git(io, &.{ "init", "-q", ext }));
-    try std.testing.expect(git(io, &.{ "-C", ext, "config", "extensions.worktreeConfig", "true" }));
+    try std.testing.expect(git(io, &.{ "-C", ext, "config", "core.repositoryformatversion", "1" }));
+    try std.testing.expect(git(io, &.{ "-C", ext, "config", "extensions.preciousObjects", "true" }));
     try expectRow(io, a, ext, .fallback);
+
+    const wtext = p.at(a, base, "wtext");
+    try repoWithCommit(io, a, wtext);
+    try std.testing.expect(git(io, &.{ "-C", wtext, "config", "extensions.worktreeConfig", "true" }));
+    try expectRow(io, a, wtext, .found);
+    try std.testing.expect(git(io, &.{ "-C", wtext, "worktree", "add", "-q", "--detach", p.at(a, base, "wtext-wt") }));
+    try expectRow(io, a, p.at(a, base, "wtext-wt"), .found);
+
+    const wtv1 = p.at(a, base, "wtv1");
+    try repoWithCommit(io, a, wtv1);
+    try std.testing.expect(git(io, &.{ "-C", wtv1, "config", "core.repositoryformatversion", "1" }));
+    try std.testing.expect(git(io, &.{ "-C", wtv1, "config", "extensions.worktreeConfig", "true" }));
+    try expectRow(io, a, wtv1, .found);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = p.at(a, base, "wtv1/.git/config.worktree"), .data = "[core]\n\tbare = false\n" });
+    try expectRow(io, a, wtv1, .found);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = p.at(a, base, "wtv1/.git/config.worktree"), .data = "[core\nbroken\n" });
+    try expectRow(io, a, wtv1, .fallback);
+
+    const wtbad = p.at(a, base, "wtbad");
+    try std.testing.expect(git(io, &.{ "init", "-q", wtbad }));
+    try appendFile(io, p.at(a, base, "wtbad/.git/config"), "[extensions]\n\tworktreeConfig = maybe\n");
+    try expectRow(io, a, wtbad, .fallback);
 
     // A config git refuses to parse: both say "not a usable checkout".
     const corrupt = p.at(a, base, "corrupt");

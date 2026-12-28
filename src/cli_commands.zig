@@ -59,7 +59,6 @@ pub const commands = [_]Command{
     .{ .name = "plugins", .kind = .dispatched, .available = extras },
     .{ .name = "servers", .kind = .dispatched, .available = extras },
     .{ .name = "doctor", .kind = .dispatched, .available = extras },
-    .{ .name = "peer", .kind = .dispatched, .available = extras },
     .{ .name = "bot", .kind = .dispatched, .available = extras },
     .{ .name = "keys", .kind = .dispatched, .available = extras },
     .{ .name = "refresh", .kind = .dispatched },

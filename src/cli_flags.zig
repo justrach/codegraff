@@ -60,6 +60,7 @@ pub const table = [_]Flag{
     .{ .name = "--dedupe-tool-calls" },
     .{ .name = "--no-local-tools" },
     .{ .name = "--clock-sleep" },
+    .{ .name = "--agent-board" },
     .{ .name = "--rlm" },
     .{ .name = "--old", .aliases = &.{"--no-rlm"} },
     .{ .name = "--orchestrator", .arg = .inline_optional },
@@ -142,7 +143,7 @@ pub fn inRange(comptime T: type, text: []const u8, min: T, max: T) ?T {
 /// Commands whose own arguments, flags included, pass through unparsed once
 /// the command word is seen (`graff mcp add x -- cmd --flag`,
 /// `graff worktree remove <name> --discard`).
-const passthrough = [_][]const u8{ "mcp", "computer", "learn", "peer", "bot", "keys", "harness-tree", "worktree", "benchmark" };
+const passthrough = [_][]const u8{ "mcp", "computer", "learn", "bot", "keys", "harness-tree", "worktree", "benchmark" };
 
 pub fn passesThrough(command: []const u8) bool {
     for (passthrough) |c| if (std.mem.eql(u8, c, command)) return true;

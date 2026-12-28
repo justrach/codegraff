@@ -133,6 +133,7 @@ pub fn leanKeeps(name: []const u8) bool {
     // the wire: the load note says it is callable, so lean must not drop it.
     // `agent_output` was the casualty: a subagent request loaded it, the
     // catalog left it out, and the model polled it without a schema.
+    if (@import("fire_call.zig").isTool(name) and @import("fire_call.zig").available()) return true;
     if (@import("native_fold.zig").isLoaded(name)) return true;
     // A workspace that ships skills keeps `skill` beside its catalog.
     return @import("skill_docs.zig").g_workspace_skills and std.mem.eql(u8, name, "skill");

@@ -75,7 +75,7 @@ fn opensHumanTurn(items: []const std.json.Value) bool {
 
 fn humanTurn(item: std.json.Value) bool {
     return @import("compact_cut.zig").cleanUserTurn(item) and
-        @import("session_peer.zig").isHumanUserTurn(item);
+        @import("session_wake.zig").isHumanUserTurn(item);
 }
 
 fn idleSignal(items: []const std.json.Value, since_previous: ?i64, context: u64) bool {

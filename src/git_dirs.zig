@@ -161,9 +161,10 @@ fn envPath(name: [:0]const u8) ?[]const u8 {
 /// Every config file `git rev-parse` reads passes git_config_check.zig:
 /// system (`/etc/gitconfig`; a git built with another prefix reads its own,
 /// which is not checked), XDG and `~/.gitconfig`, then the repository's own
-/// config, which must exist. Repository format version 0/1 and no extensions
-/// are part of that check. Anything else is git's call.
-pub fn plainFormat(io: Io, arena: Allocator, common: []const u8) bool {
+/// config (and `config.worktree` when `extensions.worktreeConfig` is set),
+/// which must exist. Repository format version 0/1 with no extension other
+/// than `worktreeConfig` are part of that check. Anything else is git's call.
+pub fn plainFormat(io: Io, arena: Allocator, git_dir: []const u8, common: []const u8) bool {
     if (comptime !supported) return false;
     const home = envPath("HOME");
     if (home == null and std.c.getenv("HOME") != null) return false; // set but empty
@@ -177,7 +178,25 @@ pub fn plainFormat(io: Io, arena: Allocator, common: []const u8) bool {
         if (home) |h| if (!config_check.fileOk(ctx, child(arena, h, ".gitconfig") orelse return false, true)) return false;
     }
     const p = child(arena, common, "config") orelse return false;
-    return config_check.fileOk(ctx, p, false) and envConfigOk(ctx);
+    return config_check.repoFileOk(ctx, p, git_dir) and envConfigOk(ctx);
+}
+
+/// True when none of the system/XDG/global config files define or obscure
+/// `[branch "<branch>"] <lower_key>`, so repo configs alone answer it.
+pub fn userConfigsCleanForBranchKey(io: Io, arena: Allocator, branch: []const u8, lower_key: []const u8) bool {
+    if (comptime !supported) return false;
+    const home = envPath("HOME");
+    if (home == null and std.c.getenv("HOME") != null) return false;
+    const ctx: config_check.Ctx = .{ .io = io, .arena = arena, .home = home };
+    if (user_configs_for_test) |paths| {
+        for (paths) |p| if (config_check.readBranchKey(ctx, p, branch, lower_key, true, true) != .missing) return false;
+        return true;
+    }
+    if (config_check.readBranchKey(ctx, "/etc/gitconfig", branch, lower_key, true, true) != .missing) return false;
+    const xdg = if (envPath("XDG_CONFIG_HOME")) |x| child(arena, x, "git/config") else if (home) |h| child(arena, h, ".config/git/config") else null;
+    if (xdg) |p| if (config_check.readBranchKey(ctx, p, branch, lower_key, true, true) != .missing) return false;
+    if (home) |h| if (config_check.readBranchKey(ctx, child(arena, h, ".gitconfig") orelse return false, branch, lower_key, true, true) != .missing) return false;
+    return true;
 }
 
 /// `GIT_CONFIG_COUNT` pairs (graff's own tool shells set two). A count or
@@ -203,7 +222,7 @@ fn validRepo(io: Io, arena: Allocator, git_dir: []const u8, common: []const u8) 
     if (!validHead(io, arena, git_dir)) return false;
     const objects = child(arena, common, "objects") orelse return false;
     const refs = child(arena, common, "refs") orelse return false;
-    return searchable(objects) and searchable(refs) and plainFormat(io, arena, common);
+    return searchable(objects) and searchable(refs) and plainFormat(io, arena, git_dir, common);
 }
 
 fn owned(path: []const u8, euid: u32) bool {

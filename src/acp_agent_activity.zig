@@ -207,5 +207,4 @@ test "child inspection verifies parent identity scope and child without consumin
             }
         }
     }
-    try std.testing.expectEqual(@as(usize, 0), (try peers.tail(a, io, live, presence.device_room)).len);
 }
