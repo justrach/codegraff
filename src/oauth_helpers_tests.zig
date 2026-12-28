@@ -13,6 +13,15 @@ const kimi = @import("oauth_kimi.zig");
 const oauth = @import("oauth.zig");
 const strFieldObj = @import("util.zig").strFieldObj;
 
+test "organization billing: CodeGraff device sign-in explains the browser choice before approval" {
+    var buf: [512]u8 = undefined;
+    var out = Io.Writer.fixed(&buf);
+    try @import("oauth_codegraff.zig").writeApprovalPrompt(&out, "FAKE-CODE");
+    for ([_][]const u8{ "FAKE-CODE", "Personal", "organization", "billing", "waiting for approval" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out.buffered(), needle) != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "✓") == null);
+}
+
 test "#402: loadCodexOAuth adopts the token /login wrote instead of minting a new one" {
     const io = std.testing.io;
     defer helpers.clearStateForTest(io);

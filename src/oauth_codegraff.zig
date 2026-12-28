@@ -58,7 +58,7 @@ pub fn login(io: Io, gpa: Allocator, arena: Allocator, home: []const u8) !void {
     // not on a page with nowhere to type the code.
     try out.print("\nTo authorize, open:\n\n  {s}\n", .{complete_uri});
     try signin_link.offer(io, out, complete_uri);
-    try out.print("\nand check it shows the code {s}{s}{s}\n\nwaiting for approval …\n", .{ style.bold, user_code, style.reset });
+    try writeApprovalPrompt(out, user_code);
     try out.flush();
     signin_link.open(io, complete_uri);
 
@@ -90,6 +90,11 @@ pub fn login(io: Io, gpa: Allocator, arena: Allocator, home: []const u8) !void {
     }
     try out.writeAll("✗ timed out waiting for approval\n");
     try out.flush();
+}
+
+pub fn writeApprovalPrompt(out: *Io.Writer, user_code: []const u8) !void {
+    try out.print("\nCheck that the browser shows the code {s}{s}{s}.\n", .{ style.bold, user_code, style.reset });
+    try out.writeAll("Before approving, choose Personal or your organization for billing if offered.\n\nwaiting for approval …\n");
 }
 
 fn writeKey(io: Io, arena: Allocator, home: []const u8, key: []const u8) !void {
