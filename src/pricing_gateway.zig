@@ -7,6 +7,7 @@ const ModelPrice = @import("pricing.zig").ModelPrice;
 pub const rows = [_]ModelPrice{
     .{ .name = "claude-opus-5", .in = 5.0, .out = 25.0, .cache = 0.5, .cache_write_multiplier = 1 },
     .{ .name = "claude-sonnet-5", .in = 2.0, .out = 10.0, .cache = 0.2, .cache_write_multiplier = 1 },
+    .{ .name = "deepseek-v4.1-flash-1214", .in = 0.21, .out = 0.33, .cache = 0.009, .cache_write_multiplier = 1 },
     .{ .name = "deepseek-flash", .in = 0.3, .out = 1.2, .cache = 0.006, .cache_write_multiplier = 1 },
     .{ .name = "deepseek-v4-flash", .in = 0.3, .out = 1.2, .cache = 0.006, .cache_write_multiplier = 1 },
     .{ .name = "deepseek-v4-flash-fast", .in = 0.294, .out = 0.588, .cache = 0.0735, .cache_write_multiplier = 1 },

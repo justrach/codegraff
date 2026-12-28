@@ -65,7 +65,7 @@ function spawnChild(opts: SpawnAcpOptions): AcpChild {
   return spawn(binary, args, {
     stdio: ["pipe", "pipe", "inherit"],
     cwd: opts.cwd,
-    env: opts.env ?? process.env,
+    env: { GRAFF_HOST_APP: "codegraff-sdk", ...(opts.env ?? process.env) },
   });
 }
 
