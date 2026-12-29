@@ -67,6 +67,8 @@ def check(binary, work, server, port, env, bundled):
     assert advertised() == set(), f'expected 0 top-level Fire tools with rlm active, got {advertised()}'
     assert 'fgrep/ffd/fdu/fjq/fawk' in rlm_desc(), rlm_desc()
     assert rlm_call('rows = fgrep("-h", "\\"name\\"", glob_ext="json")\nout = fjq(rows, "-s", "map(.name) | length")\nprint(out)') == ('1', False)
+    assert rlm_call('f = ffd("-e", "txt")\nn = len(f)\nprint(n)') == ('2', False)
+    assert rlm_call('h = fgrep("-h", "-F", "apple", glob_ext="txt,json")\nn = len(h)\nprint(n)') == ('4', False)
     assert rlm_call('doc = read_file("rows.txt")\nhits = fgrep(doc, "-Ein", "other|PEAR")\nprint(hits)') == ('2:pear', False)
     assert rlm_call('fgrep("-H", "-F", "apple", glob_ext="txt", dir="fruit")') == ('fruit/rows.txt:apple', False)
     assert rlm_call('fawk("{print $1}", "rows.txt")') == ('apple\npear\napple', False)

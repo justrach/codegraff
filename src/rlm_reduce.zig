@@ -65,8 +65,22 @@ pub fn evalExpr(arena: Allocator, expr: []const u8, binds: []const rlm_spec.Bind
     const inner = t[(if (is_len) "len(".len else "project(".len) .. t.len - 1];
     const parts = spec_ptc.splitTopLevel(arena, inner, ',') catch return error.BadArgs;
     if (parts.len != @as(usize, if (is_len) 1 else 2)) return error.BadArgs;
-    const items = try jsonArray(arena, try argValue(binds, parts[0]));
-    if (is_len) return try std.fmt.allocPrint(arena, "{d}", .{items.len});
+    const val = try argValue(binds, parts[0]);
+    if (is_len) {
+        const items = jsonArray(arena, val) catch |err| switch (err) {
+            error.NotArray => {
+                var n: usize = 0;
+                var lines = std.mem.tokenizeAny(u8, val, "\r\n");
+                while (lines.next()) |line| {
+                    if (std.mem.trim(u8, line, " \t").len > 0) n += 1;
+                }
+                return try std.fmt.allocPrint(arena, "{d}", .{n});
+            },
+            else => return err,
+        };
+        return try std.fmt.allocPrint(arena, "{d}", .{items.len});
+    }
+    const items = try jsonArray(arena, val);
     const field = stripQuotes(dropKeyword(parts[1]));
     if (field.len == 0) return error.BadArgs;
     var out: std.ArrayList(u8) = .empty;
@@ -197,4 +211,22 @@ test "project() extracts one field; print(len()) resolves" {
     try std.testing.expectEqualStrings("[\"ISS-1\",\"ISS-2\"]", ids);
     const n = try evalExpr(arena, "len(issues)", &binds);
     try std.testing.expectEqualStrings("2", n);
+}
+
+test "len() counts non-empty lines for non-JSON text while project() still requires JSON" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const binds = [_]rlm_spec.Binding{
+        .{ .name = "files", .text = "a.log\nb.log\nc.log\n" },
+        .{ .name = "empty", .text = "" },
+        .{ .name = "blank", .text = "  \n\t\r\n" },
+        .{ .name = "issues", .text = "[{\"id\":\"ISS-1\"},{\"id\":\"ISS-2\"}]" },
+    };
+    try std.testing.expectEqualStrings("3", try evalExpr(arena, "len(files)", &binds));
+    try std.testing.expectEqualStrings("0", try evalExpr(arena, "len(empty)", &binds));
+    try std.testing.expectEqualStrings("0", try evalExpr(arena, "len(blank)", &binds));
+    try std.testing.expectEqualStrings("2", try evalExpr(arena, "len(issues)", &binds));
+    try std.testing.expectError(error.NotArray, evalExpr(arena, "project(files, \"id\")", &binds));
 }

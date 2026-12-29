@@ -124,7 +124,7 @@ fn parseFireStmt(a: Allocator, gpa: Allocator, stmt: []const u8, binds: []const 
         if (splitKw(part)) |kw| {
             if (std.mem.eql(u8, kw.key, "glob_ext")) {
                 const s = (try unquoteString(a, kw.val)) orelse return .{ .fail = failOut(gpa, "rlm: glob_ext must be a quoted string") };
-                if (!fire_pipe.isValidGlobExt(s)) return .{ .fail = failOut(gpa, "rlm: invalid glob_ext ([A-Za-z0-9._-], max 32 chars)") };
+                if (!fire_pipe.isValidGlobExt(s)) return .{ .fail = failOut(gpa, "rlm: invalid glob_ext (1-8 comma-separated [A-Za-z0-9._-] exts, max 64 chars)") };
                 glob_ext = s;
             } else if (std.mem.eql(u8, kw.key, "dir")) {
                 const s = (try unquoteString(a, kw.val)) orelse return .{ .fail = failOut(gpa, "rlm: dir must be a quoted string") };
@@ -388,4 +388,19 @@ test "rlm_fire: live bound-variable stdin piping, glob_ext+dir, and rc=1 empty p
     defer gpa.free(r4.text);
     try testing.expect(!r4.is_error);
     try testing.expectEqualStrings("0", std.mem.trim(u8, r4.text, " \r\n"));
+
+    try f.tmp.dir.writeFile(io, .{ .sub_path = "m.zig", .data = "const needle = 1;\n" });
+    try f.tmp.dir.writeFile(io, .{ .sub_path = "m.py", .data = "needle = 2\n" });
+    try f.tmp.dir.writeFile(io, .{ .sub_path = "m.md", .data = "needle docs\n" });
+    const r5 = try f.run("hits = fgrep(\"-H\", \"-F\", \"needle\", glob_ext=\"zig,py\")\nprint(hits)");
+    defer gpa.free(r5.text);
+    try testing.expect(!r5.is_error);
+    try testing.expect(std.mem.indexOf(u8, r5.text, "m.zig") != null);
+    try testing.expect(std.mem.indexOf(u8, r5.text, "m.py") != null);
+    try testing.expect(std.mem.indexOf(u8, r5.text, "m.md") == null);
+
+    const r6 = try f.run("files = ffd(\"-e\", \"jsonl\")\nn = len(files)\nprint(n)");
+    defer gpa.free(r6.text);
+    try testing.expect(!r6.is_error);
+    try testing.expectEqualStrings("3", std.mem.trim(u8, r6.text, " \r\n"));
 }
