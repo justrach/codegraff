@@ -3,6 +3,7 @@
 const std = @import("std");
 const tools = @import("tools.zig");
 const fire = @import("fire_tools.zig");
+const fire_pipe = @import("fire_pipe.zig");
 const jobs = @import("jobs.zig");
 const bash = @import("exec_bash.zig");
 const ToolSpec = @import("schema.zig").ToolSpec;
@@ -16,6 +17,7 @@ pub const read_only_specs = [_]ToolSpec{
     .{ .name = "ffd", .desc = "Prefer over shell fd for file searches: flags, pattern, directory. -g for a filename glob.", .schema = schema },
     .{ .name = "fdu", .desc = "Prefer over shell du for disk usage: flags, paths. -s for totals.", .schema = schema },
     .{ .name = "fjq", .desc = "Prefer over shell jq for JSON files: flags, filter, file. -r for raw strings.", .schema = schema },
+    fire_pipe.spec,
 };
 
 const fawk_spec = ToolSpec{ .name = "fawk", .desc = "Prefer over shell awk for simple text processing: flags, program, file. Pass the program as one argument without shell quotes.", .schema = schema };
@@ -42,6 +44,7 @@ pub fn catalogSpecs(plan_mode: bool) []const ToolSpec {
 }
 
 pub fn refusal(call: tools.ToolCall, restricted: bool) ?[]const u8 {
+    if (std.mem.eql(u8, call.name, "fire_pipe")) return fire_pipe.refusal(call, restricted);
     if (@import("no_local_tools.zig").enabled) return @import("no_local_tools.zig").refusal_text;
     if (!available() or !isTool(call.name)) return "Direct Fire tools require an enabled, verified bundle.";
     if (restricted and !isReadOnlyTool(call.name)) return "Direct fawk requires an unrestricted root session; read-only Fire tools (fgrep, ffd, fdu, fjq) stay available.";
@@ -57,6 +60,7 @@ pub fn refusal(call: tools.ToolCall, restricted: bool) ?[]const u8 {
 }
 
 fn readOnlyArgCheck(call: tools.ToolCall) ?bool {
+    if (std.mem.eql(u8, call.name, "fire_pipe")) return fire_pipe.readOnlyArgCheck(call);
     if (!isReadOnlyTool(call.name)) return null;
     if (!call.args_ok or call.input != .object or call.input.object.count() != 1) return null;
     const args = call.input.object.get("args") orelse return null;
@@ -98,6 +102,7 @@ pub fn isReadOnlyExternal(call: tools.ToolCall) bool {
 /// For approval, show simple paths verbatim so path and source guards still
 /// see them. Quote complex arguments for display only. Call after refusal().
 pub fn forPolicy(arena: std.mem.Allocator, call: tools.ToolCall) !tools.ToolCall {
+    if (std.mem.eql(u8, call.name, "fire_pipe")) return fire_pipe.forPolicy(arena, call);
     var buf: std.Io.Writer.Allocating = .init(arena);
     const w = &buf.writer;
     try w.writeAll(call.name);
@@ -122,6 +127,7 @@ pub fn forPolicy(arena: std.mem.Allocator, call: tools.ToolCall) !tools.ToolCall
 }
 
 pub fn exec(ctx: tools.ToolCtx, call: tools.ToolCall) !tools.ToolOutput {
+    if (std.mem.eql(u8, call.name, "fire_pipe")) return fire_pipe.exec(ctx, call);
     const gpa = ctx.gpa;
     if (refusal(call, ctx.from_sub or ctx.read_only_shell or @import("main.zig").plan_mode)) |why| return .{ .text = try gpa.dupe(u8, why), .is_error = true };
     var scratch = std.heap.ArenaAllocator.init(gpa);
@@ -145,7 +151,7 @@ pub fn exec(ctx: tools.ToolCtx, call: tools.ToolCall) !tools.ToolOutput {
     return out;
 }
 
-fn formatResult(gpa: std.mem.Allocator, name: []const u8, run: jobs.CappedRun) !tools.ToolOutput {
+pub fn formatResult(gpa: std.mem.Allocator, name: []const u8, run: jobs.CappedRun) !tools.ToolOutput {
     // #2061: only direct fgrep uses status 1 for no selected lines. Preserve
     // output from -c and -L, including the normal capture limit notices.
     var result = run;
@@ -172,11 +178,12 @@ test "fire_call: read-only Fire tools stay available in plan, subagent, and lean
     no_local.enabled = false;
     no_local.lean = true;
     try testing.expect(available());
-    try testing.expectEqual(@as(usize, 4), catalogSpecs(true).len);
-    try testing.expectEqual(@as(usize, 5), catalogSpecs(false).len);
+    try testing.expectEqual(@as(usize, 5), catalogSpecs(true).len);
+    try testing.expectEqual(@as(usize, 6), catalogSpecs(false).len);
     try testing.expect(no_local.leanKeeps("fgrep"));
     try testing.expect(no_local.leanKeeps("ffd"));
     try testing.expect(no_local.leanKeeps("fawk"));
+    try testing.expect(no_local.leanKeeps("fire_pipe"));
     _ = fire.setTestDir(null);
     try testing.expect(!no_local.leanKeeps("fgrep"));
     _ = fire.setTestDir("/tmp/test-fire");
@@ -213,6 +220,16 @@ test "fire_call: read-only Fire tools stay available in plan, subagent, and lean
     try testing.expect(!isReadOnlyInCwd(fawk_call));
     try testing.expect(!isReadOnlyExternal(fawk_call));
 
+    const pipe_ro = mk(a, "fire_pipe", "{\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"-F\",\"x\",\"src\"]},{\"tool\":\"fjq\",\"args\":[\"-s\",\"length\"]}]}");
+    try testing.expect(refusal(pipe_ro, true) == null);
+    try testing.expect(isReadOnlyInCwd(pipe_ro));
+    try testing.expect(!isReadOnlyExternal(pipe_ro));
+
+    const pipe_ext = mk(a, "fire_pipe", "{\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"-F\",\"x\",\"/etc/hosts\"]}]}");
+    try testing.expect(!isReadOnlyInCwd(pipe_ext));
+    try testing.expect(isReadOnlyExternal(pipe_ext));
+
     no_local.enabled = true;
     try testing.expect(refusal(grep_pipe, false) != null);
+    try testing.expect(refusal(pipe_ro, false) != null);
 }

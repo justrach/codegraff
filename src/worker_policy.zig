@@ -30,7 +30,7 @@ pub fn allows(name: []const u8) bool {
     for ([_][]const u8{ "read_file", "edit_file", "write_file", "shell", "bash" }) |allowed| {
         if (std.mem.eql(u8, name, allowed)) return true;
     }
-    return false;
+    return @import("fire_call.zig").isReadOnlyTool(name);
 }
 
 const description = "Worker-local ordered batch. Bindings last one call only. Up to 12 statements. Use read_file, edit_file, write_file, bash only. Stop on error or pending; verify the result." ++ rlm.repair_example;
@@ -70,6 +70,9 @@ test "worker policy: catalogs expose only a call-local batch on every wire" {
     }
     try std.testing.expect(Policy.parse("unexpected") == null);
     try std.testing.expectEqual(Policy.batch_v1, Policy.parse(null).?);
+    try std.testing.expect(allows("fire_pipe"));
+    try std.testing.expect(allows("fgrep"));
+    try std.testing.expect(!allows("fawk"));
 }
 
 const tools = @import("tools.zig");
