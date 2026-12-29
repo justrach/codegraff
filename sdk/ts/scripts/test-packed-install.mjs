@@ -42,7 +42,8 @@ function npmRun(args, cwd) {
 
 function pack(directory, destination) {
   const output = npmRun(["pack", directory, "--pack-destination", destination, "--json", "--silent"], SDK_ROOT);
-  const result = JSON.parse(output);
+  // npm 12 keys the results by package name; earlier releases return an array.
+  const result = Object.values(JSON.parse(output));
   if (result.length !== 1 || !result[0].filename) throw new Error(`unexpected npm pack output: ${output}`);
   return join(destination, result[0].filename);
 }
