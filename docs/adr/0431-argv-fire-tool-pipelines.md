@@ -18,11 +18,13 @@ Expose `fire_pipe` alongside the read-only direct Fire tools in
 
 - Accepts 1 to 8 `{tool, args}` stages using only bundled Fire tools
   (`fgrep`, `ffd`, `fdu`, `fjq`, `fawk`), with 1 to 128 non-control argument
-  strings per stage and optional `glob_ext` (`[A-Za-z0-9._-]`, 1 to 32 chars,
-  no leading `-`).
-- When `glob_ext` is set, runs bundled `ffd -e <glob_ext> .` first (sorted,
+  strings per stage (allowing `\t` for `fawk -F '\t'`), optional `glob_ext`
+  (`[A-Za-z0-9._-]`, 1 to 32 chars, no leading `-`), and optional `dir`
+  (requires `glob_ext`, 1 to 512 chars, no leading `-`, no control chars).
+- When `glob_ext` is set, runs bundled `ffd -e <glob_ext> <dir|.>` first (sorted,
   capped at 4 MiB / 2,048 paths) and appends the discovered relative paths to
-  stage 0's argv.
+  stage 0's argv. Stage 0 may not be `ffd` when `glob_ext` is set (preventing
+  filename streams from being piped into `fjq`/`fawk`/`fgrep`).
 - Chains intermediate stage stdout through private `0o600` temp files passed via
   `stdin_file` (8 MiB intermediate cap, `bash_stdout_cap` + `keep_tail` on the
   final stage) so large outputs cannot deadlock pipes.

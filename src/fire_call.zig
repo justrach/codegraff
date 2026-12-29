@@ -13,14 +13,14 @@ const schema =
 ;
 
 pub const read_only_specs = [_]ToolSpec{
-    .{ .name = "fgrep", .desc = "Prefer over shell grep for simple text searches: flags, pattern, file(s). Basic regex; -E for a|b, grouping or +, -F literal, -P Perl, -n line numbers, -c count. Use codedb for indexed source.", .schema = schema },
-    .{ .name = "ffd", .desc = "Prefer over shell fd for file searches: flags, pattern, directory. -g for a filename glob.", .schema = schema },
-    .{ .name = "fdu", .desc = "Prefer over shell du for disk usage: flags, paths. -s for totals.", .schema = schema },
-    .{ .name = "fjq", .desc = "Prefer over shell jq for JSON files: flags, filter, file. -r for raw strings.", .schema = schema },
+    .{ .name = "fgrep", .desc = "Direct grep: -E regex, -F literal, -i, -n, -c, -h. Use codedb for indexed code.", .schema = schema },
+    .{ .name = "ffd", .desc = "Direct fd: -e ext, -g glob, dir.", .schema = schema },
+    .{ .name = "fdu", .desc = "Direct du: -s totals, paths.", .schema = schema },
+    .{ .name = "fjq", .desc = "Direct jq: -r raw, -s slurp, filter, file(s).", .schema = schema },
     fire_pipe.spec,
 };
 
-const fawk_spec = ToolSpec{ .name = "fawk", .desc = "Prefer over shell awk for simple text processing: flags, program, file. Pass the program as one argument without shell quotes.", .schema = schema };
+const fawk_spec = ToolSpec{ .name = "fawk", .desc = "Direct awk: -F sep, program (one arg, no quotes), file(s).", .schema = schema };
 
 pub const specs = read_only_specs ++ [_]ToolSpec{fawk_spec};
 

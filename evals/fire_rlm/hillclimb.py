@@ -296,12 +296,21 @@ def summarize(label: str, results: list[Metrics]) -> dict[str, Any]:
     }
 
 
-def eval_batch(api_key: str, tasks: list[Task], fire_dir: Path, runner: str, cfg: CandidateConfig | None) -> list[Metrics]:
+def eval_batch(
+    api_key: str,
+    tasks: list[Task],
+    fire_dir: Path,
+    runner: str,
+    cfg: CandidateConfig | None,
+    *,
+    model: str = "deepseek-flash",
+    effort: str | None = "minimal",
+) -> list[Metrics]:
     def _one(t: Task) -> Metrics:
         if runner == "vanilla":
-            return run_vanilla(api_key, t, fire_dir)
+            return run_vanilla(api_key, t, fire_dir, model=model, reasoning_effort=(None if effort == "__default__" else effort))
         assert cfg is not None
-        return run_fire(api_key, t, cfg, fire_dir)
+        return run_fire(api_key, t, cfg, fire_dir, model=model, reasoning_effort=effort)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
         results = list(ex.map(_one, tasks))
@@ -313,8 +322,11 @@ def main() -> None:
     ap.add_argument("--mode", choices=["vanilla", "fire", "compare"], required=True)
     ap.add_argument("--candidate", choices=sorted(CANDIDATES.keys()), default="c0_baseline")
     ap.add_argument("--split", choices=["train", "heldout", "all"], default="train")
+    ap.add_argument("--model", default="deepseek-flash")
+    ap.add_argument("--effort", choices=["minimal", "none", "default"], default="minimal")
     ap.add_argument("--ledger", type=Path, default=None)
     args = ap.parse_args()
+    effort_val: str | None = "__default__" if args.effort == "default" else args.effort
 
     api_key = os.environ.get("CODEGRAFF_API_KEY", "").strip()
     if not api_key:
@@ -327,13 +339,14 @@ def main() -> None:
             tasks = [t for t in tasks if t.split == args.split]
 
         rows: list[dict[str, Any]] = []
+        prefix = "" if args.model == "deepseek-flash" else f"{args.model}:"
         if args.mode in ("vanilla", "compare"):
-            vr = eval_batch(api_key, tasks, fire_dir, "vanilla", None)
-            rows.append(summarize(f"vanilla:{args.split}", vr))
+            vr = eval_batch(api_key, tasks, fire_dir, "vanilla", None, model=args.model, effort=effort_val)
+            rows.append(summarize(f"{prefix}vanilla:{args.split}", vr))
         if args.mode in ("fire", "compare"):
             cfg = CANDIDATES[args.candidate]
-            fr = eval_batch(api_key, tasks, fire_dir, "fire", cfg)
-            rows.append(summarize(f"{cfg.name}:{args.split}", fr))
+            fr = eval_batch(api_key, tasks, fire_dir, "fire", cfg, model=args.model, effort=effort_val)
+            rows.append(summarize(f"{prefix}{cfg.name}:{args.split}", fr))
 
         if args.ledger:
             args.ledger.parent.mkdir(parents=True, exist_ok=True)

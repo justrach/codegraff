@@ -22,9 +22,9 @@ const stage_stdout_cap = 8 * 1024 * 1024;
 
 pub const spec = ToolSpec{
     .name = "fire_pipe",
-    .desc = "Chain 1-8 native Fire tools (fgrep, ffd, fdu, fjq, fawk) via direct argv piping with zero shell parsing. Optional glob_ext (e.g. jsonl, csv, log, zig) discovers matching files via ffd and appends them to stage 0 (omit file/dir args when glob_ext is set). Aggregate off-context with fjq -s (JSON/JSONL) or fawk (-F ',' CSV, -F '\\t' TSV; fgrep -h drops filename prefixes) so output stays compact.",
+    .desc = "Pipe 1-8 Fire tools (fgrep,ffd,fdu,fjq,fawk) with zero shell. Optional glob_ext(+dir) runs ffd and appends files to stage 0—omit file args and never put ffd as stage 0. Prefer over shell pipelines for multi-file filtering/aggregation (fjq -s, fawk -F ','/'\\t', fgrep -h).",
     .schema =
-    \\{"type":"object","properties":{"stages":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"tool":{"type":"string","enum":["fgrep","ffd","fdu","fjq","fawk"]},"args":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":128}},"required":["tool","args"],"additionalProperties":false}},"glob_ext":{"type":"string","minLength":1,"maxLength":32}},"required":["stages"],"additionalProperties":false}
+    \\{"type":"object","properties":{"stages":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"tool":{"type":"string","enum":["fgrep","ffd","fdu","fjq","fawk"]},"args":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":128}},"required":["tool","args"],"additionalProperties":false}},"glob_ext":{"type":"string","minLength":1,"maxLength":32},"dir":{"type":"string","minLength":1,"maxLength":512}},"required":["stages"],"additionalProperties":false}
     ,
 };
 
@@ -36,6 +36,7 @@ const Stage = struct {
 const Parsed = struct {
     stages: []Stage,
     glob_ext: ?[]const u8,
+    dir: ?[]const u8,
 };
 
 fn isFireToolName(name: []const u8) bool {
@@ -53,7 +54,13 @@ fn isValidGlobExt(ext: []const u8) bool {
     return true;
 }
 
-const invalid_msg = "Pass stages as 1-8 {tool, args} objects using Fire tools (fgrep, ffd, fdu, fjq, fawk), 1-128 non-control arg strings per stage, and optional glob_ext ([A-Za-z0-9._-], max 32 chars).";
+const invalid_msg = "Pass stages as 1-8 {tool, args} objects using Fire tools (fgrep, ffd, fdu, fjq, fawk), 1-128 non-control arg strings per stage, optional glob_ext ([A-Za-z0-9._-], max 32 chars), and optional dir (requires glob_ext, max 512 chars).";
+
+fn isValidDir(dir: []const u8) bool {
+    if (dir.len == 0 or dir.len > 512 or dir[0] == '-') return false;
+    for (dir) |c| if (std.ascii.isControl(c)) return false;
+    return true;
+}
 
 fn parseCall(a: Allocator, call: tools.ToolCall) ?Parsed {
     if (!call.args_ok or call.input != .object) return null;
@@ -63,7 +70,12 @@ fn parseCall(a: Allocator, call: tools.ToolCall) ?Parsed {
         if (gv != .string or !isValidGlobExt(gv.string)) return null;
         glob_ext = gv.string;
     }
-    const expected_keys: usize = if (glob_ext != null) 2 else 1;
+    var dir: ?[]const u8 = null;
+    if (obj.get("dir")) |dv| {
+        if (glob_ext == null or dv != .string or !isValidDir(dv.string)) return null;
+        dir = dv.string;
+    }
+    const expected_keys: usize = 1 + @as(usize, if (glob_ext != null) 1 else 0) + @as(usize, if (dir != null) 1 else 0);
     if (obj.count() != expected_keys) return null;
     const stages_val = obj.get("stages") orelse return null;
     if (stages_val != .array) return null;
@@ -83,7 +95,7 @@ fn parseCall(a: Allocator, call: tools.ToolCall) ?Parsed {
         }
         stages[i] = .{ .tool = tv.string, .args = av.array.items };
     }
-    return .{ .stages = stages, .glob_ext = glob_ext };
+    return .{ .stages = stages, .glob_ext = glob_ext, .dir = dir };
 }
 
 pub fn refusal(call: tools.ToolCall, restricted: bool) ?[]const u8 {
@@ -92,6 +104,9 @@ pub fn refusal(call: tools.ToolCall, restricted: bool) ?[]const u8 {
     var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer scratch.deinit();
     const parsed = parseCall(scratch.allocator(), call) orelse return invalid_msg;
+    if (parsed.glob_ext != null and std.mem.eql(u8, parsed.stages[0].tool, "ffd")) {
+        return "Do not put ffd as stage 0 when glob_ext is set; glob_ext already runs ffd and passes matching files to stage 0 (start with fjq, fawk, or fgrep).";
+    }
     if (restricted) {
         for (parsed.stages) |stage| {
             if (std.mem.eql(u8, stage.tool, "fawk")) {
@@ -107,7 +122,7 @@ pub fn readOnlyArgCheck(call: tools.ToolCall) ?bool {
     defer scratch.deinit();
     const parsed = parseCall(scratch.allocator(), call) orelse return null;
     const policy = @import("harness_policy.zig");
-    var has_external = false;
+    var has_external = if (parsed.dir) |d| policy.flaggedPath(d) != null else false;
     for (parsed.stages) |stage| {
         if (std.mem.eql(u8, stage.tool, "fawk")) return null;
         var past_dash_dash = false;
@@ -158,7 +173,8 @@ pub fn forPolicy(arena: Allocator, call: tools.ToolCall) !tools.ToolCall {
     if (parsed.glob_ext) |ext| {
         try w.writeAll("ffd -e");
         try writeDisplayArg(w, ext);
-        try w.writeAll(" . | ");
+        try writeDisplayArg(w, parsed.dir orelse ".");
+        try w.writeAll(" | ");
     }
     for (parsed.stages, 0..) |stage, i| {
         if (i > 0) try w.writeAll(" | ");
@@ -202,9 +218,9 @@ fn writeTempFile(a: Allocator, io: Io, env: ?*const std.process.Environ.Map, dat
     return path;
 }
 
-fn discoverFiles(gpa: Allocator, a: Allocator, io: Io, cwd: ?[]const u8, ext: []const u8) !union(enum) { files: [][]const u8, err: tools.ToolOutput } {
+fn discoverFiles(gpa: Allocator, a: Allocator, io: Io, cwd: ?[]const u8, ext: []const u8, dir: []const u8) !union(enum) { files: [][]const u8, err: tools.ToolOutput } {
     const ffd_bin = try toolBinary(a, "ffd");
-    const argv = [_][]const u8{ ffd_bin, "-e", ext, "." };
+    const argv = [_][]const u8{ ffd_bin, "-e", ext, ".", dir };
     var opts = jobs.toolRunOptions(cwd);
     opts.keep_tail = false;
     const run = try jobs.runCappedWithOptions(gpa, io, &argv, glob_stdout_cap, tools.bash_stderr_cap, bash.subagent_deadline_ms, opts);
@@ -253,7 +269,7 @@ pub fn exec(ctx: tools.ToolCtx, call: tools.ToolCall) !tools.ToolOutput {
     const policy = try forPolicy(a, call);
     if (tools.codedbGuard(ctx, policy) orelse tools.shellHookGate(ctx, policy, "fire_pipe") orelse @import("codedbpro_report.zig").licensedGate(ctx, policy)) |blocked| return blocked;
 
-    const glob_files: []const []const u8 = if (parsed.glob_ext) |ext| switch (try discoverFiles(gpa, a, ctx.io, ctx.agent_cwd, ext)) {
+    const glob_files: []const []const u8 = if (parsed.glob_ext) |ext| switch (try discoverFiles(gpa, a, ctx.io, ctx.agent_cwd, ext, parsed.dir orelse ".")) {
         .err => |err_out| {
             tools.runShellPostHooks(ctx, policy, err_out, "fire_pipe");
             return err_out;
@@ -373,6 +389,15 @@ test "fire_pipe: validation, fawk restriction, read-only checks, and policy rend
     const glob_rendered = try forPolicy(a, glob_pipe);
     try testing.expectEqualStrings("ffd -e jsonl . | fgrep -F err | fjq -s length", glob_rendered.input.object.get("command").?.string);
 
+    const dir_pipe = mk(a, "{\"glob_ext\":\"json\",\"dir\":\"services\",\"stages\":[{\"tool\":\"fjq\",\"args\":[\"-s\",\"length\"]}]}");
+    try testing.expect(refusal(dir_pipe, true) == null);
+    try testing.expectEqual(@as(?bool, false), readOnlyArgCheck(dir_pipe));
+    const dir_rendered = try forPolicy(a, dir_pipe);
+    try testing.expectEqualStrings("ffd -e json services | fjq -s length", dir_rendered.input.object.get("command").?.string);
+
+    const ext_dir_pipe = mk(a, "{\"glob_ext\":\"json\",\"dir\":\"/etc\",\"stages\":[{\"tool\":\"fjq\",\"args\":[\"-s\",\"length\"]}]}");
+    try testing.expectEqual(@as(?bool, true), readOnlyArgCheck(ext_dir_pipe));
+
     const fawk_pipe = mk(a, "{\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"x\",\"a.log\"]},{\"tool\":\"fawk\",\"args\":[\"-F\",\"\\t\",\"{n++} END{print n+0}\"]}]}");
     try testing.expect(refusal(fawk_pipe, true) != null);
     try testing.expect(refusal(fawk_pipe, false) == null);
@@ -393,6 +418,9 @@ test "fire_pipe: validation, fawk restriction, read-only checks, and policy rend
         "{\"glob_ext\":\"-bad\",\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"a\"]}]}",
         "{\"glob_ext\":\"a/b\",\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"a\"]}]}",
         "{\"glob_ext\":\"\",\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"a\"]}]}",
+        "{\"dir\":\"services\",\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"a\"]}]}",
+        "{\"glob_ext\":\"json\",\"dir\":\"-bad\",\"stages\":[{\"tool\":\"fjq\",\"args\":[\"-s\",\"length\"]}]}",
+        "{\"glob_ext\":\"json\",\"stages\":[{\"tool\":\"ffd\",\"args\":[\"-g\",\"*.json\"]},{\"tool\":\"fjq\",\"args\":[\"-s\",\"length\"]}]}",
         "{\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"a\\nb\"]}]}",
         "{\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"a\"],\"extra\":true}]}",
         "{\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"a\"]},{\"tool\":\"fgrep\",\"args\":[\"a\"]},{\"tool\":\"fgrep\",\"args\":[\"a\"]},{\"tool\":\"fgrep\",\"args\":[\"a\"]},{\"tool\":\"fgrep\",\"args\":[\"a\"]},{\"tool\":\"fgrep\",\"args\":[\"a\"]},{\"tool\":\"fgrep\",\"args\":[\"a\"]},{\"tool\":\"fgrep\",\"args\":[\"a\"]},{\"tool\":\"fgrep\",\"args\":[\"a\"]}]}",
@@ -418,6 +446,8 @@ test "fire_pipe: live glob_ext pipeline, fgrep rc=1 passthrough, and rlm dispatc
     defer f.deinit();
     try f.tmp.dir.writeFile(io, .{ .sub_path = "a.jsonl", .data = "{\"env\":\"prod\",\"cost\":10}\n{\"env\":\"dev\",\"cost\":99}\n" });
     try f.tmp.dir.writeFile(io, .{ .sub_path = "b.jsonl", .data = "{\"env\":\"prod\",\"cost\":25}\n" });
+    try f.tmp.dir.createDir(io, "sub", .default_dir);
+    try f.tmp.dir.writeFile(io, .{ .sub_path = "sub/c.jsonl", .data = "{\"env\":\"prod\",\"cost\":7}\n" });
 
     const ctx = f.ctx();
     const sum_call: tools.ToolCall = .{
@@ -428,7 +458,17 @@ test "fire_pipe: live glob_ext pipeline, fgrep rc=1 passthrough, and rlm dispatc
     const sum_out = try exec(ctx, sum_call);
     defer gpa.free(sum_out.text);
     try testing.expect(!sum_out.is_error);
-    try testing.expectEqualStrings("35", std.mem.trim(u8, sum_out.text, " \r\n"));
+    try testing.expectEqualStrings("42", std.mem.trim(u8, sum_out.text, " \r\n"));
+
+    const sub_call: tools.ToolCall = .{
+        .id = "s1b",
+        .name = "fire_pipe",
+        .input = try std.json.parseFromSliceLeaky(Value, a, "{\"glob_ext\":\"jsonl\",\"dir\":\"sub\",\"stages\":[{\"tool\":\"fjq\",\"args\":[\"-s\",\"map(.cost) | add\"]}]}", .{}),
+    };
+    const sub_out = try exec(ctx, sub_call);
+    defer gpa.free(sub_out.text);
+    try testing.expect(!sub_out.is_error);
+    try testing.expectEqualStrings("7", std.mem.trim(u8, sub_out.text, " \r\n"));
 
     const nomatch_call: tools.ToolCall = .{
         .id = "s2",
@@ -443,5 +483,5 @@ test "fire_pipe: live glob_ext pipeline, fgrep rc=1 passthrough, and rlm dispatc
     const rlm_out = try f.run("r = fire_pipe({\"glob_ext\":\"jsonl\",\"stages\":[{\"tool\":\"fgrep\",\"args\":[\"-h\",\"\\\"prod\\\"\"]},{\"tool\":\"fjq\",\"args\":[\"-s\",\"length\"]}]})\nprint(r)");
     defer gpa.free(rlm_out.text);
     try testing.expect(!rlm_out.is_error);
-    try testing.expectEqualStrings("2", std.mem.trim(u8, rlm_out.text, " \r\n"));
+    try testing.expectEqualStrings("3", std.mem.trim(u8, rlm_out.text, " \r\n"));
 }

@@ -469,6 +469,7 @@ def _run_loop(
     dispatch: Any,
     max_turns: int,
     reasoning_effort: str | None,
+    model: str = DEFAULT_MODEL,
 ) -> Metrics:
     t0 = time.monotonic()
     m = Metrics(task_id=task.task_id, domain=task.domain, split=task.split, passed=False, answer="")
@@ -481,6 +482,7 @@ def _run_loop(
         msg, u = call_llm(
             api_key,
             messages,
+            model=model,
             tools=(None if force_final else tools),
             reasoning_effort=reasoning_effort,
         )
@@ -510,7 +512,14 @@ def _run_loop(
     return m
 
 
-def run_vanilla(api_key: str, task: Task, fire_dir: Path) -> Metrics:
+def run_vanilla(
+    api_key: str,
+    task: Task,
+    fire_dir: Path,
+    *,
+    model: str = DEFAULT_MODEL,
+    reasoning_effort: str | None = "minimal",
+) -> Metrics:
     cap = 32_000
     if task.mode == "db":
         db_path = task.corpus_dir / "memory.db"
@@ -521,7 +530,7 @@ def run_vanilla(api_key: str, task: Task, fire_dir: Path) -> Metrics:
             if name == "log_query":
                 return trim_lines(_sql_ro(db_path, str(args.get("sql", ""))), cap)
             return f"Unknown tool: {name}"
-        return _run_loop(api_key, task, sys_p, _vanilla_tools_schema("db"), disp, max_turns=6, reasoning_effort="minimal")
+        return _run_loop(api_key, task, sys_p, _vanilla_tools_schema("db"), disp, max_turns=6, reasoning_effort=reasoning_effort, model=model)
 
     sys_p = "Answer accurately using list_files, grep_files, and read_file on the workspace. Give a concise final answer with exact values."
     def disp_f(name: str, args: dict[str, Any]) -> str:
@@ -539,17 +548,28 @@ def run_vanilla(api_key: str, task: Task, fire_dir: Path) -> Metrics:
             r = subprocess.run([str(fire_dir / "fgrep"), "-rnE", "--", pat, sub], cwd=task.corpus_dir, capture_output=True, timeout=15)
             return trim_lines(r.stdout.decode("utf-8", errors="replace"), cap) if r.returncode == 0 else "No matches."
         return f"Unknown tool: {name}"
-    return _run_loop(api_key, task, sys_p, _vanilla_tools_schema("files"), disp_f, max_turns=8, reasoning_effort="minimal")
+    return _run_loop(api_key, task, sys_p, _vanilla_tools_schema("files"), disp_f, max_turns=8, reasoning_effort=reasoning_effort, model=model)
 
 
-def run_fire(api_key: str, task: Task, cfg: CandidateConfig, fire_dir: Path) -> Metrics:
+def run_fire(
+    api_key: str,
+    task: Task,
+    cfg: CandidateConfig,
+    fire_dir: Path,
+    *,
+    model: str = DEFAULT_MODEL,
+    reasoning_effort: str | None = "minimal",
+) -> Metrics:
+    eff = reasoning_effort if reasoning_effort is not None else cfg.reasoning_effort
+    if reasoning_effort == "__default__":
+        eff = None
     if task.mode == "db":
         db_path = task.corpus_dir / "memory.db"
         def disp(name: str, args: dict[str, Any]) -> str:
             if name == "fire_rlm":
                 return exec_fire_db_filter(fire_dir, db_path, args, cfg.stdout_cap_bytes)
             return f"Unknown tool: {name}"
-        return _run_loop(api_key, task, cfg.sys_prompt_db, _fire_tools_schema(cfg, "db"), disp, max_turns=cfg.max_turns_db, reasoning_effort=cfg.reasoning_effort)
+        return _run_loop(api_key, task, cfg.sys_prompt_db, _fire_tools_schema(cfg, "db"), disp, max_turns=cfg.max_turns_db, reasoning_effort=eff, model=model)
 
     def disp_f(name: str, args: dict[str, Any]) -> str:
         if name == "fire_pipe":
@@ -560,4 +580,4 @@ def run_fire(api_key: str, task: Task, cfg: CandidateConfig, fire_dir: Path) -> 
             sargs = args.get("args") or []
             return exec_fire_pipe(fire_dir, task.corpus_dir, {"stages": [{"tool": name, "args": sargs}]}, cfg.stdout_cap_bytes, cfg.max_glob_files)
         return f"Unknown tool: {name}"
-    return _run_loop(api_key, task, cfg.sys_prompt_files, _fire_tools_schema(cfg, "files"), disp_f, max_turns=cfg.max_turns_files, reasoning_effort=cfg.reasoning_effort)
+    return _run_loop(api_key, task, cfg.sys_prompt_files, _fire_tools_schema(cfg, "files"), disp_f, max_turns=cfg.max_turns_files, reasoning_effort=eff, model=model)
