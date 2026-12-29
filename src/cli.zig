@@ -37,8 +37,38 @@ pub fn updateAvailableLine(io: Io, gpa: Allocator, arena: Allocator, skip: bool)
 /// current (unless --force); --check only reports, never installs. The actual
 /// download, codesign, and atomic binary swap are delegated to install.sh
 /// (curl | sh) — that platform-specific logic already lives there, so we don't
-/// reimplement it. HARNESS_NO_GRAFF=1 keeps the installer from also pulling in
-/// the companion suite: an update touches only graff itself.
+/// reimplement it. HARNESS_NO_SUITE=1 skips the external companion suite while
+/// still keeping codedb and the native Fire compiler kit current alongside the
+/// embedded fire-tools bundle (users can opt out with HARNESS_NO_GRAFF=1).
+pub const default_install_url = "https://github.com/justrach/codegraff/releases/latest/download/install.sh";
+pub const posix_update_script = "f=$(mktemp) || exit 1; trap 'rm -f \"$f\"' EXIT; curl -fsSL \"$1\" -o \"$f\" || exit 1; HARNESS_NO_SUITE=1 sh \"$f\"";
+pub const posix_companions_script = "f=$(mktemp) || exit 1; trap 'rm -f \"$f\"' EXIT; curl -fsSL \"$1\" -o \"$f\" || exit 1; sh \"$f\" --companions-only";
+
+fn resolveInstallUrl(environ: *const std.process.Environ.Map) []const u8 {
+    return environ.get("GRAFF_INSTALL_URL") orelse environ.get("HARNESS_INSTALL_URL") orelse default_install_url;
+}
+
+fn shouldRefreshCompanions(environ: *const std.process.Environ.Map) bool {
+    const val = environ.get("HARNESS_NO_GRAFF") orelse return true;
+    return val.len == 0;
+}
+
+fn refreshCompanions(io: Io, gpa: Allocator, environ: *const std.process.Environ.Map, install_url: []const u8, out: *Io.Writer) void {
+    if (!shouldRefreshCompanions(environ)) return;
+    if (builtin.os.tag == .windows) {
+        @import("update_windows.zig").refreshCompanions(io, gpa, environ, out);
+        return;
+    }
+    var child = std.process.spawn(io, .{
+        .argv = &.{ "/bin/sh", "-c", posix_companions_script, "sh", install_url },
+    }) catch return;
+    const term = child.wait(io) catch return;
+    if (term != .exited or term.exited != 0) {
+        out.writeAll("  note: companion refresh (codedb/fire) skipped — offline or unavailable\n") catch {};
+        out.flush() catch {};
+    }
+}
+
 pub fn updateCommand(
     io: Io,
     gpa: Allocator,
@@ -47,8 +77,7 @@ pub fn updateCommand(
     force: bool,
     check_only: bool,
 ) !void {
-    const install_url = environ.get("GRAFF_INSTALL_URL") orelse environ.get("HARNESS_INSTALL_URL") orelse
-        "https://github.com/justrach/codegraff/releases/latest/download/install.sh";
+    const install_url = resolveInstallUrl(environ);
 
     var obuf: [4096]u8 = undefined;
     var ow = Io.File.stdout().writer(io, &obuf);
@@ -114,6 +143,7 @@ pub fn updateCommand(
             }
             try out.print("graff is already up to date (v{s})\n", .{cur_raw});
             try out.flush();
+            refreshCompanions(io, gpa, environ, install_url, out);
             return;
         }
         // Refuse to downgrade a build whose version is strictly ahead of the
@@ -147,7 +177,7 @@ pub fn updateCommand(
     // Pass it as positional $1 instead — the shell never re-parses it and curl
     // receives it verbatim.
     var child = std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", "f=$(mktemp) || exit 1; trap 'rm -f \"$f\"' EXIT; curl -fsSL \"$1\" -o \"$f\" || exit 1; HARNESS_NO_GRAFF=1 sh \"$f\"", "sh", install_url },
+        .argv = &.{ "/bin/sh", "-c", posix_update_script, "sh", install_url },
     }) catch |err|
         std.process.fatal("update: could not launch installer: {t}", .{err});
     const term = child.wait(io) catch std.process.fatal("update: installer did not exit cleanly", .{});
@@ -194,5 +224,20 @@ pub fn updateBetaCommand(io: Io, gpa: Allocator, arena: Allocator, environ: *con
         else => std.process.fatal("beta update: {s}", .{report.detail}),
     }
     try out.flush();
+    if (!check_only) switch (report.kind) {
+        .installed, .current, .already_installed => refreshCompanions(io, gpa, environ, resolveInstallUrl(environ), out),
+        else => {},
+    };
     _ = arena;
+}
+
+test "cli update refreshes codedb and firelang companions while skipping the suite" {
+    try std.testing.expect(std.mem.indexOf(u8, posix_update_script, "HARNESS_NO_SUITE=1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, posix_update_script, "HARNESS_NO_GRAFF=1") == null);
+    try std.testing.expect(std.mem.indexOf(u8, posix_companions_script, "--companions-only") != null);
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    try std.testing.expect(shouldRefreshCompanions(&env));
+    try env.put("HARNESS_NO_GRAFF", "1");
+    try std.testing.expect(!shouldRefreshCompanions(&env));
 }

@@ -12,9 +12,22 @@ per-stage argv safety and shell-free argument passing.
 
 ## Decision
 
-Expose `fire_pipe` alongside the read-only direct Fire tools in
-`fire_call.read_only_specs` so REPL, ACP, plan mode, subagents, `--lean`,
-`--no-local-tools`, SDK generation, and `rlm` share one definition and gate.
+Expose `fire_pipe` as the single default advertised Fire tool (1 schema instead
+of 6) in `fire_call.read_only_specs` and `fire_call.specs` so REPL, ACP, plan
+mode, subagents, `--lean`, `--no-local-tools`, SDK generation, and `rlm` share
+one definition and gate. Legacy standalone Fire tool names (`fgrep`, `ffd`,
+`fdu`, `fjq`, `fawk`) remain recognized for runtime dispatch, policy checks, and
+session replay compatibility, but are no longer advertised in the default tool
+catalog.
+
+- Cuts per-call schema overhead on models that pick `shell` and steers tool
+  callers toward single-call pipelines instead of multi-turn standalone Fire
+  tool sprawl.
+- Keeps the native `firelang` (`fire`/`firec`) compiler kit and `codedb` up to
+  date on every `graff update` (stable, up-to-date companion refresh, and
+  `--beta`, skipping the external companion suite via `HARNESS_NO_SUITE=1` while
+  honoring `HARNESS_NO_GRAFF=1`, `HARNESS_NO_CODEDB=1`, and `HARNESS_NO_FIRE=1`)
+  alongside the embedded `fire-tools` GF02 bundle.
 
 - Accepts 1 to 8 `{tool, args}` stages using only bundled Fire tools
   (`fgrep`, `ffd`, `fdu`, `fjq`, `fawk`), with 1 to 128 non-control argument

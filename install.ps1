@@ -7,6 +7,7 @@
 #   GRAFF_VERSION      a release tag such as v0.0.302.20 (default: the latest release)
 #   HARNESS_NO_GRAFF=1 skip companion tools (including fire)
 #   HARNESS_NO_FIRE=1  do not install or update the native Fire compiler kit
+#   GRAFF_FIRE_ONLY=1  update only the native Fire compiler kit (skip graff.exe)
 #   GRAFF_NO_PATH=1    do not add the install directory to the user PATH
 #
 # Unlike install.sh this runs no `graff mcp install`: that sets up a
@@ -37,6 +38,7 @@ Write-Host "  platform  $target"
 Write-Host "  install   $dir"
 Write-Host ''
 
+if ($env:GRAFF_FIRE_ONLY -ne '1') {
 if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) {
     Fail 'tar.exe was not found (it ships with Windows 10 1803 and later)'
 }
@@ -122,6 +124,7 @@ $code = $LASTEXITCODE
 $version = $output | Select-Object -First 1
 if ($code -ne 0) { Fail "graff.exe did not start: $version" }
 Write-Host "  version   $version"
+}
 
 # Best-effort native Fire compiler kit (compiler + Z3 + .fire-build/).
 if ($env:HARNESS_NO_GRAFF -ne '1' -and $env:HARNESS_NO_FIRE -ne '1') {

@@ -24,7 +24,8 @@ esac
 #
 # Env overrides: HARNESS_REPO (source repo), HARNESS_DIR (install dir),
 # HARNESS_BUILD=source (skip the release download and compile),
-# HARNESS_NO_GRAFF=1 (skip the codedb/zigrep companion suite),
+# HARNESS_NO_GRAFF=1 (skip the codedb/zigrep companion suite, codedb, and fire),
+# HARNESS_NO_SUITE=1 (skip only the companion suite; still update codedb and fire),
 # HARNESS_NO_CODEDB=1 (leave codedb alone),
 # HARNESS_NO_FIRE=1 (leave fire alone),
 # HARNESS_NO_PATH=1 (do not append the install dir to ~/.zshrc / ~/.bashrc).
@@ -364,6 +365,29 @@ build_from_source() {
   [ -n "$tmp" ] && rm -rf "$tmp"
 }
 
+update_companions() {
+  local platform="$1"
+  # After the suite, which may install codedb itself: keep codedb current.
+  if [ -z "${HARNESS_NO_GRAFF:-}" ] && [ -z "${HARNESS_NO_CODEDB:-}" ]; then
+    printf "  ${D}│${N} %-10s " "codedb"
+    case "$(update_codedb "$platform")" in
+      current) printf "${G}✓${N} (up to date)\n" ;;
+      installed*) printf "${G}✓${N} (updated)\n" ;;
+      *) printf "${Y}skipped${N} ${D}(codedb release unavailable — graff still works)${N}\n" ;;
+    esac
+  fi
+
+  if [ -z "${HARNESS_NO_GRAFF:-}" ] && [ -z "${HARNESS_NO_FIRE:-}" ]; then
+    printf "  ${D}│${N} %-10s " "fire"
+    case "$(update_fire "$platform")" in
+      current) printf "${G}✓${N} (up to date)\n" ;;
+      installed*) printf "${G}✓${N} (updated)\n" ;;
+      skipped) printf "${D}skipped${N} ${D}(unsupported platform)${N}\n" ;;
+      *) printf "${Y}skipped${N} ${D}(fire release unavailable — graff still works)${N}\n" ;;
+    esac
+  fi
+}
+
 main() {
   local platform
   platform="$(detect_platform)"
@@ -375,11 +399,11 @@ main() {
   # Kick off the companion suite install in the background so it downloads in
   # parallel with the graff binary below — it's the slow part (a full curl|sh of
   # codedb-pro + the zigrep/zigread/zigpatch suite). Reaped before the summary.
-  # Empty suite_pid = already present or opted out (HARNESS_NO_GRAFF) → nothing to wait on.
+  # Empty suite_pid = already present or opted out (HARNESS_NO_GRAFF / HARNESS_NO_SUITE) → nothing to wait on.
   # Tools installer = codegraff.com/install.sh; --max-time bounds it; override via GRAFF_SUITE_URL.
   GRAFF_SUITE_URL="${GRAFF_SUITE_URL:-https://codegraff.com/install.sh}"
   suite_pid=""; suite_log=""
-  if [ -z "${HARNESS_NO_GRAFF:-}" ] && ! { command -v codedb-pro >/dev/null 2>&1 && command -v zigpatch >/dev/null 2>&1; }; then
+  if [ -z "${HARNESS_NO_GRAFF:-}" ] && [ -z "${HARNESS_NO_SUITE:-}" ] && ! { command -v codedb-pro >/dev/null 2>&1 && command -v zigpatch >/dev/null 2>&1; }; then
     suite_log="$(mktemp)"
     ( curl -fsSL --max-time 120 "$GRAFF_SUITE_URL" | sh >/dev/null 2>&1 && echo ok || echo fail ) >"$suite_log" 2>&1 &
     suite_pid=$!
@@ -400,8 +424,9 @@ main() {
   # Reap the companion suite install that was kicked off in parallel at the top
   # of main() (muonry, zigrep/zigread/zigpatch, codedb — they back the @ picker,
   # the codedb tool, and zigpatch's atomic edit_file splices; the harness works
-  # fully without it, premium paths just stay dormant). Skip with HARNESS_NO_GRAFF=1.
-  if [ -z "${HARNESS_NO_GRAFF:-}" ]; then
+  # fully without it, premium paths just stay dormant). Skip with HARNESS_NO_GRAFF=1
+  # or HARNESS_NO_SUITE=1.
+  if [ -z "${HARNESS_NO_GRAFF:-}" ] && [ -z "${HARNESS_NO_SUITE:-}" ]; then
     printf "  ${D}│${N} %-10s " "suite"
     if [ -z "$suite_pid" ]; then
       printf "${G}✓${N} (already present)\n"
@@ -416,25 +441,7 @@ main() {
     fi
   fi
 
-  # After the suite, which may install codedb itself: keep codedb current.
-  if [ -z "${HARNESS_NO_GRAFF:-}" ] && [ -z "${HARNESS_NO_CODEDB:-}" ]; then
-    printf "  ${D}│${N} %-10s " "codedb"
-    case "$(update_codedb "$platform")" in
-      current) printf "${G}✓${N} (up to date)\n" ;;
-      installed*) printf "${G}✓${N} (updated)\n" ;;
-      *) printf "${Y}skipped${N} ${D}(codedb release unavailable — graff still works)${N}\n" ;;
-    esac
-  fi
-
-  if [ -z "${HARNESS_NO_GRAFF:-}" ] && [ -z "${HARNESS_NO_FIRE:-}" ]; then
-    printf "  ${D}│${N} %-10s " "fire"
-    case "$(update_fire "$platform")" in
-      current) printf "${G}✓${N} (up to date)\n" ;;
-      installed*) printf "${G}✓${N} (updated)\n" ;;
-      skipped) printf "${D}skipped${N} ${D}(unsupported platform)${N}\n" ;;
-      *) printf "${Y}skipped${N} ${D}(fire release unavailable — graff still works)${N}\n" ;;
-    esac
-  fi
+  update_companions "$platform"
 
   ensure_path
   if [ "${GRAFF_NO_MCP:-}" != "1" ]; then
@@ -536,6 +543,11 @@ if [ "${1:-}" = "--fire-only" ]; then
     exit 0
   fi
   update_fire "$(detect_platform)"
+  exit 0
+fi
+
+if [ "${1:-}" = "--companions-only" ]; then
+  update_companions "$(detect_platform)"
   exit 0
 fi
 

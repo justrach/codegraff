@@ -60,6 +60,22 @@ out="$(HARNESS_DIR="$prefix/bin" FIRE_VERSION="$ver" FIRE_DIST_URL="http://127.0
 out="$(HARNESS_DIR="$prefix/bin" FIRE_VERSION="$ver" FIRE_DIST_URL="http://127.0.0.1:$port" bash "$INSTALLER" --fire-only)"
 [ "$out" = "current" ] || fail "expected current, got: $out"
 
+# --companions-only honors HARNESS_NO_SUITE=1 while still updating fire.
+prefix_comp="$tmp/prefix-comp"
+mkdir -p "$prefix_comp/bin"
+out="$(HARNESS_DIR="$prefix_comp/bin" HARNESS_NO_SUITE=1 HARNESS_NO_CODEDB=1 FIRE_VERSION="$ver" FIRE_DIST_URL="http://127.0.0.1:$port" bash "$INSTALLER" --companions-only)"
+printf '%s\n' "$out" | grep -q 'fire' || fail "expected fire status in companions-only, got: $out"
+[ -x "$prefix_comp/bin/fire" ] || fail "companions-only with HARNESS_NO_SUITE=1 did not install fire"
+out="$(HARNESS_DIR="$prefix_comp/bin" HARNESS_NO_SUITE=1 HARNESS_NO_CODEDB=1 FIRE_VERSION="$ver" FIRE_DIST_URL="http://127.0.0.1:$port" bash "$INSTALLER" --companions-only)"
+printf '%s\n' "$out" | grep -q 'up to date' || fail "expected up to date on rerun, got: $out"
+
+# --companions-only honors HARNESS_NO_GRAFF=1 opt-out.
+prefix_off="$tmp/prefix-off"
+mkdir -p "$prefix_off/bin"
+out="$(HARNESS_DIR="$prefix_off/bin" HARNESS_NO_GRAFF=1 FIRE_VERSION="$ver" FIRE_DIST_URL="http://127.0.0.1:$port" bash "$INSTALLER" --companions-only)"
+[ -z "$out" ] || fail "expected empty output with HARNESS_NO_GRAFF=1, got: $out"
+[ ! -e "$prefix_off/bin/fire" ] || fail "HARNESS_NO_GRAFF=1 still installed fire"
+
 # Tampered SHA256SUMS is rejected without clobbering existing install.
 printf '%064d  %s.tar.gz\n' 0 "$kit_name" > "$dist/SHA256SUMS"
 prefix2="$tmp/prefix2"

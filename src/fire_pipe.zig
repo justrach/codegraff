@@ -22,7 +22,7 @@ const stage_stdout_cap = 8 * 1024 * 1024;
 
 pub const spec = ToolSpec{
     .name = "fire_pipe",
-    .desc = "Pipe 1-8 Fire tools (fgrep,ffd,fdu,fjq,fawk) with zero shell. Optional glob_ext(+dir) runs ffd and appends files to stage 0—omit file args and never put ffd as stage 0. Prefer over shell pipelines for multi-file filtering/aggregation (fjq -s, fawk -F ','/'\\t', fgrep -h).",
+    .desc = "Run 1-8 native Fire tools (fgrep,ffd,fdu,fjq,fawk) in one shell-free pipeline. Optional glob_ext(+dir) runs ffd and passes files to stage 0 (omit file args; never put ffd as stage 0). Prefer over shell pipelines/read loops for multi-file search, filtering, and aggregation (fjq -s, fawk -F ','/'\\t', fgrep -h).",
     .schema =
     \\{"type":"object","properties":{"stages":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"tool":{"type":"string","enum":["fgrep","ffd","fdu","fjq","fawk"]},"args":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":128}},"required":["tool","args"],"additionalProperties":false}},"glob_ext":{"type":"string","minLength":1,"maxLength":32},"dir":{"type":"string","minLength":1,"maxLength":512}},"required":["stages"],"additionalProperties":false}
     ,

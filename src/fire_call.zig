@@ -8,29 +8,21 @@ const jobs = @import("jobs.zig");
 const bash = @import("exec_bash.zig");
 const ToolSpec = @import("schema.zig").ToolSpec;
 
-const schema =
-    \\{"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":128}},"required":["args"],"additionalProperties":false}
-;
+const legacy_read_only = [_][]const u8{ "fgrep", "ffd", "fdu", "fjq" };
+const legacy_all = legacy_read_only ++ [_][]const u8{"fawk"};
 
-pub const read_only_specs = [_]ToolSpec{
-    .{ .name = "fgrep", .desc = "Direct grep: -E regex, -F literal, -i, -n, -c, -h. Use codedb for indexed code.", .schema = schema },
-    .{ .name = "ffd", .desc = "Direct fd: -e ext, -g glob, dir.", .schema = schema },
-    .{ .name = "fdu", .desc = "Direct du: -s totals, paths.", .schema = schema },
-    .{ .name = "fjq", .desc = "Direct jq: -r raw, -s slurp, filter, file(s).", .schema = schema },
-    fire_pipe.spec,
-};
-
-const fawk_spec = ToolSpec{ .name = "fawk", .desc = "Direct awk: -F sep, program (one arg, no quotes), file(s).", .schema = schema };
-
-pub const specs = read_only_specs ++ [_]ToolSpec{fawk_spec};
+pub const read_only_specs = [_]ToolSpec{fire_pipe.spec};
+pub const specs = read_only_specs;
 
 pub fn isTool(name: []const u8) bool {
-    for (specs) |spec| if (std.mem.eql(u8, name, spec.name)) return true;
+    if (std.mem.eql(u8, name, fire_pipe.spec.name)) return true;
+    for (legacy_all) |legacy| if (std.mem.eql(u8, name, legacy)) return true;
     return false;
 }
 
 pub fn isReadOnlyTool(name: []const u8) bool {
-    for (read_only_specs) |spec| if (std.mem.eql(u8, name, spec.name)) return true;
+    if (std.mem.eql(u8, name, fire_pipe.spec.name)) return true;
+    for (legacy_read_only) |legacy| if (std.mem.eql(u8, name, legacy)) return true;
     return false;
 }
 
@@ -39,8 +31,9 @@ pub fn available() bool {
 }
 
 pub fn catalogSpecs(plan_mode: bool) []const ToolSpec {
+    _ = plan_mode;
     if (!available()) return &.{};
-    return if (plan_mode) &read_only_specs else &specs;
+    return &specs;
 }
 
 pub fn refusal(call: tools.ToolCall, restricted: bool) ?[]const u8 {
@@ -164,7 +157,7 @@ pub fn formatResult(gpa: std.mem.Allocator, name: []const u8, run: jobs.CappedRu
     return bash.formatCapped(gpa, name, result);
 }
 
-test "fire_call: read-only Fire tools stay available in plan, subagent, and lean modes while fawk stays restricted" {
+test "fire_call: fire_pipe is the sole default Fire tool while legacy direct names stay dispatchable" {
     const testing = std.testing;
     const prev_dir = fire.setTestDir("/tmp/test-fire");
     defer _ = fire.setTestDir(prev_dir);
@@ -178,14 +171,18 @@ test "fire_call: read-only Fire tools stay available in plan, subagent, and lean
     no_local.enabled = false;
     no_local.lean = true;
     try testing.expect(available());
-    try testing.expectEqual(@as(usize, 5), catalogSpecs(true).len);
-    try testing.expectEqual(@as(usize, 6), catalogSpecs(false).len);
+    try testing.expectEqual(@as(usize, 1), catalogSpecs(true).len);
+    try testing.expectEqual(@as(usize, 1), catalogSpecs(false).len);
+    try testing.expectEqualStrings("fire_pipe", catalogSpecs(false)[0].name);
+    try testing.expect(isTool("fgrep") and isTool("ffd") and isTool("fdu") and isTool("fjq") and isTool("fawk") and isTool("fire_pipe"));
+    try testing.expect(isReadOnlyTool("fgrep") and isReadOnlyTool("fire_pipe") and !isReadOnlyTool("fawk"));
     try testing.expect(no_local.leanKeeps("fgrep"));
     try testing.expect(no_local.leanKeeps("ffd"));
     try testing.expect(no_local.leanKeeps("fawk"));
     try testing.expect(no_local.leanKeeps("fire_pipe"));
     _ = fire.setTestDir(null);
     try testing.expect(!no_local.leanKeeps("fgrep"));
+    try testing.expect(!no_local.leanKeeps("fire_pipe"));
     _ = fire.setTestDir("/tmp/test-fire");
 
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);

@@ -30,23 +30,29 @@ pub fn installerUrl(environ: *const std.process.Environ.Map) []const u8 {
     return default_url;
 }
 
-/// Run install.ps1 into the running graff.exe's own directory. Returns
-/// normally on success; exits the process with a message on failure.
-pub fn run(io: Io, gpa: Allocator, environ: *const std.process.Environ.Map, out: *Io.Writer) !void {
+fn buildEnv(io: Io, gpa: Allocator, environ: *const std.process.Environ.Map, fire_only: bool) !std.process.Environ.Map {
     const exe = std.process.executablePathAlloc(io, gpa) catch std.process.fatal("update: cannot locate the running graff.exe", .{});
     defer gpa.free(exe);
     const dir = std.fs.path.dirname(exe) orelse std.process.fatal("update: cannot locate the running graff.exe", .{});
-
     var env = try environ.clone(gpa);
-    defer env.deinit();
+    errdefer env.deinit();
     try env.put("GRAFF_INSTALL_PS1_URL", installerUrl(environ));
     try env.put("GRAFF_INSTALL_DIR", dir);
     // Updating keeps the install where it is; PATH already finds it.
     try env.put("GRAFF_NO_PATH", "1");
+    if (fire_only) try env.put("GRAFF_FIRE_ONLY", "1");
     // Started from PowerShell 7, graff carries its PSModulePath, and Windows
     // PowerShell then cannot load its own modules (Get-FileHash is "not
     // recognized"). Without it powershell.exe uses its defaults.
     _ = env.swapRemove("PSModulePath");
+    return env;
+}
+
+/// Run install.ps1 into the running graff.exe's own directory. Returns
+/// normally on success; exits the process with a message on failure.
+pub fn run(io: Io, gpa: Allocator, environ: *const std.process.Environ.Map, out: *Io.Writer) !void {
+    var env = try buildEnv(io, gpa, environ, false);
+    defer env.deinit();
 
     var child = std.process.spawn(io, .{
         .argv = &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script },
@@ -58,6 +64,22 @@ pub fn run(io: Io, gpa: Allocator, environ: *const std.process.Environ.Map, out:
         std.process.fatal("update: installer failed — try again or run: irm {s} | iex", .{default_url});
     try out.writeAll("✓ update installed — restart every running graff session to load the new binary\n");
     try out.flush();
+}
+
+/// Best-effort refresh of the native Fire compiler kit when graff itself is
+/// already up to date (or on `--beta`). Never fails the outer update command.
+pub fn refreshCompanions(io: Io, gpa: Allocator, environ: *const std.process.Environ.Map, out: *Io.Writer) void {
+    var env = buildEnv(io, gpa, environ, true) catch return;
+    defer env.deinit();
+    var child = std.process.spawn(io, .{
+        .argv = &.{ "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script },
+        .environ_map = &env,
+    }) catch return;
+    const term = child.wait(io) catch return;
+    if (term != .exited or term.exited != 0) {
+        out.writeAll("  note: fire refresh skipped — offline or unavailable\n") catch {};
+        out.flush() catch {};
+    }
 }
 
 test "installerUrl prefers an explicit ps1 and ignores install.sh overrides" {
@@ -77,4 +99,9 @@ test "the PowerShell program reads its inputs from the environment only" {
     try std.testing.expect(std.mem.indexOf(u8, script, "$env:GRAFF_INSTALL_PS1_URL") != null);
     try std.testing.expect(std.mem.indexOf(u8, script, "exit 1") != null);
     try std.testing.expect(std.mem.indexOf(u8, script, "http") == null);
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    var built = try buildEnv(std.testing.io, std.testing.allocator, &env, true);
+    defer built.deinit();
+    try std.testing.expectEqualStrings("1", built.get("GRAFF_FIRE_ONLY").?);
 }
