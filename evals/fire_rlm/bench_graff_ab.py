@@ -48,7 +48,18 @@ def parse_ndjson(stdout_text: str) -> dict[str, Any]:
     raw_tool_bytes = 0
     pending_tools: dict[str, tuple[str, Any]] = {}
     call_stack: list[tuple[str, Any]] = []
+    call_trace: list[dict[str, Any]] = []
     error_samples: list[dict[str, Any]] = []
+
+    def preview_args(args: Any) -> str:
+        if isinstance(args, dict):
+            for key in ("code", "command", "path", "args"):
+                if key in args:
+                    val = args[key]
+                    text = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+                    return text.replace("\n", "\\n")[:180]
+            return json.dumps(args, ensure_ascii=False)[:180]
+        return str(args or "")[:180]
 
     def is_rlm_fire(name: str, args: Any) -> bool:
         if name != "rlm" or not isinstance(args, dict):
@@ -94,6 +105,12 @@ def parse_ndjson(stdout_text: str) -> dict[str, Any]:
                     if nm == tname:
                         call_stack.pop(i)
                         break
+            call_trace.append({
+                "tool": tname,
+                "preview": preview_args(targs),
+                "is_error": bool(ev.get("is_error")),
+                "out_bytes": len(out_s.encode("utf-8", errors="replace")),
+            })
             if tname == "fire_pipe" and ev.get("is_error"):
                 fire_pipe_errors += 1
                 error_samples.append({"tool": tname, "args": targs, "error": out_s[:300]})
@@ -135,6 +152,7 @@ def parse_ndjson(stdout_text: str) -> dict[str, Any]:
         "rlm_fire_errors": rlm_fire_errors,
         "shell_calls": shell_calls,
         "raw_tool_bytes": raw_tool_bytes,
+        "call_trace": call_trace,
         "error_samples": error_samples,
     }
 
@@ -217,6 +235,7 @@ def run_one(
         "rlm_fire_errors": parsed["rlm_fire_errors"],
         "shell_calls": parsed["shell_calls"],
         "tool_counts": parsed["tool_counts"],
+        "call_trace": parsed["call_trace"],
         "error_samples": parsed["error_samples"],
         "answer_preview": parsed["answer"][:220],
         "stderr_tail": stderr_tail,
@@ -242,7 +261,7 @@ def agg(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def print_summary(model: str, arm: str, split: str, rows: list[dict[str, Any]], dump_errors: bool) -> dict[str, Any]:
+def print_summary(model: str, arm: str, split: str, rows: list[dict[str, Any]], dump_errors: bool, dump_calls: bool = False) -> dict[str, Any]:
     all_s = agg(rows)
     file_rows = [r for r in rows if r["mode"] == "files"]
     files_s = agg(file_rows)
@@ -268,6 +287,12 @@ def print_summary(model: str, arm: str, split: str, rows: list[dict[str, Any]], 
                 )
             for es in r["error_samples"]:
                 print(f"  FPIPE_ERR {r['task_id']}: args={json.dumps(es['args'])[:200]} -> {es['error'][:200]!r}")
+    if dump_calls:
+        for r in rows:
+            print(f"  CALLS {r['task_id']} (pass={r['passed']} tok={r['total_tokens']:,} calls={r['model_calls']}):")
+            for step in r.get("call_trace", []):
+                mark = "ERR" if step.get("is_error") else "ok "
+                print(f"    [{mark} {step.get('out_bytes', 0):>5}B] {step.get('tool')}: {step.get('preview')}")
     return {"label": f"{model}:{arm}:{split}", "model": model, "arm": arm, "split": split, "all": all_s, "files": files_s, "tasks": rows}
 
 
@@ -283,6 +308,7 @@ def main() -> None:
     ap.add_argument("--extra-prompt", default="")
     ap.add_argument("--ledger", type=Path, default=None)
     ap.add_argument("--dump-errors", action="store_true")
+    ap.add_argument("--dump-calls", action="store_true")
     args = ap.parse_args()
 
     graff_bin = args.graff.resolve()
@@ -303,7 +329,7 @@ def main() -> None:
                         )
                     )
                 rows.sort(key=lambda r: r["task_id"])
-                rec = print_summary(model, arm, args.split, rows, args.dump_errors)
+                rec = print_summary(model, arm, args.split, rows, args.dump_errors, args.dump_calls)
                 if args.ledger:
                     args.ledger.parent.mkdir(parents=True, exist_ok=True)
                     with args.ledger.open("a", encoding="utf-8") as fh:

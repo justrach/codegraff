@@ -364,8 +364,9 @@ fn canonicalize(arena: Allocator, tool: []const u8, args: []const Arg, evidence:
         };
         if (kw != null and kw.? == .object) obj = kw.?.object else try putValue(arena, &obj, field, args[0].value);
     } else {
-        for (args) |a| {
-            const k = a.key orelse return error.NeedKeywords;
+        for (args, 0..) |a, idx| {
+            const k = a.key orelse if (idx == 0 and !positional) field else return error.NeedKeywords;
+            if (obj.contains(k)) return error.NeedKeywords;
             try putValue(arena, &obj, k, a.value);
         }
     }

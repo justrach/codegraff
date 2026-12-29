@@ -53,7 +53,7 @@ pub fn refusal(call: tools.ToolCall, restricted: bool) ?[]const u8 {
     return null;
 }
 
-fn readOnlyArgCheck(call: tools.ToolCall) ?bool {
+pub fn readOnlyArgCheck(call: tools.ToolCall) ?bool {
     if (std.mem.eql(u8, call.name, "fire_pipe")) return fire_pipe.readOnlyArgCheck(call);
     if (!isReadOnlyTool(call.name)) return null;
     if (!call.args_ok or call.input != .object or call.input.object.count() != 1) return null;

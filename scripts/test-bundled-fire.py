@@ -69,6 +69,10 @@ def check(binary, work, server, port, env, bundled):
     assert rlm_call('rows = fgrep("-h", "\\"name\\"", glob_ext="json")\nout = fjq(rows, "-s", "map(.name) | length")\nprint(out)') == ('1', False)
     assert rlm_call('f = ffd("-e", "txt")\nn = len(f)\nprint(n)') == ('2', False)
     assert rlm_call('h = fgrep("-h", "-F", "apple", glob_ext="txt,json")\nn = len(h)\nprint(n)') == ('4', False)
+    printed_ffd, failed = rlm_call('print(ffd("-e", "txt"))')
+    assert not failed and 'rows.txt' in printed_ffd and 'fruit/rows.txt' in printed_ffd
+    assert rlm_call('ffd("-e", "txt", dir="fruit")') == ('fruit/rows.txt', False)
+    assert rlm_call('ffd("-g", "fruit/*.txt")') == ('fruit/rows.txt', False)
     assert rlm_call('doc = read_file("rows.txt")\nhits = fgrep(doc, "-Ein", "other|PEAR")\nprint(hits)') == ('2:pear', False)
     assert rlm_call('fgrep("-H", "-F", "apple", glob_ext="txt", dir="fruit")') == ('fruit/rows.txt:apple', False)
     assert rlm_call('fawk("{print $1}", "rows.txt")') == ('apple\npear\napple', False)

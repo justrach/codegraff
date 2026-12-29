@@ -372,3 +372,25 @@ test "rlm projection assignments take comments, keywords and sparse fields, then
     try std.testing.expect(std.mem.indexOf(u8, bad.text, "unsupported statement") == null);
     try std.testing.expect(std.mem.indexOf(u8, bad.text, "not a JSON array") != null);
 }
+
+test "rlm accepts leading positional path followed by keyword arguments" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.tmp.dir.writeFile(io, .{ .sub_path = "lines.txt", .data = "l1\nl2\nl3\nl4\n" });
+    const out = try f.run("s = read_file(\"lines.txt\", start_line=2, end_line=3)\nprint(s)");
+    defer gpa.free(out.text);
+    try std.testing.expect(!out.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, out.text, "l2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.text, "l3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.text, "l4") == null);
+
+    const head = try f.run("print(read_file(\"lines.txt\", end_line=2))");
+    defer gpa.free(head.text);
+    try std.testing.expect(!head.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, head.text, "l1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, head.text, "l3") == null);
+
+    const dup = try f.run("print(read_file(\"lines.txt\", path=\"other.txt\"))");
+    defer gpa.free(dup.text);
+    try std.testing.expect(dup.is_error);
+}

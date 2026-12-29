@@ -34,11 +34,11 @@ pub const lean_tool_desc = routing_hint ++ "Batch read_file/codedb; bind arrays 
 pub const tool_schema =
     \\{"type": "object", "properties": {"code": {"type": "string", "description": "Call-only script, not Python. One statement per line: name = read_file(\"path\") / codedb(\"command\") / bash(\"cmd\") / sleep_ms(ms) / llm_query(\"prompt\") / subagent(\"task\") / loaded mcp__server__tool() or tools.server.tool(); write_file(\"path\", name) saves a bound result; each(arr, tool[, field]) calls tool per item; len(x) and project(x, field) slim it; name = [..] / {..} / \"text\" binds a literal; print(name, ...) is the result. Arguments are string, number, boolean or JSON array/object literals, or bound names. Assignments persist across rlm calls."}}, "required": ["code"]}
 ;
-const fire_routing_hint = "Prefer one RLM call for multi-file search, log/JSON/CSV/TSV filtering & aggregation (fgrep/ffd/fdu/fjq/fawk), independent reads, and JSON row counts. Use shell for builds, tests, git, and complex Python. ";
-const fire_tool_desc = fire_routing_hint ++ "Call-only, not Python: name = tool(args). Pipe binds into fgrep/fjq/fawk via arg 0 (or glob_ext=, dir=). Leading reads overlap; others run in order and stop on error/cancel/pending. Binds persist. subagent() is sidecar-only, not critical-path. MCP after load_tool_schemas." ++ repair_example;
-const fire_lean_tool_desc = fire_routing_hint ++ "Batch read_file/codedb and Fire fgrep/ffd/fdu/fjq/fawk (pipe binds as arg 0 or glob_ext=, dir=); len/project, then print(). print(read_file(\"p\")) returns the file. Leading reads overlap; others run in order. Binds persist. Loaded MCP after load_tool_schemas." ++ repair_example;
+const fire_routing_hint = "One RLM call for discovery+aggregation (fgrep/ffd/fdu/fjq/fawk), reads, or counts — skip standalone list_dir/ffd turns; shell for builds/tests/git/sqlite/Python. ";
+const fire_tool_desc = fire_routing_hint ++ "Call-only, not Python: name = tool(args). Leading reads overlap; binds persist. subagent() is sidecar-only, not critical-path. MCP after load_tool_schemas." ++ repair_example;
+const fire_lean_tool_desc = fire_routing_hint ++ "Batch read_file/codedb/Fire; len/project/print(). Binds persist; MCP after load_tool_schemas." ++ repair_example;
 const fire_tool_schema =
-    \\{"type": "object", "properties": {"code": {"type": "string", "description": "Call-only script, not Python. One statement per line: name = read_file(\"path\") / codedb(\"command\") / bash(\"cmd\") / sleep_ms(ms) / llm_query(\"prompt\") / subagent(\"task\") / loaded mcp__server__tool(); Fire tools run off-context (arg 0 bound name pipes on stdin; optional glob_ext=\"a,b\", dir=\"sub\"): fgrep([bind,] \"-E|-F|-i|-n|-c|-h\", \"pat\"[, \"file\"]) (no --hidden), ffd(\"-e\", \"ext\" | \"-g\", \"*.ext\"[, \"dir\"]) (never -name), fjq([bind,] \"-r|-s\", \"filter\"[, \"file\"]) (filter before file), fawk([bind,] \"-F\", \"sep\", \"prog\"[, \"file\"]), fdu(\"-s\", \"dir\"); e.g. r = fgrep(\"-h\", \"err\", glob_ext=\"jsonl\")\no = fjq(r, \"-s\", \"length\")\nprint(o); each(arr, tool[, field]), len(x) (JSON items or lines), project(x, field), literals, write_file(\"p\", name), print(name, ...). Assignments persist."}}, "required": ["code"]}
+    \\{"type": "object", "properties": {"code": {"type": "string", "description": "Call-only, no Python/slices (1/line): read_file/codedb/bash/sleep_ms/llm_query/subagent/MCP; Fire (glob_ext=\"a,b\", dir=\"sub\", bind first to pipe): fgrep(\"-E|-F|-i|-n|-h\", \"pat\"[, \"file\"]), ffd(\"-e\", \"ext\"|\"-g\", \"*.ext\"[, \"dir\"]), fjq(\"-r|-s\", \"flt\"[, \"file\"]), fawk(\"-F\", \"sep\", \"prog\"[, \"file\"]), fdu(\"-s\", \"dir\"); e.g. r = fgrep(\"-h\", \"err\", glob_ext=\"jsonl\")\nprint(fjq(r, \"-s\", \"length\")); each/len/project/write_file/print."}}, "required": ["code"]}
 ;
 
 /// Process-global: on by default. `--old` / `--no-rlm` turn it off; `--rlm`
@@ -431,6 +431,16 @@ fn renderPrintPart(ctx: ToolCtx, arena: Allocator, inner: []const u8, binds: []c
         if (std.mem.eql(u8, name, t)) return maybeSlim(arena, binds[i].text);
         if (std.mem.startsWith(u8, t, name) and t.len > name.len and
             (t[name.len] == '[' or t[name.len] == '.')) return unsupportedPrint(ctx, status);
+    }
+    var fire_buf: std.ArrayList(u8) = .empty;
+    defer fire_buf.deinit(ctx.gpa);
+    switch (try @import("rlm_fire.zig").evalExpr(ctx, arena, t, binds, &fire_buf)) {
+        .miss => {},
+        .ok => return maybeSlim(arena, try arena.dupe(u8, fire_buf.items)),
+        .fail => |e| {
+            status.* = e;
+            return "";
+        },
     }
     if (try spec_ptc.extractCallBound(arena, t, binds)) |c| {
         const key = try c.key(arena);

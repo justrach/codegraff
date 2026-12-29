@@ -161,9 +161,11 @@ fn parseFireStmt(a: Allocator, gpa: Allocator, stmt: []const u8, binds: []const 
         return .{ .fail = failOwned(msg) };
     }
 
-    if (argv_list.items.len == 0 or argv_list.items.len > fire_pipe.max_args)
+    if (argv_list.items.len == 0 and !(std.mem.eql(u8, name, "ffd") and dir != null))
         return .{ .fail = failOut(gpa, "rlm: Fire tool requires 1-128 string arguments") };
-    if (dir != null and glob_ext == null)
+    if (argv_list.items.len > fire_pipe.max_args)
+        return .{ .fail = failOut(gpa, "rlm: Fire tool requires 1-128 string arguments") };
+    if (dir != null and glob_ext == null and !std.mem.eql(u8, name, "ffd"))
         return .{ .fail = failOut(gpa, "rlm: dir= requires glob_ext=") };
     if (glob_ext != null and std.mem.eql(u8, name, "ffd"))
         return .{ .fail = failOut(gpa, "rlm: do not pass glob_ext= to ffd(); glob_ext already runs ffd") };
@@ -178,6 +180,101 @@ fn parseFireStmt(a: Allocator, gpa: Allocator, stmt: []const u8, binds: []const 
         .glob_ext = glob_ext,
         .dir = dir,
     } };
+}
+
+fn ffdValueFlag(flag: []const u8) bool {
+    const flags = [_][]const u8{ "-e", "--extension", "-t", "--type", "-d", "--max-depth", "--min-depth", "--exact-depth", "-E", "--exclude", "-S", "--size", "-C", "--base-directory", "-j", "--threads", "--max-results", "--and", "--changed-within", "--changed-before", "--ignore-file", "--ignore-contain", "--path-separator", "--search-path" };
+    for (flags) |f| if (std.mem.eql(u8, flag, f)) return true;
+    return false;
+}
+
+fn hasGlobMeta(s: []const u8) bool {
+    for (s) |c| {
+        if (c == '*' or c == '?' or c == '[' or c == '{') return true;
+    }
+    return false;
+}
+
+fn normalizeFfdArgs(a: Allocator, raw_args: []const []const u8, explicit_dir: ?[]const u8) ![]const []const u8 {
+    const args = try a.dupe([]const u8, raw_args);
+    var has_full_path = false;
+    var past_dash_dash = false;
+    for (args) |arg| {
+        if (!past_dash_dash and std.mem.eql(u8, arg, "--")) {
+            past_dash_dash = true;
+            continue;
+        }
+        if (!past_dash_dash and (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--full-path"))) {
+            has_full_path = true;
+        }
+    }
+
+    var has_pattern = false;
+    var has_path = false;
+    var saw_glob = false;
+    var split_idx: ?usize = null;
+    var split_tail: []const u8 = "";
+    var split_dir: []const u8 = "";
+    past_dash_dash = false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (!past_dash_dash and std.mem.eql(u8, arg, "--")) {
+            past_dash_dash = true;
+            continue;
+        }
+        if (!past_dash_dash and ffdValueFlag(arg)) {
+            if (i + 1 < args.len) i += 1;
+            continue;
+        }
+        if (!past_dash_dash and (std.mem.eql(u8, arg, "-g") or std.mem.eql(u8, arg, "--glob"))) {
+            saw_glob = true;
+            continue;
+        }
+        if (!past_dash_dash and arg.len > 1 and arg[0] == '-') continue;
+        if (!has_pattern) {
+            has_pattern = true;
+            if (saw_glob and explicit_dir == null and !has_full_path) {
+                if (std.mem.lastIndexOfScalar(u8, arg, '/')) |slash| {
+                    const prefix = arg[0..slash];
+                    const tail = arg[slash + 1 ..];
+                    if (prefix.len > 0 and tail.len > 0 and !hasGlobMeta(prefix) and fire_pipe.isValidDir(prefix)) {
+                        split_idx = i;
+                        split_tail = tail;
+                        split_dir = prefix;
+                    }
+                }
+            }
+            saw_glob = false;
+        } else {
+            has_path = true;
+        }
+    }
+
+    var dir = explicit_dir;
+    if (dir == null and !has_path) {
+        if (split_idx) |idx| {
+            args[idx] = split_tail;
+            dir = split_dir;
+        }
+    }
+    if (dir) |d| {
+        var out: std.ArrayList([]const u8) = .empty;
+        try out.appendSlice(a, args);
+        if (!has_pattern) try out.append(a, ".");
+        try out.append(a, d);
+        return try out.toOwnedSlice(a);
+    }
+    return args;
+}
+
+fn errorHint(tool: []const u8) []const u8 {
+    if (std.mem.eql(u8, tool, "fgrep")) return "\nHint: fgrep([bind,] \"-E|-F|-i|-n|-c|-h\", \"pat\"[, \"file\"] | glob_ext=\"a,b\", dir=\"sub\"); flags before pattern before files; use -E for regex.";
+    if (std.mem.eql(u8, tool, "ffd")) return "\nHint: ffd(\"-e\", \"ext\", \"dir\") or ffd(\"-g\", \"*.ext\", \"dir\"); no -name; use dir=\"sub\" or pass dir last.";
+    if (std.mem.eql(u8, tool, "fjq")) return "\nHint: fjq([bind,] \"-r|-s\", \"filter\"[, \"file\"] | glob_ext=\"json\", dir=\"sub\"); filter before file.";
+    if (std.mem.eql(u8, tool, "fawk")) return "\nHint: fawk([bind,] \"-F\", \"sep\", \"prog\"[, \"file\"] | glob_ext=\"csv|log\", dir=\"sub\").";
+    if (std.mem.eql(u8, tool, "fdu")) return "\nHint: fdu(\"-s\", \"dir\").";
+    return "";
 }
 
 fn buildGateCall(a: Allocator, parsed: ParsedCall) !tools.ToolCall {
@@ -200,13 +297,34 @@ fn buildGateCall(a: Allocator, parsed: ParsedCall) !tools.ToolCall {
     return .{ .id = "rlm", .name = parsed.tool, .input = .{ .object = root_obj } };
 }
 
-fn finishText(ctx: tools.ToolCtx, assign: ?[]const u8, arena: Allocator, bind_out: *std.ArrayList(rlm_spec.Binding), printed: *std.ArrayList(u8), text: []const u8) !void {
+fn finishText(ctx: tools.ToolCtx, assign: ?[]const u8, arena: Allocator, bind_out: ?*std.ArrayList(rlm_spec.Binding), printed: *std.ArrayList(u8), add_newline: bool, text: []const u8) !void {
     if (assign) |nm| {
-        try bind_out.append(arena, .{ .name = try arena.dupe(u8, nm), .text = try arena.dupe(u8, text) });
+        try bind_out.?.append(arena, .{ .name = try arena.dupe(u8, nm), .text = try arena.dupe(u8, text) });
     } else {
-        if (printed.items.len > 0) try printed.append(ctx.gpa, '\n');
+        if (add_newline and printed.items.len > 0) try printed.append(ctx.gpa, '\n');
         try printed.appendSlice(ctx.gpa, text);
     }
+}
+
+pub fn evalExpr(
+    ctx: tools.ToolCtx,
+    arena: Allocator,
+    expr: []const u8,
+    binds: []const rlm_spec.Binding,
+    out_text: *std.ArrayList(u8),
+) !StmtHit {
+    const parsed_raw = switch (try parseFireStmt(arena, ctx.gpa, expr, binds)) {
+        .miss => return .miss,
+        .fail => |f| return f,
+        .ok => |p| p,
+    };
+    if (parsed_raw.assign != null) return .miss;
+    var parsed = parsed_raw;
+    if (std.mem.eql(u8, parsed.tool, "ffd")) {
+        parsed.args = try normalizeFfdArgs(arena, parsed.args, parsed.dir);
+        parsed.dir = null;
+    }
+    return execParsed(ctx, arena, parsed, null, out_text, false);
 }
 
 pub fn evalStmt(
@@ -217,11 +335,26 @@ pub fn evalStmt(
     bind_out: *std.ArrayList(rlm_spec.Binding),
     printed: *std.ArrayList(u8),
 ) !StmtHit {
-    const parsed = switch (try parseFireStmt(arena, ctx.gpa, stmt, binds)) {
+    var parsed = switch (try parseFireStmt(arena, ctx.gpa, stmt, binds)) {
         .miss => return .miss,
         .fail => |f| return f,
         .ok => |p| p,
     };
+    if (std.mem.eql(u8, parsed.tool, "ffd")) {
+        parsed.args = try normalizeFfdArgs(arena, parsed.args, parsed.dir);
+        parsed.dir = null;
+    }
+    return execParsed(ctx, arena, parsed, bind_out, printed, true);
+}
+
+fn execParsed(
+    ctx: tools.ToolCtx,
+    arena: Allocator,
+    parsed: ParsedCall,
+    bind_out: ?*std.ArrayList(rlm_spec.Binding),
+    printed: *std.ArrayList(u8),
+    add_newline: bool,
+) !StmtHit {
     if (!fire_call.available()) return failOut(ctx.gpa, "rlm: Fire tools require an enabled, verified bundle.");
     if (ctx.from_sub and !@import("worker_policy.zig").allows(parsed.tool))
         return failOut(ctx.gpa, "worker batch supports only native file, shell, and read-only Fire calls");
@@ -248,7 +381,7 @@ pub fn evalStmt(
             if (files.len == 0) {
                 const msg = try arena.dupe(u8, if (parsed.assign != null) "" else "No files matching extension.");
                 tools.runShellPostHooks(ctx, policy, .{ .text = msg }, parsed.tool);
-                try finishText(ctx, parsed.assign, arena, bind_out, printed, msg);
+                try finishText(ctx, parsed.assign, arena, bind_out, printed, add_newline, msg);
                 return .ok;
             }
             break :blk files;
@@ -286,16 +419,17 @@ pub fn evalStmt(
 
     if (parsed.assign != null and fire_pipe.isFgrepNoMatch(parsed.tool, run)) {
         tools.runShellPostHooks(ctx, policy, .{ .text = &.{} }, parsed.tool);
-        try finishText(ctx, parsed.assign, arena, bind_out, printed, "");
+        try finishText(ctx, parsed.assign, arena, bind_out, printed, add_newline, "");
         return .ok;
     }
     const out = try fire_call.formatResult(ctx.gpa, parsed.tool, run);
     defer ctx.gpa.free(out.text);
     tools.runShellPostHooks(ctx, policy, out, parsed.tool);
     if (out.is_error or out.cancelled) {
-        return .{ .fail = .{ .text = try ctx.gpa.dupe(u8, out.text), .is_error = out.is_error, .cancelled = out.cancelled } };
+        const hint = if (out.is_error and !out.cancelled) errorHint(parsed.tool) else "";
+        return .{ .fail = .{ .text = try std.mem.concat(ctx.gpa, u8, &.{ out.text, hint }), .is_error = out.is_error, .cancelled = out.cancelled } };
     }
-    try finishText(ctx, parsed.assign, arena, bind_out, printed, out.text);
+    try finishText(ctx, parsed.assign, arena, bind_out, printed, add_newline, out.text);
     return .ok;
 }
 
@@ -403,4 +537,51 @@ test "rlm_fire: live bound-variable stdin piping, glob_ext+dir, and rc=1 empty p
     defer gpa.free(r6.text);
     try testing.expect(!r6.is_error);
     try testing.expectEqualStrings("3", std.mem.trim(u8, r6.text, " \r\n"));
+
+    const r7 = try f.run("print(ffd(\"-e\", \"jsonl\"))");
+    defer gpa.free(r7.text);
+    try testing.expect(!r7.is_error);
+    try testing.expect(std.mem.indexOf(u8, r7.text, "a.jsonl") != null);
+    try testing.expect(std.mem.indexOf(u8, r7.text, "sub/c.jsonl") != null);
+
+    for ([_][]const u8{
+        "ffd(\".\", dir=\"sub\")",
+        "ffd(\"-e\", \"jsonl\", dir=\"sub\")",
+        "ffd(dir=\"sub\")",
+        "ffd(\"-g\", \"sub/*.jsonl\")",
+    }) |stmt| {
+        const rx = try f.run(stmt);
+        defer gpa.free(rx.text);
+        try testing.expect(!rx.is_error);
+        try testing.expect(std.mem.indexOf(u8, rx.text, "sub/c.jsonl") != null);
+        try testing.expect(std.mem.indexOf(u8, rx.text, "Hint:") == null);
+    }
+
+    const r_ext = try parseFireStmt(a, gpa, "ffd(\"-g\", \"/etc/*.conf\")", &.{});
+    try testing.expect(r_ext == .ok);
+    var p_ext = r_ext.ok;
+    p_ext.args = try normalizeFfdArgs(a, p_ext.args, p_ext.dir);
+    p_ext.dir = null;
+    try testing.expectEqual(@as(?bool, true), fire_call.readOnlyArgCheck(try buildGateCall(a, p_ext)));
+
+    const r_ext_dir = try parseFireStmt(a, gpa, "ffd(dir=\"/etc\")", &.{});
+    try testing.expect(r_ext_dir == .ok);
+    var p_ext_dir = r_ext_dir.ok;
+    p_ext_dir.args = try normalizeFfdArgs(a, p_ext_dir.args, p_ext_dir.dir);
+    p_ext_dir.dir = null;
+    try testing.expectEqual(@as(?bool, true), fire_call.readOnlyArgCheck(try buildGateCall(a, p_ext_dir)));
+
+    const r_err_fgrep = try f.run("fgrep(\"a.jsonl\", \"-n\", \"prod\")");
+    defer gpa.free(r_err_fgrep.text);
+    try testing.expect(r_err_fgrep.is_error);
+    try testing.expect(std.mem.indexOf(u8, r_err_fgrep.text, "Hint: fgrep(") != null);
+
+    const r_err_fjq = try f.run("fjq(\"services\", \"-r\", \".name\")");
+    defer gpa.free(r_err_fjq.text);
+    try testing.expect(r_err_fjq.is_error);
+    try testing.expect(std.mem.indexOf(u8, r_err_fjq.text, "Hint: fjq(") != null);
+
+    const r_assign_print = try f.run("print(x = ffd(\"-e\", \"jsonl\"))");
+    defer gpa.free(r_assign_print.text);
+    try testing.expect(r_assign_print.is_error);
 }
