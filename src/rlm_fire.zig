@@ -187,8 +187,13 @@ fn normalizeParsed(arena: Allocator, io: Io, cwd: ?[]const u8, parsed: *ParsedCa
     if (std.mem.eql(u8, parsed.tool, "ffd")) {
         parsed.args = try fire_args.normalizeFfdArgs(arena, parsed.args, parsed.dir);
         parsed.dir = null;
-    } else if (std.mem.eql(u8, parsed.tool, "fgrep")) {
-        parsed.args = try fire_args.normalizeFgrepArgs(arena, io, cwd, parsed.args, parsed.stdin_data != null, parsed.glob_ext != null);
+    } else {
+        if (parsed.glob_ext != null and parsed.dir == null) {
+            fire_args.promoteGlobDir(io, cwd, parsed.tool, &parsed.args, &parsed.dir);
+        }
+        if (std.mem.eql(u8, parsed.tool, "fgrep")) {
+            parsed.args = try fire_args.normalizeFgrepArgs(arena, io, cwd, parsed.args, parsed.stdin_data != null, parsed.glob_ext != null);
+        }
     }
 }
 
@@ -493,6 +498,11 @@ test "rlm_fire: live bound-variable stdin piping, glob_ext+dir, and rc=1 empty p
     defer gpa.free(r_dir_fgrep.text);
     try testing.expect(!r_dir_fgrep.is_error);
     try testing.expect(std.mem.indexOf(u8, r_dir_fgrep.text, "sub/c.jsonl") != null);
+
+    const r_glob_dir_fgrep = try f.run("fgrep(\"-Hn\", \"prod\", \"sub\", glob_ext=\"jsonl\")");
+    defer gpa.free(r_glob_dir_fgrep.text);
+    try testing.expect(!r_glob_dir_fgrep.is_error);
+    try testing.expect(std.mem.indexOf(u8, r_glob_dir_fgrep.text, "sub/c.jsonl") != null);
 
     try f.tmp.dir.createDir(io, ".graff", .default_dir);
     try f.tmp.dir.writeFile(io, .{ .sub_path = ".graff/noise.txt", .data = "prod_secret_noise\n" });

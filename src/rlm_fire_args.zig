@@ -261,6 +261,95 @@ pub fn looksBreAlternation(raw_args: []const []const u8) bool {
     return false;
 }
 
+pub fn promoteGlobDir(io: Io, cwd: ?[]const u8, tool: []const u8, args: *[]const []const u8, dir: *?[]const u8) void {
+    if (dir.* != null or args.*.len < 2) return;
+    const is_fgrep = std.mem.eql(u8, tool, "fgrep");
+    const is_fjq = std.mem.eql(u8, tool, "fjq");
+    const is_fawk = std.mem.eql(u8, tool, "fawk");
+    if (!is_fgrep and !is_fjq and !is_fawk) return;
+
+    const raw = args.*;
+    var has_explicit_pat = false;
+    var pos_count: usize = 0;
+    var last_pos_idx: ?usize = null;
+    var past_dash_dash = false;
+    var i: usize = 0;
+    while (i < raw.len) : (i += 1) {
+        const arg = raw[i];
+        if (!past_dash_dash and std.mem.eql(u8, arg, "--")) {
+            past_dash_dash = true;
+            continue;
+        }
+        if (!past_dash_dash and std.mem.startsWith(u8, arg, "--")) {
+            const name = std.mem.sliceTo(arg, '=');
+            const has_eq = std.mem.indexOfScalar(u8, arg, '=') != null;
+            if (is_fgrep) {
+                if (std.mem.eql(u8, name, "--regexp") or std.mem.eql(u8, name, "--file")) has_explicit_pat = true;
+                if (fgrepLongValueFlag(name) and !has_eq and i + 1 < raw.len) i += 1;
+            } else if (is_fjq) {
+                if (std.mem.eql(u8, name, "--from-file")) {
+                    has_explicit_pat = true;
+                    if (!has_eq) {
+                        if (i + 1 < raw.len) i += 1 else return;
+                    }
+                } else if (std.mem.eql(u8, name, "--arg") or std.mem.eql(u8, name, "--argjson") or std.mem.eql(u8, name, "--slurpfile") or std.mem.eql(u8, name, "--rawfile")) {
+                    if (i + 2 < raw.len) i += 2 else return;
+                } else if (std.mem.eql(u8, name, "--indent") or std.mem.eql(u8, name, "--argfile")) {
+                    if (!has_eq) {
+                        if (i + 1 < raw.len) i += 1 else return;
+                    }
+                }
+            }
+            continue;
+        }
+        if (!past_dash_dash and arg.len > 1 and arg[0] == '-') {
+            var j: usize = 1;
+            while (j < arg.len) : (j += 1) {
+                const c = arg[j];
+                if (is_fgrep) {
+                    if (c == 'e' or c == 'f') has_explicit_pat = true;
+                    if (c == 'e' or c == 'f' or c == 'm' or c == 'A' or c == 'B' or c == 'C' or c == 'd' or c == 'D') {
+                        if (j + 1 == arg.len and i + 1 < raw.len) i += 1;
+                        break;
+                    }
+                } else if (is_fjq) {
+                    if (c == 'f') has_explicit_pat = true;
+                    if (c == 'f' or c == 'L') {
+                        if (j + 1 == arg.len) {
+                            if (i + 1 < raw.len) i += 1 else return;
+                        }
+                        break;
+                    }
+                } else if (is_fawk) {
+                    if (c == 'f') has_explicit_pat = true;
+                    if (c == 'f' or c == 'F' or c == 'v') {
+                        if (j + 1 == arg.len) {
+                            if (i + 1 < raw.len) i += 1 else return;
+                        }
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        pos_count += 1;
+        last_pos_idx = i;
+    }
+
+    const min_pos: usize = if (has_explicit_pat) 1 else 2;
+    if (pos_count < min_pos or last_pos_idx != raw.len - 1) return;
+    const last = raw[raw.len - 1];
+    if (!fire_pipe.isValidDir(last)) return;
+    const policy = @import("harness_policy.zig");
+    if (policy.flaggedPath(last) != null) return;
+    const root_dir = if (cwd) |root| Io.Dir.openDirAbsolute(io, root, .{}) catch return else Io.Dir.cwd();
+    defer if (cwd != null) root_dir.close(io);
+    const st = root_dir.statFile(io, last, .{}) catch return;
+    if (st.kind != .directory) return;
+    dir.* = last;
+    args.* = raw[0 .. raw.len - 1];
+}
+
 pub fn errorHint(tool: []const u8) []const u8 {
     if (std.mem.eql(u8, tool, "fgrep")) return "\nHint: fgrep([bind,] \"-En|-F|-i|-c|-h\", \"pat\"[, \"file|dir\"] | glob_ext=\"a,b\", dir=\"sub\"); use -E for a|b alternation.";
     if (std.mem.eql(u8, tool, "ffd")) return "\nHint: ffd(\"-e\", \"ext\", \"dir\") or ffd(\"-g\", \"*.ext\", \"dir\"); no -name; use dir=\"sub\" or pass dir last.";
@@ -314,4 +403,60 @@ test "rlm_fire_args: looksBreAlternation detects unescaped pipe without mode fla
     try testing.expect(looksBreAlternation(&.{ "-e", "foo|bar" }));
     try testing.expect(looksBreAlternation(&.{ "--regexp=foo|bar", "f" }));
     try testing.expect(!looksBreAlternation(&.{ "--extended-regexp", "foo|bar", "f" }));
+}
+
+test "rlm_fire_args: promoteGlobDir promotes trailing dir target without touching pattern or external path" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "sub", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.txt", .data = "hi\n" });
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buf[0..try tmp.dir.realPath(io, &cwd_buf)];
+
+    var a1: []const []const u8 = &.{ "-n", "listen_port", "sub" };
+    var d1: ?[]const u8 = null;
+    promoteGlobDir(io, cwd, "fgrep", &a1, &d1);
+    try testing.expectEqualStrings("sub", d1.?);
+    try testing.expectEqual(@as(usize, 2), a1.len);
+    try testing.expectEqualStrings("listen_port", a1[1]);
+
+    var a2: []const []const u8 = &.{ "-n", "sub" };
+    var d2: ?[]const u8 = null;
+    promoteGlobDir(io, cwd, "fgrep", &a2, &d2);
+    try testing.expect(d2 == null);
+    try testing.expectEqual(@as(usize, 2), a2.len);
+
+    var a3: []const []const u8 = &.{ "-e", "foo", "sub" };
+    var d3: ?[]const u8 = null;
+    promoteGlobDir(io, cwd, "fgrep", &a3, &d3);
+    try testing.expectEqualStrings("sub", d3.?);
+    try testing.expectEqual(@as(usize, 2), a3.len);
+
+    var a4: []const []const u8 = &.{ "-n", "foo", "a.txt" };
+    var d4: ?[]const u8 = null;
+    promoteGlobDir(io, cwd, "fgrep", &a4, &d4);
+    try testing.expect(d4 == null);
+    try testing.expectEqual(@as(usize, 3), a4.len);
+
+    var a5: []const []const u8 = &.{ "-n", "foo", "/etc" };
+    var d5: ?[]const u8 = null;
+    promoteGlobDir(io, cwd, "fgrep", &a5, &d5);
+    try testing.expect(d5 == null);
+    try testing.expectEqual(@as(usize, 3), a5.len);
+
+    var a6: []const []const u8 = &.{ "-r", ".name", "sub" };
+    var d6: ?[]const u8 = null;
+    promoteGlobDir(io, cwd, "fjq", &a6, &d6);
+    try testing.expectEqualStrings("sub", d6.?);
+    try testing.expectEqual(@as(usize, 2), a6.len);
+    try testing.expectEqualStrings(".name", a6[1]);
+
+    var a7: []const []const u8 = &.{ "{print}", "sub" };
+    var d7: ?[]const u8 = null;
+    promoteGlobDir(io, cwd, "fawk", &a7, &d7);
+    try testing.expectEqualStrings("sub", d7.?);
+    try testing.expectEqual(@as(usize, 1), a7.len);
+    try testing.expectEqualStrings("{print}", a7[0]);
 }

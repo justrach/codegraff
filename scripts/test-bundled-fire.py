@@ -80,6 +80,7 @@ def check(binary, work, server, port, env, bundled):
     (work / '.graff/hidden_noise.txt').unlink()
     assert rlm_call('doc = read_file("rows.txt")\nhits = fgrep(doc, "-Ein", "other|PEAR")\nprint(hits)') == ('2:pear', False)
     assert rlm_call('fgrep("-H", "-F", "apple", glob_ext="txt", dir="fruit")') == ('fruit/rows.txt:apple', False)
+    assert rlm_call('fgrep("-H", "-F", "apple", "fruit", glob_ext="txt")') == ('fruit/rows.txt:apple', False)
     assert rlm_call('fawk("{print $1}", "rows.txt")') == ('apple\npear\napple', False)
     assert rlm_call('fawk("-F", "\\t", "{print $1}", "rows.txt")') == ('apple apple\npear\napple', False)
     assert rlm_call('fjq("-r", ".name", "data.json")') == ('apple', False)
