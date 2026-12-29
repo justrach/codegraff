@@ -1,4 +1,4 @@
-# 0431. Argv-only Fire tool pipelines (`fire_pipe`)
+# 0432. Argv-only Fire tool pipelines (`fire_pipe`)
 
 Status: accepted
 

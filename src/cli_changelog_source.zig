@@ -2,6 +2,9 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.127
+    \\  • Run bundled Fire utilities (fgrep, ffd, fdu, fjq, fawk) natively inside rlm with zero extra top-level schemas, stdin variable piping, multi-extension glob_ext/dir scoping, and fire_pipe fallback under --no-rlm/--old; install and update firelang and codedb via install scripts and graff update.
+    \\  • Fix rlm len() line counts, ffd/fgrep arg handling, mixed positional+keyword args, Python booleans, and speculated read_file ownership. Exclude .graff state dirs on macOS, reap MCP/web_qa process groups, and refresh SDKs.
     \\0.302.74.123
     \\  • Add opt-in root-only background compaction (--async-compact) preserving prompt caches across providers, and deliver mid-session MCP tool/namespace and skill updates as cache-friendly context deltas (plus opt-in compact/pathless skill modes).
     \\0.302.74.122

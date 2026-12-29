@@ -10,6 +10,31 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.127
+
+### Native Fire tools inside RLM and Fire kit updates
+
+- Bundled Fire utilities (`fgrep`, `ffd`, `fdu`, `fjq`, `fawk`) now run as
+  first-class builtins inside `rlm` with zero extra top-level tool schemas,
+  bound-variable stdin piping, multi-extension `glob_ext` and `dir` scoping
+  (including trailing directory promotion), and automatic `fgrep` recursion
+  and BRE alternation hints.
+- `--no-rlm` and `--old` fall back to a single `fire_pipe` argv-pipeline
+  tool; read-only, plan, and subagent modes continue to restrict `fawk`.
+- `install.sh`, `install.ps1`, and `graff update` (stable and `--beta`) now
+  install and refresh `firelang` and `codedb`, and release kits bump
+  `fire-tools` to `0.0.3.15`.
+- RLM fixes: line-based `len()` on multiline strings, `ffd` `dir=` and
+  path-prefixed `-g` glob splitting, mixed positional and keyword arguments,
+  Python `True`/`False` booleans, and `file_guard` ownership propagation on
+  speculated `read_file` calls.
+
+### State exclusions, process cleanup, and SDKs
+
+- Exclude `.graff` state directories from macOS Time Machine and Spotlight,
+  reap MCP and `web_qa` process groups cleanly, sweep stale plan scratch
+  files, and ship refreshed TypeScript and Python SDK outputs.
+
 ## v0.302.74.126
 
 ### Swarm dispatch across models
