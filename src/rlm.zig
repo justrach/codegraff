@@ -34,11 +34,11 @@ pub const lean_tool_desc = routing_hint ++ "Batch read_file/codedb; bind arrays 
 pub const tool_schema =
     \\{"type": "object", "properties": {"code": {"type": "string", "description": "Call-only script, not Python. One statement per line: name = read_file(\"path\") / codedb(\"command\") / bash(\"cmd\") / sleep_ms(ms) / llm_query(\"prompt\") / subagent(\"task\") / loaded mcp__server__tool() or tools.server.tool(); write_file(\"path\", name) saves a bound result; each(arr, tool[, field]) calls tool per item; len(x) and project(x, field) slim it; name = [..] / {..} / \"text\" binds a literal; print(name, ...) is the result. Arguments are string, number, boolean or JSON array/object literals, or bound names. Assignments persist across rlm calls."}}, "required": ["code"]}
 ;
-const fire_routing_hint = "One RLM call for discovery+aggregation (fgrep/ffd/fdu/fjq/fawk), reads, or counts — skip standalone list_dir/ffd turns; shell for builds/tests/git/sqlite/Python. ";
+const fire_routing_hint = "Direct read/edit/write on named files. One RLM call for multi-file fgrep/ffd/fdu/fjq/fawk — skip standalone list_dir/ffd; shell for builds/tests/git/sqlite/Python. ";
 const fire_tool_desc = fire_routing_hint ++ "Call-only, not Python: name = tool(args). Leading reads overlap; binds persist. subagent() is sidecar-only, not critical-path. MCP after load_tool_schemas." ++ repair_example;
 const fire_lean_tool_desc = fire_routing_hint ++ "Batch read_file/codedb/Fire; len/project/print(). Binds persist; MCP after load_tool_schemas." ++ repair_example;
 const fire_tool_schema =
-    \\{"type": "object", "properties": {"code": {"type": "string", "description": "Call-only, no Python/slices (1/line): read_file/codedb/bash/sleep_ms/llm_query/subagent/MCP; Fire (glob_ext=\"a,b\", dir=\"sub\", bind first to pipe): fgrep(\"-E|-F|-i|-n|-h\", \"pat\"[, \"file\"]), ffd(\"-e\", \"ext\"|\"-g\", \"*.ext\"[, \"dir\"]), fjq(\"-r|-s\", \"flt\"[, \"file\"]), fawk(\"-F\", \"sep\", \"prog\"[, \"file\"]), fdu(\"-s\", \"dir\"); e.g. r = fgrep(\"-h\", \"err\", glob_ext=\"jsonl\")\nprint(fjq(r, \"-s\", \"length\")); each/len/project/write_file/print."}}, "required": ["code"]}
+    \\{"type": "object", "properties": {"code": {"type": "string", "description": "Call-only, no Python/slices (1/line): read_file/codedb/bash/sleep_ms/llm_query/subagent/MCP; Fire (glob_ext=\"a,b\", dir=\"sub\", bind first to pipe): fgrep(\"-En|-F|-i|-h\", \"pat\"[, \"file|dir\"]) (-E for a|b), ffd(\"-e\", \"ext\"|\"-g\", \"*.ext\"[, \"dir\"]), fjq(\"-r|-s\", \"flt\"[, \"file\"]), fawk(\"-F\", \"sep\", \"prog\"[, \"file\"]), fdu(\"-s\", \"dir\"); e.g. r = fgrep(\"-h\", \"err\", glob_ext=\"jsonl\")\nprint(fjq(r, \"-s\", \"length\")); each/len/project/write_file/print."}}, "required": ["code"]}
 ;
 
 /// Process-global: on by default. `--old` / `--no-rlm` turn it off; `--rlm`
@@ -136,6 +136,7 @@ pub fn runScript(ctx: ToolCtx, code: []const u8) !ToolOutput {
     defer printed.deinit(ctx.gpa);
 
     var evidence: @import("rlm_read_lesson.zig").Evidence = .none;
+    var bre_alt_miss = false;
     var barrier = false;
     for (stmts) |stmt| {
         if (!barrier and try order.leading(arena, stmt) == null) {
@@ -144,12 +145,16 @@ pub fn runScript(ctx: ToolCtx, code: []const u8) !ToolOutput {
             while (old.next()) |out| ctx.gpa.free(out.text);
             claimed.clearRetainingCapacity();
         }
-        if (try evalStmt(ctx, arena, stmt, binds.items, &claimed, &printed, &binds, &evidence)) |err| {
+        if (try evalStmt(ctx, arena, stmt, binds.items, &claimed, &printed, &binds, &evidence, &bre_alt_miss)) |err| {
             return err;
         }
     }
+    const empty_msg = if (bre_alt_miss)
+        "(rlm: no matches — fgrep defaults to basic regex; pass \"-E\" for alternation like \"a|b\")"
+    else
+        "(rlm: script produced no print())";
     return .{
-        .text = if (printed.items.len == 0) try ctx.gpa.dupe(u8, "(rlm: script produced no print())") else try printed.toOwnedSlice(ctx.gpa),
+        .text = if (printed.items.len == 0) try ctx.gpa.dupe(u8, empty_msg) else try printed.toOwnedSlice(ctx.gpa),
         .read_lesson = evidence,
     };
 }
@@ -328,6 +333,7 @@ fn evalStmt(
     printed: *std.ArrayList(u8),
     bind_out: *std.ArrayList(Binding),
     evidence: *@import("rlm_read_lesson.zig").Evidence,
+    bre_alt_miss: *bool,
 ) !?ToolOutput {
     // ADR 0240: an each() with no name to bind prints its result.
     const trimmed = std.mem.trim(u8, stmt, " \t");
@@ -346,7 +352,7 @@ fn evalStmt(
         .ok => return null,
         .fail => |e| return .{ .text = e, .is_error = true },
     }
-    switch (try @import("rlm_fire.zig").evalStmt(ctx, arena, stmt, binds, bind_out, printed)) {
+    switch (try @import("rlm_fire.zig").evalStmt(ctx, arena, stmt, binds, bind_out, printed, bre_alt_miss)) {
         .miss => {},
         .ok => return null,
         .fail => |e| return e,

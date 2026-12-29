@@ -12,6 +12,7 @@ const jobs = @import("jobs.zig");
 const bash = @import("exec_bash.zig");
 const spec_ptc = @import("spec_ptc.zig");
 const rlm_spec = @import("rlm_spec.zig");
+const fire_args = @import("rlm_fire_args.zig");
 
 pub const StmtHit = union(enum) { miss, ok, fail: tools.ToolOutput };
 const bind_stdout_cap: usize = 8 * 1024 * 1024;
@@ -182,99 +183,13 @@ fn parseFireStmt(a: Allocator, gpa: Allocator, stmt: []const u8, binds: []const 
     } };
 }
 
-fn ffdValueFlag(flag: []const u8) bool {
-    const flags = [_][]const u8{ "-e", "--extension", "-t", "--type", "-d", "--max-depth", "--min-depth", "--exact-depth", "-E", "--exclude", "-S", "--size", "-C", "--base-directory", "-j", "--threads", "--max-results", "--and", "--changed-within", "--changed-before", "--ignore-file", "--ignore-contain", "--path-separator", "--search-path" };
-    for (flags) |f| if (std.mem.eql(u8, flag, f)) return true;
-    return false;
-}
-
-fn hasGlobMeta(s: []const u8) bool {
-    for (s) |c| {
-        if (c == '*' or c == '?' or c == '[' or c == '{') return true;
+fn normalizeParsed(arena: Allocator, io: Io, cwd: ?[]const u8, parsed: *ParsedCall) !void {
+    if (std.mem.eql(u8, parsed.tool, "ffd")) {
+        parsed.args = try fire_args.normalizeFfdArgs(arena, parsed.args, parsed.dir);
+        parsed.dir = null;
+    } else if (std.mem.eql(u8, parsed.tool, "fgrep")) {
+        parsed.args = try fire_args.normalizeFgrepArgs(arena, io, cwd, parsed.args, parsed.stdin_data != null, parsed.glob_ext != null);
     }
-    return false;
-}
-
-fn normalizeFfdArgs(a: Allocator, raw_args: []const []const u8, explicit_dir: ?[]const u8) ![]const []const u8 {
-    const args = try a.dupe([]const u8, raw_args);
-    var has_full_path = false;
-    var past_dash_dash = false;
-    for (args) |arg| {
-        if (!past_dash_dash and std.mem.eql(u8, arg, "--")) {
-            past_dash_dash = true;
-            continue;
-        }
-        if (!past_dash_dash and (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--full-path"))) {
-            has_full_path = true;
-        }
-    }
-
-    var has_pattern = false;
-    var has_path = false;
-    var saw_glob = false;
-    var split_idx: ?usize = null;
-    var split_tail: []const u8 = "";
-    var split_dir: []const u8 = "";
-    past_dash_dash = false;
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-        if (!past_dash_dash and std.mem.eql(u8, arg, "--")) {
-            past_dash_dash = true;
-            continue;
-        }
-        if (!past_dash_dash and ffdValueFlag(arg)) {
-            if (i + 1 < args.len) i += 1;
-            continue;
-        }
-        if (!past_dash_dash and (std.mem.eql(u8, arg, "-g") or std.mem.eql(u8, arg, "--glob"))) {
-            saw_glob = true;
-            continue;
-        }
-        if (!past_dash_dash and arg.len > 1 and arg[0] == '-') continue;
-        if (!has_pattern) {
-            has_pattern = true;
-            if (saw_glob and explicit_dir == null and !has_full_path) {
-                if (std.mem.lastIndexOfScalar(u8, arg, '/')) |slash| {
-                    const prefix = arg[0..slash];
-                    const tail = arg[slash + 1 ..];
-                    if (prefix.len > 0 and tail.len > 0 and !hasGlobMeta(prefix) and fire_pipe.isValidDir(prefix)) {
-                        split_idx = i;
-                        split_tail = tail;
-                        split_dir = prefix;
-                    }
-                }
-            }
-            saw_glob = false;
-        } else {
-            has_path = true;
-        }
-    }
-
-    var dir = explicit_dir;
-    if (dir == null and !has_path) {
-        if (split_idx) |idx| {
-            args[idx] = split_tail;
-            dir = split_dir;
-        }
-    }
-    if (dir) |d| {
-        var out: std.ArrayList([]const u8) = .empty;
-        try out.appendSlice(a, args);
-        if (!has_pattern) try out.append(a, ".");
-        try out.append(a, d);
-        return try out.toOwnedSlice(a);
-    }
-    return args;
-}
-
-fn errorHint(tool: []const u8) []const u8 {
-    if (std.mem.eql(u8, tool, "fgrep")) return "\nHint: fgrep([bind,] \"-E|-F|-i|-n|-c|-h\", \"pat\"[, \"file\"] | glob_ext=\"a,b\", dir=\"sub\"); flags before pattern before files; use -E for regex.";
-    if (std.mem.eql(u8, tool, "ffd")) return "\nHint: ffd(\"-e\", \"ext\", \"dir\") or ffd(\"-g\", \"*.ext\", \"dir\"); no -name; use dir=\"sub\" or pass dir last.";
-    if (std.mem.eql(u8, tool, "fjq")) return "\nHint: fjq([bind,] \"-r|-s\", \"filter\"[, \"file\"] | glob_ext=\"json\", dir=\"sub\"); filter before file.";
-    if (std.mem.eql(u8, tool, "fawk")) return "\nHint: fawk([bind,] \"-F\", \"sep\", \"prog\"[, \"file\"] | glob_ext=\"csv|log\", dir=\"sub\").";
-    if (std.mem.eql(u8, tool, "fdu")) return "\nHint: fdu(\"-s\", \"dir\").";
-    return "";
 }
 
 fn buildGateCall(a: Allocator, parsed: ParsedCall) !tools.ToolCall {
@@ -320,11 +235,8 @@ pub fn evalExpr(
     };
     if (parsed_raw.assign != null) return .miss;
     var parsed = parsed_raw;
-    if (std.mem.eql(u8, parsed.tool, "ffd")) {
-        parsed.args = try normalizeFfdArgs(arena, parsed.args, parsed.dir);
-        parsed.dir = null;
-    }
-    return execParsed(ctx, arena, parsed, null, out_text, false);
+    try normalizeParsed(arena, ctx.io, ctx.agent_cwd, &parsed);
+    return execParsed(ctx, arena, parsed, null, out_text, false, null);
 }
 
 pub fn evalStmt(
@@ -334,17 +246,15 @@ pub fn evalStmt(
     binds: []const rlm_spec.Binding,
     bind_out: *std.ArrayList(rlm_spec.Binding),
     printed: *std.ArrayList(u8),
+    bre_alt_miss: *bool,
 ) !StmtHit {
     var parsed = switch (try parseFireStmt(arena, ctx.gpa, stmt, binds)) {
         .miss => return .miss,
         .fail => |f| return f,
         .ok => |p| p,
     };
-    if (std.mem.eql(u8, parsed.tool, "ffd")) {
-        parsed.args = try normalizeFfdArgs(arena, parsed.args, parsed.dir);
-        parsed.dir = null;
-    }
-    return execParsed(ctx, arena, parsed, bind_out, printed, true);
+    try normalizeParsed(arena, ctx.io, ctx.agent_cwd, &parsed);
+    return execParsed(ctx, arena, parsed, bind_out, printed, true, bre_alt_miss);
 }
 
 fn execParsed(
@@ -354,6 +264,7 @@ fn execParsed(
     bind_out: ?*std.ArrayList(rlm_spec.Binding),
     printed: *std.ArrayList(u8),
     add_newline: bool,
+    bre_alt_miss: ?*bool,
 ) !StmtHit {
     if (!fire_call.available()) return failOut(ctx.gpa, "rlm: Fire tools require an enabled, verified bundle.");
     if (ctx.from_sub and !@import("worker_policy.zig").allows(parsed.tool))
@@ -418,6 +329,9 @@ fn execParsed(
     defer ctx.gpa.free(run.stderr);
 
     if (parsed.assign != null and fire_pipe.isFgrepNoMatch(parsed.tool, run)) {
+        if (bre_alt_miss) |flag| {
+            if (fire_args.looksBreAlternation(parsed.args)) flag.* = true;
+        }
         tools.runShellPostHooks(ctx, policy, .{ .text = &.{} }, parsed.tool);
         try finishText(ctx, parsed.assign, arena, bind_out, printed, add_newline, "");
         return .ok;
@@ -426,7 +340,7 @@ fn execParsed(
     defer ctx.gpa.free(out.text);
     tools.runShellPostHooks(ctx, policy, out, parsed.tool);
     if (out.is_error or out.cancelled) {
-        const hint = if (out.is_error and !out.cancelled) errorHint(parsed.tool) else "";
+        const hint = if (out.is_error and !out.cancelled) fire_args.errorHint(parsed.tool) else "";
         return .{ .fail = .{ .text = try std.mem.concat(ctx.gpa, u8, &.{ out.text, hint }), .is_error = out.is_error, .cancelled = out.cancelled } };
     }
     try finishText(ctx, parsed.assign, arena, bind_out, printed, add_newline, out.text);
@@ -560,16 +474,33 @@ test "rlm_fire: live bound-variable stdin piping, glob_ext+dir, and rc=1 empty p
     const r_ext = try parseFireStmt(a, gpa, "ffd(\"-g\", \"/etc/*.conf\")", &.{});
     try testing.expect(r_ext == .ok);
     var p_ext = r_ext.ok;
-    p_ext.args = try normalizeFfdArgs(a, p_ext.args, p_ext.dir);
-    p_ext.dir = null;
+    try normalizeParsed(a, io, f.cwd, &p_ext);
     try testing.expectEqual(@as(?bool, true), fire_call.readOnlyArgCheck(try buildGateCall(a, p_ext)));
 
     const r_ext_dir = try parseFireStmt(a, gpa, "ffd(dir=\"/etc\")", &.{});
     try testing.expect(r_ext_dir == .ok);
     var p_ext_dir = r_ext_dir.ok;
-    p_ext_dir.args = try normalizeFfdArgs(a, p_ext_dir.args, p_ext_dir.dir);
-    p_ext_dir.dir = null;
+    try normalizeParsed(a, io, f.cwd, &p_ext_dir);
     try testing.expectEqual(@as(?bool, true), fire_call.readOnlyArgCheck(try buildGateCall(a, p_ext_dir)));
+
+    const r_ext_fgrep = try parseFireStmt(a, gpa, "fgrep(\"-n\", \"root\", \"/etc\")", &.{});
+    try testing.expect(r_ext_fgrep == .ok);
+    var p_ext_fgrep = r_ext_fgrep.ok;
+    try normalizeParsed(a, io, f.cwd, &p_ext_fgrep);
+    try testing.expectEqual(@as(?bool, true), fire_call.readOnlyArgCheck(try buildGateCall(a, p_ext_fgrep)));
+
+    const r_dir_fgrep = try f.run("fgrep(\"-n\", \"prod\", \"sub\")");
+    defer gpa.free(r_dir_fgrep.text);
+    try testing.expect(!r_dir_fgrep.is_error);
+    try testing.expect(std.mem.indexOf(u8, r_dir_fgrep.text, "sub/c.jsonl") != null);
+
+    try f.tmp.dir.createDir(io, ".graff", .default_dir);
+    try f.tmp.dir.writeFile(io, .{ .sub_path = ".graff/noise.txt", .data = "prod_secret_noise\n" });
+    const r_all_fgrep = try f.run("fgrep(\"-En\", \"prod|needle\")");
+    defer gpa.free(r_all_fgrep.text);
+    try testing.expect(!r_all_fgrep.is_error);
+    try testing.expect(std.mem.indexOf(u8, r_all_fgrep.text, "sub/c.jsonl") != null);
+    try testing.expect(std.mem.indexOf(u8, r_all_fgrep.text, "prod_secret_noise") == null);
 
     const r_err_fgrep = try f.run("fgrep(\"a.jsonl\", \"-n\", \"prod\")");
     defer gpa.free(r_err_fgrep.text);
@@ -584,4 +515,14 @@ test "rlm_fire: live bound-variable stdin piping, glob_ext+dir, and rc=1 empty p
     const r_assign_print = try f.run("print(x = ffd(\"-e\", \"jsonl\"))");
     defer gpa.free(r_assign_print.text);
     try testing.expect(r_assign_print.is_error);
+
+    const r_bre_hint = try f.run("r = fgrep(\"-n\", \"prod|needle\", \"a.jsonl\")\nprint(r)");
+    defer gpa.free(r_bre_hint.text);
+    try testing.expect(!r_bre_hint.is_error);
+    try testing.expect(std.mem.indexOf(u8, r_bre_hint.text, "pass \"-E\"") != null);
+
+    const r_bre_pipe = try f.run("r = fgrep(\"-n\", \"prod|needle\", \"a.jsonl\")\nfawk(r, \"END{print n+0}\")");
+    defer gpa.free(r_bre_pipe.text);
+    try testing.expect(!r_bre_pipe.is_error);
+    try testing.expectEqualStrings("0", std.mem.trim(u8, r_bre_pipe.text, " \r\n"));
 }

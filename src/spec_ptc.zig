@@ -250,8 +250,8 @@ fn parseValue(arena: Allocator, src: []const u8, i: *usize, binds: []const Bound
     const c = src[i.*];
     if (c == '"' or c == '\'') return .{ .string = (try parseString(arena, src, i)) orelse return null };
     if (c == '-' or (c >= '0' and c <= '9')) return parseInt(src, i);
-    if (takeWord(src, i, "true")) return .{ .bool = true };
-    if (takeWord(src, i, "false")) return .{ .bool = false };
+    if (takeWord(src, i, "true") or takeWord(src, i, "True")) return .{ .bool = true };
+    if (takeWord(src, i, "false") or takeWord(src, i, "False")) return .{ .bool = false };
     if (c == '[' or c == '{') {
         const literal = @import("rlm_literal.zig");
         const end = literal.scan(src, i.*) orelse return null;

@@ -73,6 +73,11 @@ def check(binary, work, server, port, env, bundled):
     assert not failed and 'rows.txt' in printed_ffd and 'fruit/rows.txt' in printed_ffd
     assert rlm_call('ffd("-e", "txt", dir="fruit")') == ('fruit/rows.txt', False)
     assert rlm_call('ffd("-g", "fruit/*.txt")') == ('fruit/rows.txt', False)
+    assert rlm_call('fgrep("-n", "apple", "fruit")') == ('fruit/rows.txt:1:apple', False)
+    (work / '.graff/hidden_noise.txt').write_text('apple_graff_skip\n')
+    rec_hits, rec_fail = rlm_call('fgrep("-En", "apple|pear")')
+    assert not rec_fail and 'rows.txt' in rec_hits and 'apple_graff_skip' not in rec_hits, rec_hits
+    (work / '.graff/hidden_noise.txt').unlink()
     assert rlm_call('doc = read_file("rows.txt")\nhits = fgrep(doc, "-Ein", "other|PEAR")\nprint(hits)') == ('2:pear', False)
     assert rlm_call('fgrep("-H", "-F", "apple", glob_ext="txt", dir="fruit")') == ('fruit/rows.txt:apple', False)
     assert rlm_call('fawk("{print $1}", "rows.txt")') == ('apple\npear\napple', False)

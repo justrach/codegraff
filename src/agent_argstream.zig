@@ -52,6 +52,8 @@ fn toolCtx(self: *Agent) tools_mod.ToolCtx {
         .from_sub = self.sub,
         .interactive_children = !self.sub and @import("subagent_interactive.zig").enabled.load(.acquire),
         .session_name = self.session_name,
+        .worker_family = self.worker_family orelse @import("http_headers.zig").sessionId(self.io),
+        .worker_id = self.worker_id,
         .has_eval = self.eval_cmd != null,
         .approvals = self.approvals,
         .tracer = self.tracer,
@@ -557,4 +559,35 @@ test "emitArgText feeds live only for rlm, even when available is the default" {
     try std.testing.expectEqual(@as(usize, 1), claimed.count());
     const hit = claimed.get("sleep_ms\n{\"ms\":1}").?;
     try std.testing.expectEqualStrings("launched", hit.text);
+}
+
+test "toolCtx carries worker_family and worker_id matching agent_tool_batch ownership" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    var a: @import("agent.zig").Agent = .{
+        .gpa = gpa,
+        .arena = arena_state.allocator(),
+        .io = io,
+        .client = &client,
+        .provider = .{ .id = "test", .kind = .openai, .auth = .bearer, .url = "", .api_key = "", .model = "m", .context = 1000 },
+        .messages = .init(arena_state.allocator()),
+        .sub = false,
+        .label = "test",
+        .out = &aw.writer,
+    };
+    const default_ctx = toolCtx(&a);
+    try std.testing.expect(default_ctx.worker_family.len > 0);
+    try std.testing.expectEqualStrings(@import("http_headers.zig").sessionId(io), default_ctx.worker_family);
+    try std.testing.expect(default_ctx.worker_id == null);
+
+    a.worker_family = "fam-42";
+    a.worker_id = "child-7";
+    const child_ctx = toolCtx(&a);
+    try std.testing.expectEqualStrings("fam-42", child_ctx.worker_family);
+    try std.testing.expectEqualStrings("child-7", child_ctx.worker_id.?);
 }

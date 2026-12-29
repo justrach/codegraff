@@ -394,3 +394,20 @@ test "rlm accepts leading positional path followed by keyword arguments" {
     defer gpa.free(dup.text);
     try std.testing.expect(dup.is_error);
 }
+
+test "rlm accepts Python True/False booleans in keyword arguments" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    try f.tmp.dir.writeFile(io, .{ .sub_path = "dup.txt", .data = "x and x\n" });
+
+    const r1 = try f.run("s = read_file(\"dup.txt\")\ne = edit_file(path=\"dup.txt\", old_string=\"x\", new_string=\"y\", replace_all=False)\nprint(e)");
+    defer gpa.free(r1.text);
+    try std.testing.expect(r1.is_error);
+
+    const r2 = try f.run("e = edit_file(path=\"dup.txt\", old_string=\"x\", new_string=\"y\", replace_all=True)\nprint(e)");
+    defer gpa.free(r2.text);
+    try std.testing.expect(!r2.is_error);
+    const body = try f.tmp.dir.readFileAlloc(io, "dup.txt", gpa, .limited(1024));
+    defer gpa.free(body);
+    try std.testing.expectEqualStrings("y and y\n", body);
+}
