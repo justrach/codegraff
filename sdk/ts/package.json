@@ -1,6 +1,6 @@
 {
   "name": "@codegraff/sdk",
-  "version": "0.5.0",
+  "version": "0.5.2",
   "description": "TypeScript SDK for native, managed-device, and experimental Worker-native Graff agents.",
   "type": "module",
   "main": "dist/harness.js",
@@ -79,12 +79,12 @@
   },
   "license": "Apache-2.0",
   "optionalDependencies": {
-    "@codegraff/graff-darwin-arm64": "0.5.0",
-    "@codegraff/graff-darwin-x64": "0.5.0",
-    "@codegraff/graff-linux-arm64": "0.5.0",
-    "@codegraff/graff-linux-x64": "0.5.0",
-    "@codegraff/graff-win32-arm64": "0.5.0",
-    "@codegraff/graff-win32-x64": "0.5.0"
+    "@codegraff/graff-darwin-arm64": "0.5.1",
+    "@codegraff/graff-darwin-x64": "0.5.1",
+    "@codegraff/graff-linux-arm64": "0.5.1",
+    "@codegraff/graff-linux-x64": "0.5.1",
+    "@codegraff/graff-win32-arm64": "0.5.1",
+    "@codegraff/graff-win32-x64": "0.5.1"
   },
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",

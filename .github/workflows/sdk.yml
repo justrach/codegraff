@@ -3,9 +3,10 @@ name: sdk
 # Publish the committed SDKs to npm + PyPI via OIDC trusted publishing (no
 # tokens) on every sdk-v* tag. Regenerate locally (python3 sdk/generate.py)
 # before tagging — this ships sdk/ as committed.
+# npm-sdk-v* publishes the JS package alone using the checked-in native pins.
 on:
   push:
-    tags: ["sdk-v*"]
+    tags: ["sdk-v*", "npm-sdk-v*"]
 
 permissions:
   id-token: write
@@ -13,6 +14,7 @@ permissions:
 
 jobs:
   native:
+    if: startsWith(github.ref_name, 'sdk-v')
     name: native ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
@@ -100,21 +102,27 @@ jobs:
 
   publish:
     needs: native
+    if: >-
+      !cancelled() && (needs.native.result == 'success' ||
+      (startsWith(github.ref_name, 'npm-sdk-v') && needs.native.result == 'skipped'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
       # PyPI first: if its trusted publisher isn't live, npm won't have shipped.
       - uses: actions/setup-python@v7
+        if: needs.native.result == 'success'
         with:
           python-version: "3.12"
       - name: Build + publish codegraff (PyPI, OIDC)
+        if: needs.native.result == 'success'
         working-directory: sdk/py
         run: |
           sed -i "s/^version = .*/version = \"${GITHUB_REF_NAME#sdk-v}\"/" pyproject.toml
           python3 -m pip install --quiet build
           python3 -m build
       - uses: pypa/gh-action-pypi-publish@release/v1
+        if: needs.native.result == 'success'
         with:
           packages-dir: sdk/py/dist
           skip-existing: true
@@ -128,7 +136,25 @@ jobs:
         working-directory: sdk/ts
         run: |
           npm install -g npm@latest
-          npm run version:sync -- "${GITHUB_REF_NAME#sdk-v}"
+          if [[ "$GITHUB_REF_NAME" == npm-sdk-v* ]]; then
+            version="${GITHUB_REF_NAME#npm-sdk-v}"
+            # A new +build tag can retry an unpublished version without moving a tag.
+            version="${version%%+*}"
+            [[ "$version" == "$(node -p "require('./package.json').version")" ]] || {
+              echo "npm-only tag must match sdk/ts/package.json" >&2
+              exit 1
+            }
+            protocol="$(sed -n 's/^export const GRAFF_VERSION = "\([^"]*\)";.*/\1/p' harness.ts)"
+            test -n "$protocol"
+            for package in $(node -p 'Object.entries(require("./package.json").optionalDependencies).map(([name, v]) => name + "@" + v).join(" ")'); do
+              test "$(npm view "$package" graffProtocol)" = "$protocol" || {
+                echo "$package does not support protocol $protocol" >&2
+                exit 1
+              }
+            done
+          else
+            npm run version:sync -- "${GITHUB_REF_NAME#sdk-v}"
+          fi
           npm install --ignore-scripts --workspaces=false
           bun test
           npm run typecheck
