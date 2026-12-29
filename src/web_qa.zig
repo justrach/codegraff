@@ -189,9 +189,16 @@ pub fn execute(ctx: ToolCtx, input: Value) !ToolOutput {
     var rand: [8]u8 = undefined;
     ctx.io.random(&rand);
     const tmp_base = if (builtin.os.tag == .windows) "C:/Windows/Temp" else "/tmp";
-    const shot_dir = try std.fmt.allocPrint(a, "{s}/graff-webqa-{s}", .{ tmp_base, std.fmt.bytesToHex(rand, .lower) });
+    const pid = @import("proc_identity.zig").selfPid();
+    const shot_dir = try std.fmt.allocPrint(a, "{s}/graff-webqa-{d}-{s}", .{ tmp_base, pid, std.fmt.bytesToHex(rand, .lower) });
     try Io.Dir.cwd().createDirPath(ctx.io, shot_dir);
     defer Io.Dir.cwd().deleteTree(ctx.io, shot_dir) catch {};
+    @import("macos_exclude.zig").path(ctx.io, shot_dir);
+    ctx.io.random(&rand);
+    const profile_dir = try std.fmt.allocPrint(a, "{s}/graff-webqa-profile-{d}-{s}", .{ tmp_base, pid, std.fmt.bytesToHex(rand, .lower) });
+    try Io.Dir.cwd().createDirPath(ctx.io, profile_dir);
+    defer Io.Dir.cwd().deleteTree(ctx.io, profile_dir) catch {};
+    @import("macos_exclude.zig").path(ctx.io, profile_dir);
 
     const cfg_json = try std.json.Stringify.valueAlloc(a, .{
         .target_kind = switch (target) {
@@ -213,9 +220,10 @@ pub fn execute(ctx: ToolCtx, input: Value) !ToolOutput {
         .screenshot = take_shot,
         .timeout_ms = timeout_ms,
         .shot_dir = shot_dir,
+        .profile_dir = profile_dir,
     }, .{});
 
-    var child = std.process.spawn(ctx.io, .{
+    var child = mcp_stdio.spawnGrouped(ctx.io, .{
         .argv = &.{ prog, "-u", "-c", driver_script },
         .stdin = .pipe,
         .stdout = .pipe,

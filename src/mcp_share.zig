@@ -475,7 +475,7 @@ pub fn broker(io: Io, gpa: Allocator, a: Allocator, home: []const u8, idle_s: u3
         Io.Dir.cwd().deleteFile(io, path) catch {};
     }
 
-    var child = try std.process.spawn(io, .{ .argv = args[3..], .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+    var child = try @import("mcp_stdio.zig").spawnGrouped(io, .{ .argv = args[3..], .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
     defer @import("mcp_stdio.zig").stopChild(io, &child);
     var in_buf: [64 * 1024]u8 = undefined;
     var out_buf: [1 << 20]u8 = undefined;

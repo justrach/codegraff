@@ -60,55 +60,207 @@ fn mapClosed(err: anyerror) anyerror {
     };
 }
 
-const shutdown_grace = std.Io.Duration.fromMilliseconds(100);
+const shutdown_grace_ms: u32 = 100;
+const shutdown_poll_ms: u32 = 5;
+const posix_groups = builtin.os.tag != .windows and builtin.os.tag != .wasi;
 
-fn waitChild(child: *std.process.Child, io: Io) std.process.Child.WaitError!std.process.Child.Term {
-    return child.wait(io);
+/// Spawn option: a new process group on POSIX so `stopChild` can reap
+/// descendants (`npx`, headless Chrome helpers) with the leader (#2059).
+pub const child_pgid: ?std.posix.pid_t = if (posix_groups) 0 else null;
+
+const PosixPgid = if (posix_groups) struct {
+    extern "c" fn getpgid(pid: c_int) c_int;
+} else struct {
+    fn getpgid(_: c_int) c_int {
+        return -1;
+    }
+};
+
+fn isOwnGroupLeader(pid: std.process.Child.Id) bool {
+    if (comptime !posix_groups) return false;
+    const pgid = PosixPgid.getpgid(@intCast(pid));
+    const own = PosixPgid.getpgid(0);
+    return pgid > 0 and pgid == pid and own != pgid;
 }
 
-fn shutdownDeadline(io: Io) void {
-    io.sleep(shutdown_grace, .awake) catch {};
+fn finishReaped(io: Io, child: *std.process.Child) void {
+    child.id = null;
+    if (child.stdin) |f| {
+        f.close(io);
+        child.stdin = null;
+    }
+    if (child.stdout) |f| {
+        f.close(io);
+        child.stdout = null;
+    }
+    if (child.stderr) |f| {
+        f.close(io);
+        child.stderr = null;
+    }
 }
 
-/// Signal a normal stdio-server shutdown with EOF, but never let a server's
-/// SIGTERM handler stall the CLI. A child that does not exit within the grace
-/// window is force-killed and reaped so one-shot/SDK callers do not inherit
-/// teardown latency or zombies.
+fn tryReapPosix(io: Io, child: *std.process.Child) bool {
+    const pid = child.id orelse return true;
+    var status: c_int = 0;
+    while (true) {
+        const rc = std.c.waitpid(@intCast(pid), &status, std.c.W.NOHANG);
+        if (rc == 0) return false;
+        if (rc == -1 and std.posix.errno(rc) == .INTR) continue;
+        finishReaped(io, child);
+        return true;
+    }
+}
+
+fn waitReapWithin(io: Io, child: *std.process.Child, budget_ms: u32) bool {
+    var waited: u32 = 0;
+    while (true) {
+        if (tryReapPosix(io, child)) return true;
+        if (waited >= budget_ms) return false;
+        const step = @min(shutdown_poll_ms, budget_ms - waited);
+        io.sleep(.fromMilliseconds(step), .awake) catch return tryReapPosix(io, child);
+        waited += step;
+    }
+}
+
+fn groupAlive(pid: std.process.Child.Id) bool {
+    if (comptime !posix_groups) return false;
+    std.posix.kill(-pid, @fromBackingInt(@intCast(0))) catch |err| return err != error.ProcessNotFound;
+    return true;
+}
+
+fn killGroupGraceful(io: Io, pid: std.process.Child.Id) void {
+    if (!groupAlive(pid)) return;
+    std.posix.kill(-pid, .TERM) catch {};
+    var waited: u32 = 0;
+    while (waited < shutdown_grace_ms) {
+        if (!groupAlive(pid)) return;
+        const step = @min(shutdown_poll_ms, shutdown_grace_ms - waited);
+        io.sleep(.fromMilliseconds(step), .awake) catch break;
+        waited += step;
+    }
+    if (groupAlive(pid)) std.posix.kill(-pid, .KILL) catch {};
+}
+
+const max_tracked_pgids = 128;
+var g_tracked_pgids: [max_tracked_pgids]std.atomic.Value(i32) = @splat(.init(0));
+var g_shutting_down: std.atomic.Value(bool) = .init(false);
+var g_spawning: std.atomic.Value(u32) = .init(0);
+threadlocal var tls_in_spawn: bool = false;
+
+fn registerGroup(maybe_pid: ?std.process.Child.Id) void {
+    if (comptime !posix_groups) return;
+    const raw = maybe_pid orelse return;
+    const pid: i32 = @intCast(raw);
+    if (pid <= 0) return;
+    for (&g_tracked_pgids) |*slot| {
+        if (slot.cmpxchgStrong(0, pid, .seq_cst, .monotonic) == null) break;
+    }
+    if (g_shutting_down.load(.seq_cst)) {
+        std.posix.kill(-raw, .TERM) catch {};
+    }
+}
+
+fn unregisterGroup(pid: std.process.Child.Id) void {
+    if (comptime !posix_groups) return;
+    const target: i32 = @intCast(pid);
+    if (target <= 0) return;
+    for (&g_tracked_pgids) |*slot| {
+        _ = slot.cmpxchgStrong(target, 0, .seq_cst, .monotonic);
+    }
+}
+
+/// Spawn a child in its own POSIX process group and register that group so
+/// `signalTrackedGroups` tears it down if graff itself receives SIGTERM (#2059).
+pub fn spawnGrouped(io: Io, options: std.process.SpawnOptions) !std.process.Child {
+    var opts = options;
+    if (comptime !posix_groups) return std.process.spawn(io, opts);
+    opts.pgid = child_pgid;
+    if (g_shutting_down.load(.seq_cst)) return error.Canceled;
+    _ = g_spawning.fetchAdd(1, .seq_cst);
+    tls_in_spawn = true;
+    defer {
+        tls_in_spawn = false;
+        _ = g_spawning.fetchSub(1, .seq_cst);
+    }
+    if (g_shutting_down.load(.seq_cst)) return error.Canceled;
+    const child = try std.process.spawn(io, opts);
+    registerGroup(child.id);
+    return child;
+}
+
+/// Async-signal-safe teardown of tracked child process groups when graff
+/// receives SIGTERM (#2059). Uses atomics, `nanosleep`, `kill`, and `waitpid`.
+pub fn signalTrackedGroups(sig: std.posix.SIG) void {
+    if (comptime !posix_groups) return;
+    g_shutting_down.store(true, .seq_cst);
+    const ts: std.c.timespec = .{ .sec = 0, .nsec = 1_000_000 };
+    const own_spawn: u32 = @intFromBool(tls_in_spawn);
+    var waits: usize = 0;
+    while (waits < 25 and g_spawning.load(.seq_cst) > own_spawn) : (waits += 1) {
+        _ = std.c.nanosleep(&ts, null);
+    }
+    var any = false;
+    for (&g_tracked_pgids) |*slot| {
+        const pid = slot.load(.seq_cst);
+        if (pid <= 0) continue;
+        std.posix.kill(-pid, sig) catch {};
+        any = true;
+    }
+    if (!any) return;
+    var status: c_int = 0;
+    var poll: usize = 0;
+    while (poll < 100) : (poll += 1) {
+        var remaining = false;
+        for (&g_tracked_pgids) |*slot| {
+            const pid = slot.load(.seq_cst);
+            if (pid <= 0) continue;
+            const rc = std.c.waitpid(pid, &status, std.c.W.NOHANG);
+            if (rc == 0 or (rc == -1 and std.posix.errno(rc) == .INTR)) {
+                remaining = true;
+            } else {
+                _ = slot.cmpxchgStrong(pid, 0, .seq_cst, .monotonic);
+            }
+        }
+        if (!remaining) return;
+        _ = std.c.nanosleep(&ts, null);
+    }
+    for (&g_tracked_pgids) |*slot| {
+        const pid = slot.load(.seq_cst);
+        if (pid <= 0) continue;
+        std.posix.kill(-pid, .KILL) catch {};
+        _ = std.c.waitpid(pid, &status, std.c.W.NOHANG);
+        _ = slot.cmpxchgStrong(pid, 0, .seq_cst, .monotonic);
+    }
+}
+
+/// Signal a normal stdio-server shutdown with EOF, polling `waitpid(WNOHANG)`
+/// so clean exits return immediately without a fixed sleep or canceled-wait
+/// panic. Escalates to SIGTERM then SIGKILL on the process group we created so
+/// wrapper launchers and browser helpers do not become zombies (#2059).
 pub fn stopChild(io: Io, child: *std.process.Child) void {
-    if (child.id == null) return;
+    const pid = child.id orelse return;
+    const grouped = isOwnGroupLeader(pid);
     if (child.stdin) |stdin| {
         stdin.close(io);
         child.stdin = null;
     }
-
-    const Done = union(enum) { exited: std.process.Child.WaitError!std.process.Child.Term, deadline: void };
-    var done_buf: [2]Done = undefined;
-    var sel: Io.Select(Done) = .init(io, &done_buf);
-    sel.concurrent(.exited, waitChild, .{ child, io }) catch {
+    if (comptime !posix_groups) {
+        io.sleep(.fromMilliseconds(shutdown_grace_ms), .awake) catch {};
         child.kill(io);
         return;
-    };
-    sel.concurrent(.deadline, shutdownDeadline, .{io}) catch {
-        _ = sel.await() catch {};
-        sel.cancelDiscard();
-        return;
-    };
-    const first = sel.await() catch {
-        sel.cancelDiscard();
-        child.kill(io);
-        return;
-    };
-    sel.cancelDiscard();
-    if (first == .exited or child.id == null) return;
-
-    switch (builtin.os.tag) {
-        .windows => child.kill(io),
-        .wasi => unreachable,
-        else => {
-            std.posix.kill(child.id.?, .KILL) catch {};
-            _ = child.wait(io) catch child.kill(io);
-        },
     }
+    defer unregisterGroup(pid);
+    if (waitReapWithin(io, child, shutdown_grace_ms)) {
+        if (grouped) killGroupGraceful(io, pid);
+        return;
+    }
+    std.posix.kill(if (grouped) -pid else pid, .TERM) catch {};
+    if (waitReapWithin(io, child, shutdown_grace_ms)) {
+        if (grouped and groupAlive(pid)) std.posix.kill(-pid, .KILL) catch {};
+        return;
+    }
+    std.posix.kill(if (grouped) -pid else pid, .KILL) catch {};
+    if (child.id != null) _ = child.wait(io) catch child.kill(io);
 }
 
 test "takeLine: one JSON-RPC line" {
@@ -136,6 +288,68 @@ test "takeLine #1504: an oversized reply fails its own call and the stream stays
     tr.artificial_limit = .limited(16);
     try std.testing.expectError(error.McpResponseTooLarge, takeLine(&tr.interface));
     try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}", try takeLine(&tr.interface));
+}
+
+test "#2059: stopChild reaps a process-group grandchild" {
+    if (comptime !posix_groups) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const marker = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}/marker", .{&tmp.sub_path});
+    defer std.testing.allocator.free(marker);
+    const script = try std.fmt.allocPrint(std.testing.allocator, "(sleep 0.8; printf survived > '{s}') >/dev/null 2>&1 & sleep 30", .{marker});
+    defer std.testing.allocator.free(script);
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ "/bin/sh", "-c", script },
+        .stdin = .pipe,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .pgid = child_pgid,
+    });
+    io.sleep(.fromMilliseconds(50), .awake) catch {};
+    stopChild(io, &child);
+    io.sleep(.fromMilliseconds(1_200), .awake) catch {};
+    try std.testing.expectError(error.FileNotFound, tmp.dir.openFile(io, "marker", .{}));
+}
+
+test "#2059: stopChild returns promptly when a child exits on EOF" {
+    if (comptime !posix_groups) return error.SkipZigTest;
+    const io = std.testing.io;
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ "/bin/sh", "-c", "cat >/dev/null" },
+        .stdin = .pipe,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .pgid = child_pgid,
+    });
+    io.sleep(.fromMilliseconds(20), .awake) catch {};
+    const start = Io.Timestamp.now(io, .awake);
+    stopChild(io, &child);
+    const elapsed_ms = start.durationTo(Io.Timestamp.now(io, .awake)).toMilliseconds();
+    try std.testing.expect(elapsed_ms < 80);
+    try std.testing.expect(child.id == null);
+}
+
+test "#2059: signalTrackedGroups stops and reaps tracked process groups" {
+    if (comptime !posix_groups) return error.SkipZigTest;
+    const io = std.testing.io;
+    defer g_shutting_down.store(false, .seq_cst);
+    const child = try spawnGrouped(io, .{
+        .argv = &.{ "/bin/sh", "-c", "sleep 30" },
+        .stdin = .pipe,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    defer if (child.stdin) |f| f.close(io);
+    const pid = child.id.?;
+    try std.testing.expect(groupAlive(pid));
+    signalTrackedGroups(.TERM);
+    io.sleep(.fromMilliseconds(20), .awake) catch {};
+    try std.testing.expect(!groupAlive(pid));
+    const target: i32 = @intCast(pid);
+    for (&g_tracked_pgids) |*slot| {
+        try std.testing.expect(slot.load(.seq_cst) != target);
+    }
 }
 
 test "isNotification reads only the JSON-RPC envelope" {

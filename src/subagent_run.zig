@@ -277,6 +277,14 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
         agent.agent_cwd = inherited_cwd;
     }
 
+    var wt_finished = false;
+    defer if (!wt_finished) if (wt) |w| {
+        if (!pool_seat and ctx.retained_worker == null) {
+            _ = jobs.agentWorktreeFinish(gpa, ctx.io, w);
+            @import("worktree_reap.zig").reapAfterTask(gpa, ctx.io);
+        }
+    };
+
     if (isolation == .shared_cwd) agent.subagent_changes = changes;
 
     // V2 owns the child association; never fall back to a mutable v1 owner.
@@ -429,8 +437,13 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
         if (wt) |w| {
             const tail = if (pool_seat)
                 @import("experiment_pool.zig").deliverNote(gpa, ctx.io, .{ .path = w.path, .branch = w.branch, .base = w.base })
-            else
-                (std.fmt.allocPrint(gpa, "\n\n[worktree left in place after failure — path: {s}, branch: {s}{s}]", .{ w.path, w.branch, treeState(gpa, ctx.io, arena, w) }) catch "");
+            else blk: {
+                wt_finished = true;
+                const outcome = jobs.agentWorktreeFinish(gpa, ctx.io, w);
+                @import("worktree_reap.zig").reapAfterTask(gpa, ctx.io);
+                if (!outcome.kept) break :blk @as([]const u8, "");
+                break :blk (std.fmt.allocPrint(gpa, "\n\n[worktree left in place after failure — path: {s}, branch: {s}{s}]", .{ w.path, w.branch, treeState(gpa, ctx.io, arena, w) }) catch "");
+            };
             if (tail.len > 0) {
                 const combined = std.fmt.allocPrint(gpa, "{s}{s}", .{ out.text, tail }) catch return .{ .output = out, .usage = usage };
                 gpa.free(out.text);
@@ -455,6 +468,7 @@ fn runWithLifecycle(ctx: ToolCtx, kind: []const u8, label: []const u8, prompt: [
     var extra: []const u8 = isolation_note;
     var extra_owned = false;
     if (wt) |w| {
+        wt_finished = true;
         if (ctx.retained_worker != null) {
             extra = try std.fmt.allocPrint(gpa, "\n\n[worker workspace retained: {s}]", .{w.path});
             extra_owned = true;

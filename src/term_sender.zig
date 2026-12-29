@@ -22,6 +22,7 @@ pub fn install() void {
 }
 
 fn handle(sig: posix.SIG, info: *const posix.siginfo_t, _: ?*anyopaque) callconv(.c) void {
+    @import("mcp_stdio.zig").signalTrackedGroups(sig);
     const pid: i32 = if (comptime builtin.os.tag == .linux) info.fields.common.first.piduid.pid else info.pid;
     var name_buf: [64]u8 = undefined;
     var line_buf: [160]u8 = undefined;

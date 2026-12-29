@@ -271,7 +271,7 @@ pub const Registry = struct {
     /// pre-`initialize` message (`server/discover`), and the only fix is a
     /// fresh process — the closed one can't be un-closed.
     pub fn spawnStdio(reg: *Registry, a: Allocator, argv: []const []const u8, env_map: ?*std.process.Environ.Map, cwd: ?[]const u8) !Transport {
-        var child = try std.process.spawn(reg.io, .{
+        var child = try mcp_stdio.spawnGrouped(reg.io, .{
             .argv = argv,
             .stdin = .pipe,
             .stdout = .pipe,
@@ -456,6 +456,7 @@ pub const Registry = struct {
     pub fn deinitAtExit(reg: *Registry) void {
         shutdown_trace.mark("mcp-teardown"); // #364
         _ = @import("boot_prewarm.zig").stopAtExit(reg.io); // a companion prewarm nobody adopted, or one an over-budget join handed this registry (ADR 0339)
+        @import("plan_scratch.zig").cleanupThis(reg.io);
         reg.deinit();
         mcp_teardown.exitIfAbandoned();
     }

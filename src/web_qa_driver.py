@@ -517,7 +517,7 @@ def run(cfg):
     httpd = None
     proc = None
     cdp = None
-    user_dir = tempfile.mkdtemp(prefix="graff-webqa-profile-")
+    user_dir = cfg.get("profile_dir") or tempfile.mkdtemp(prefix="graff-webqa-profile-")
     try:
         if cfg.get("target_kind") == "file":
             httpd, nav_url = start_local_server(Path(cfg["target"]))
