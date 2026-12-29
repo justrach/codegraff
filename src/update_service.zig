@@ -24,7 +24,7 @@ pub const Fetch = struct {
     get: *const fn (ctx: ?*anyopaque, gpa: Allocator, url: []const u8) FetchError![]u8,
 };
 
-pub const Consent = enum { human };
+pub const Consent = enum { human, auto };
 
 pub const Kind = enum {
     available,
@@ -286,10 +286,11 @@ fn existingMatches(io: Io, gpa: Allocator, path: []const u8, bytes: []const u8) 
     return std.mem.eql(u8, cur, bytes);
 }
 
-/// Install the pinned latest release into `opts.target_path`. Requires an
-/// explicit `Consent.human` minted by the TTY picker or `/update install`
-/// after a human `/update` check — yolo, tools, and saved transcripts never
-/// call this.
+/// Install the pinned latest release into `opts.target_path`. `Consent.human`
+/// is minted by the TTY picker or `/update install` after a human `/update`
+/// check — yolo, tools, and saved transcripts never call this. `Consent.auto`
+/// is minted only by `auto_update` under its explicit policy for user-owned
+/// installs.
 pub fn install(opts: Opts, consent: Consent) Report {
     _ = consent;
     if (!tryLock()) return snapshot(opts, .busy, null, null, "an update is already installing");

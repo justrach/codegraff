@@ -130,3 +130,30 @@ test "#1878: repetitive reasoning_content / reasoning stream triggers ReplyRunaw
         try std.testing.expect(halted);
     }
 }
+
+test "reasoning repetition tolerates normal deliberation before stopping a loop" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var client: std.http.Client = .{ .allocator = std.testing.allocator, .io = std.testing.io };
+    defer client.deinit();
+    var agent = testAgent(arena, &client);
+    agent.provider.model = "codegraff/deepseek-flash";
+    agent.output_schema = null;
+    agent.compaction_request = false;
+    agent.tool_calls_this_turn = 1;
+    agent.length_cutoffs = 0;
+    var guard: loop.Stream = .{};
+    const raw = "{\"choices\":[{\"delta\":{\"reasoning_content\":\"Wait let me check the canvas tool.\\n\"}}]}";
+    // deepseek-flash at high effort repeats a short reasoning sentence while
+    // choosing its next tool call; that deliberation is not a stuck loop.
+    for (0..20) |_| try guard.event(&agent, raw, false);
+    // A genuinely stuck reasoning loop still trips ReplyRunaway.
+    var rewound = false;
+    for (0..80) |_| guard.event(&agent, raw, false) catch |err| {
+        try std.testing.expectEqual(error.ReplyRunaway, err);
+        rewound = true;
+        break;
+    };
+    try std.testing.expect(rewound);
+}

@@ -13,7 +13,7 @@ pub const marker = "stopped: model loop";
 pub const Stream = struct {
     output_started: bool = false,
     detector: Detector = .{},
-    reasoning_detector: Detector = .{},
+    reasoning_detector: Detector = .{ .limits = @import("stream_repetition.zig").reasoning_limits },
     /// This reply's size before any tool call (agent_length_cutoff.zig).
     size: @import("agent_length_cutoff.zig").ReplySize = .{},
 

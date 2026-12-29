@@ -34,7 +34,10 @@ const member_options = [_][]const u8{ "agent", "isolation", "effort", "tier" };
 /// member options vary by child. Model, fork and retention remain shared, as
 /// on a scalar launch.
 fn prepare(a: A, obj: std.json.ObjectMap, plan_mode: bool) (A.Error || Shape)![]Value {
-    for ([_][]const u8{ "prompt", "description", "read_files", "after_first", "write_set", "depends_on" }) |key| if (obj.contains(key)) return error.InvalidBatch;
+    // Models routinely fill the scalar envelope's description/prompt beside
+    // `tasks`. They carry no per-member meaning here: ignore them rather than
+    // rejecting an otherwise valid batch (observed on swarm turns).
+    for ([_][]const u8{ "read_files", "after_first", "write_set", "depends_on" }) |key| if (obj.contains(key)) return error.InvalidBatch;
     if (obj.get("run_in_background")) |v| if (v != .bool or !v.bool) return error.InvalidBatch;
     const items = tools.json_args.arrayOf(obj, "tasks") orelse return error.InvalidBatch;
     if (items.len < 2 or items.len > width) return error.InvalidBatch;
@@ -240,6 +243,14 @@ test "subagent batch normalizes all briefs into real background calls and preser
         try std.testing.expectEqualStrings("low", tools.json_args.str(item.object, "effort").?);
     }
     try std.testing.expectEqual(@as(u64, 2), cost(.{ .id = "t", .name = "subagent", .input = .{ .object = obj } }));
+    // A model's scalar description/prompt beside tasks does not reject the batch.
+    const with_scalar = try parse(a,
+        \\{"description":"shared","prompt":"shared brief","context":"shared notes","tasks":[{"description":"a","prompt":"Read file A and report."},{"description":"b","prompt":"Read file B and report."}]}
+    );
+    const members = try prepare(a, with_scalar, false);
+    try std.testing.expectEqual(@as(usize, 2), members.len);
+    try std.testing.expectEqualStrings("a", tools.json_args.str(members[0].object, "description").?);
+    try std.testing.expectEqualStrings("Read file B and report.", tools.json_args.str(members[1].object, "prompt").?);
 }
 
 test "ADR 0383: a task's own agent, isolation, effort and tier override the batch's" {
@@ -296,7 +307,7 @@ test "subagent batch rejects malformed trailing briefs, nested overrides and amb
     for ([_][]const u8{
         "{\"tasks\":[]}",                                                             "{\"tasks\":[" ++ first ++ "]}",                                                                     "{\"tasks\":42}",
         "{\"tasks\":[" ++ first ++ ",{\"description\":\"b\",\"prompt\":\" \\n \"}]}", "{\"tasks\":[" ++ first ++ ",{\"description\":\"b\",\"prompt\":\"c\",\"model\":\"x\"}]}",            "{" ++ valid ++ ",\"run_in_background\":false}",
-        "{" ++ valid ++ ",\"prompt\":\"ambiguous\"}",                                 "{\"tasks\":[" ++ first ++ ",{\"description\":\"b\",\"prompt\":\"c\",\"early_findings\":\"yes\"}]}",
+        "{" ++ valid ++ ",\"write_set\":\"ambiguous\"}",                              "{\"tasks\":[" ++ first ++ ",{\"description\":\"b\",\"prompt\":\"c\",\"early_findings\":\"yes\"}]}",
     }) |raw| try std.testing.expectError(error.InvalidBatch, prepare(a, try parse(a, raw), false));
     try std.testing.expectError(error.PlanMode, prepare(a, try parse(a, "{" ++ valid ++ "}"), true));
     const bad = try parse(a, "{\"tasks\":[" ++ first ++ ",{\"description\":\"b\",\"prompt\":\"remove the worktree\"}]}");

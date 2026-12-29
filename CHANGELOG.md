@@ -10,6 +10,39 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.126
+
+### Swarm dispatch across models
+
+- `subagent` batch envelopes now ignore scalar `description` and `prompt`
+  fields that models routinely include beside `tasks`, instead of rejecting
+  the batch (`InvalidBatch`) and making `/swarm` turns fall back to local
+  work. Parallel workers now dispatch for models that fill both shapes.
+
+## v0.302.74.125
+
+### Automatic release updates
+
+- Eligible user-owned installs (`~/bin/graff`, `~/.local/bin/graff` and other
+  writable user paths) now check for stable releases 20 s after start, then
+  hourly with 60 s → 30 min failure backoff, verify `SHA256SUMS`, and install
+  atomically for the next launch without restarting the running session.
+- `GRAFF_AUTO_UPDATE` / `HARNESS_AUTO_UPDATE` control it: unset or truthy is
+  automatic, `notify` keeps only the banner notice, falsy disables;
+  `GRAFF_NO_UPDATE_CHECK` disables checking and installing. Package-managed,
+  app-bundle, development (`zig-out`) and `.harness/bin` app-owned installs
+  are never replaced automatically.
+
+## v0.302.74.124
+
+### Model loop guard
+
+- Reasoning repetition uses looser loop thresholds than visible prose (24
+  repeated sentences, 512 bytes against prose's 12 and 192) so normal
+  deliberation that repeats a short reasoning sentence while choosing a tool
+  no longer rewinds twice and ends the turn with `stopped: model loop`.
+  Visible-prose loop detection is unchanged.
+
 ## v0.302.74.123
 
 ### Preemptive background compaction
