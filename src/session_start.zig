@@ -207,6 +207,16 @@ pub fn setupWorktreeAndBanner(
         } });
     }
 
+    @import("auto_update.zig").start(.{
+        .io = io,
+        .gpa = gpa,
+        .auto_update_env = environ_map.get("GRAFF_AUTO_UPDATE"),
+        .harness_auto_update_env = environ_map.get("HARNESS_AUTO_UPDATE"),
+        .skip_check = environ_map.get("GRAFF_NO_UPDATE_CHECK") != null,
+        .home = environ_map.get("HOME") orelse environ_map.get("USERPROFILE"),
+        .running_version = main_mod.harness_version,
+    });
+
     if (!main_mod.json_mode and flags.oneshot_prompt == null) {
         sink.emit(io, .{ .session_banner = .{ .cwd = main_mod.g_cwd_display, .trace_path = trace_path } });
         _ = codex_account; // the Codex CLI's own login is no longer a graff route (ADR 0400)

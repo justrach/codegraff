@@ -477,3 +477,4 @@ What we do now, stated so a reader can comply without reading anything else.
 
 What this costs, what it protects, and what would justify revisiting it.
 ```
+| [0431](0431-automatic-release-updates.md) | User-owned `graff` installs check for stable releases after 20 s then hourly with failure backoff, verify SHA256SUMS and atomically install for the next launch without restarting this process; `GRAFF_AUTO_UPDATE`/`HARNESS_AUTO_UPDATE` and `GRAFF_NO_UPDATE_CHECK` gate it, and package-managed, app-bundle, `.harness/bin`, and development installs are never replaced. |
