@@ -138,6 +138,8 @@ jobs:
           npm install -g npm@latest
           if [[ "$GITHUB_REF_NAME" == npm-sdk-v* ]]; then
             version="${GITHUB_REF_NAME#npm-sdk-v}"
+            # A new +build tag can retry an unpublished version without moving a tag.
+            version="${version%%+*}"
             [[ "$version" == "$(node -p "require('./package.json').version")" ]] || {
               echo "npm-only tag must match sdk/ts/package.json" >&2
               exit 1
