@@ -1,8 +1,7 @@
 //! Idle auto-turn sources shared by the line REPL and graff acp.
 //! Poll order: interactive-subagent, job idle-stop (#199),
-//! schedule, channel-worker, then peer mail (#1001). Accord ping is a side
-//! drain, not a wake. `subagent_interactive.takeWake` is engine-side (job
-//! registry + session owner) — it does not need a TTY. The TTY-only path is
+//! schedule, then channel-worker. `subagent_interactive.takeWake` is engine-side
+//! (job registry + session owner) — it does not need a TTY. The TTY-only path is
 //! `stealIdleLine`, which the line REPL already calls separately.
 
 const std = @import("std");
@@ -10,24 +9,19 @@ const Io = std.Io;
 
 const channel_worker = @import("channel_worker.zig");
 const job_notify = @import("job_notify.zig");
-const peer_idle = @import("peer_idle.zig");
-const peer_inbox = @import("peer_inbox.zig");
-const presence_accord = @import("presence_accord.zig");
-const presence_chan = @import("presence_chan.zig");
 const schedule = @import("schedule.zig");
 const subagent_interactive = @import("subagent_interactive.zig");
+const turn_idle = @import("turn_idle.zig");
 
-/// Single-fire poll used by every surface's idle callback. Busy / completion
-/// latches stay inside `peer_idle.takeIdleWake` (#1137 / #1138); this helper
-/// only unifies which sources run and in which order.
+/// Single-fire poll used by every surface's idle callback. Waiting-for-input
+/// gating stays in `turn_idle.waitingForInput`; this helper unifies which
+/// sources run and in which order.
 pub fn takeIdleWake(io: Io, session_name: []const u8, buf: []u8) ?[]const u8 {
-    if (peer_idle.waitingForInput()) return null; // retain notices for the next human prompt
+    if (turn_idle.waitingForInput()) return null; // retain notices for the next human prompt
     if (subagent_interactive.takeWake(io, session_name, buf)) |t| return t;
     if (job_notify.takeIdleWake(io, buf)) |t| return t; // idle-stop waits for a real step boundary (#199)
     if (schedule.takeWake(io, buf)) |t| return t;
-    if (channel_worker.takeWake(io, buf)) |t| return t;
-    _ = presence_accord.takePing(); // standing link; JSONL is still the drain
-    return peer_idle.takeIdleWake(io, buf);
+    return channel_worker.takeWake(io, buf);
 }
 
 fn sourcePin(src: []const u8, needle: []const u8) !usize {
@@ -53,8 +47,6 @@ test "idle wake helper polls sources in priority order" {
     try expectBefore(body, "subagent_interactive.takeWake", "job_notify.takeIdleWake");
     try expectBefore(body, "job_notify.takeIdleWake", "schedule.takeWake");
     try expectBefore(body, "schedule.takeWake", "channel_worker.takeWake");
-    try expectBefore(body, "channel_worker.takeWake", "presence_accord.takePing");
-    try expectBefore(body, "presence_accord.takePing", "peer_idle.takeIdleWake");
 }
 
 test "REPL and ACP idle callbacks delegate to the shared helper" {
@@ -65,8 +57,6 @@ test "REPL and ACP idle callbacks delegate to the shared helper" {
     try std.testing.expect(std.mem.indexOf(u8, acp, helper) != null);
     try std.testing.expect(std.mem.indexOf(u8, repl, "takeIdleWake(") != null);
     try std.testing.expect(std.mem.indexOf(u8, acp, "takeIdleWake(") != null);
-    try std.testing.expect(std.mem.indexOf(u8, repl, "peer_idle.takeIdleWake") == null);
-    try std.testing.expect(std.mem.indexOf(u8, acp, "peer_idle.takeIdleWake") == null);
 }
 
 test "ACP frontend exit runs finalizeSession like REPL" {
@@ -81,27 +71,14 @@ test "ACP frontend exit runs finalizeSession like REPL" {
     try std.testing.expect(std.mem.indexOf(u8, body[0..acp], "finalizeSession(") != null);
 }
 
-test "job notify wins over parked peer mail" {
-    peer_inbox.resetForTest();
-    peer_idle.resetForTest();
-    defer {
-        peer_inbox.resetForTest();
-        peer_idle.resetForTest();
-    }
+test "job notify wakes idle roots when not waiting for input" {
+    turn_idle.resetForTest();
+    defer turn_idle.resetForTest();
     const io = std.testing.io;
     var buf: [512]u8 = undefined;
     while (job_notify.takeIdleWake(io, &buf)) |_| {}
     job_notify.record(io, 99, 0, false, "true", false);
-    const msg: presence_chan.Message = .{
-        .from_pid = 2,
-        .from_start = 1,
-        .from_session = "s-peer",
-        .text = "hold gui/src",
-        .to = "s-me",
-    };
-    _ = peer_inbox.parkHeard(&.{msg}, &.{});
     const first = takeIdleWake(io, "s", &buf) orelse return error.ExpectedJob;
     try std.testing.expect(std.mem.indexOf(u8, first, "[job 99") != null);
-    const second = takeIdleWake(io, "s", &buf) orelse return error.ExpectedPeer;
-    try std.testing.expect(std.mem.indexOf(u8, second, "[peer]") != null);
+    try std.testing.expect(takeIdleWake(io, "s", &buf) == null);
 }

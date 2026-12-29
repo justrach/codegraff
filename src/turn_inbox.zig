@@ -10,14 +10,14 @@ const session_wake = @import("session_wake.zig");
 const main_mod = @import("main.zig");
 
 pub fn deliver(self: *Agent) !void {
-    @import("peer_wake_loop.zig").placeWaitingBeforeHuman(self);
-    @import("peer_channel.zig").deliverInbound(self);
+    @import("agent_board.zig").deliverNotice(self);
     try @import("subagent_feedback.zig").deliverToAgent(self);
     @import("job_notify.zig").deliver(self);
     _ = try @import("run_idle.zig").deliver(self); // headless roots: finished background subagents
     @import("schedule.zig").deliver(self);
     @import("channel_worker.zig").deliver(self);
     @import("hot_context.zig").deliver(self); // #1333: changed ambient keys, before the prompt
+    @import("skill_deltas.zig").deliver(self);
     @import("prompt_trim_gui.zig").deliver(self); // ADR 0403: full GUI rules once GUI work is in play
     _ = deliverSteers(self);
 }

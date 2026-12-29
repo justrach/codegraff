@@ -43,12 +43,12 @@ inductive Phase where
   | args | credentials | client | workspace | registry | settings | companion
   | approvals | prompt | root | session | history
   | cliText | preAuth | replLoop | jsonLoop | acpLoop | firstRequest
-  | caWarm | catalogFetch | companionPrewarm | updateRefresh
+  | caWarm | catalogFetch | companionPrewarm | updateRefresh | repoMapPrewarm
   deriving DecidableEq, Repr
 
 inductive Res where
   | flags | keys | http | cwd | updateCache | mcp | settings | companionSlot
-  | approvals | prompt | agent | session | history | caBundle | catalogLanding | terminal
+  | approvals | prompt | agent | session | history | caBundle | catalogLanding | terminal | repoMap
   deriving DecidableEq, Repr
 
 inductive Kind where
@@ -64,7 +64,7 @@ def allPhases : List Phase :=
   [.args, .credentials, .client, .workspace, .registry, .settings, .companion,
    .approvals, .prompt, .root, .session, .history,
    .cliText, .preAuth, .replLoop, .jsonLoop, .acpLoop, .firstRequest,
-   .caWarm, .catalogFetch, .companionPrewarm, .updateRefresh]
+   .caWarm, .catalogFetch, .companionPrewarm, .updateRefresh, .repoMapPrewarm]
 
 def allEntries : List Entry := [.version, .help, .repl, .json, .acp, .acpPreAuth, .oneshot]
 
@@ -72,7 +72,7 @@ def kind : Phase → Kind
   | .args | .credentials | .client | .workspace | .registry | .settings | .companion
   | .approvals | .prompt | .root | .session | .history => .critical
   | .cliText | .preAuth | .replLoop | .jsonLoop | .acpLoop | .firstRequest => .goal
-  | .caWarm | .companionPrewarm => .joined
+  | .caWarm | .companionPrewarm | .repoMapPrewarm => .joined
   | .catalogFetch | .updateRefresh => .detached
 
 /-- The `GRAFF_BOOT_DEBUG` label; empty for a phase without a mark. -/
@@ -100,7 +100,7 @@ def reads : Phase → List Res
   | .settings => [.flags, .cwd]
   | .companion => [.settings, .companionSlot]
   | .approvals => [.flags, .cwd]
-  | .prompt => [.mcp, .settings, .cwd]
+  | .prompt => [.mcp, .settings, .cwd, .repoMap]
   | .root => [.prompt, .approvals, .mcp, .keys, .http, .cwd]
   | .session => [.agent]
   | .history => []
@@ -113,6 +113,7 @@ def reads : Phase → List Res
   | .catalogFetch => [.keys]
   | .companionPrewarm => [.flags]
   | .updateRefresh => []
+  | .repoMapPrewarm => [.flags, .cwd]
 
 def writes : Phase → List Res
   | .args => [.flags]
@@ -133,6 +134,7 @@ def writes : Phase → List Res
   | .catalogFetch => [.catalogLanding]
   | .companionPrewarm => [.companionSlot]
   | .updateRefresh => [.updateCache]
+  | .repoMapPrewarm => [.repoMap]
 
 /-- A concurrent phase starts when this phase ends. -/
 def start : Phase → Option Phase
@@ -140,12 +142,14 @@ def start : Phase → Option Phase
   | .catalogFetch => some .credentials
   | .companionPrewarm => some .workspace
   | .updateRefresh => some .workspace
+  | .repoMapPrewarm => some .workspace
   | _ => none
 
 /-- A joined phase is awaited when this phase begins. -/
 def join : Phase → Option Phase
   | .caWarm => some .firstRequest
   | .companionPrewarm => some .companion
+  | .repoMapPrewarm => some .prompt
   | _ => none
 
 def goal : Entry → Phase
@@ -173,9 +177,9 @@ def critical : Entry → List Phase
 
 def concurrent : Entry → List Phase
   | .version | .help | .acpPreAuth => []
-  | .repl => [.caWarm, .catalogFetch, .updateRefresh]
-  | .json | .acp => [.caWarm, .catalogFetch]
-  | .oneshot => [.caWarm, .catalogFetch, .companionPrewarm]
+  | .repl => [.caWarm, .catalogFetch, .updateRefresh, .repoMapPrewarm]
+  | .json | .acp => [.caWarm, .catalogFetch, .repoMapPrewarm]
+  | .oneshot => [.caWarm, .catalogFetch, .companionPrewarm, .repoMapPrewarm]
 
 def run (e : Entry) : List Phase := critical e ++ [goal e]
 
@@ -292,13 +296,14 @@ def Phase.name : Phase → String
   | .acpLoop => "acp_loop" | .firstRequest => "first_request" | .caWarm => "ca_warm"
   | .catalogFetch => "catalog_fetch" | .companionPrewarm => "companion_prewarm"
   | .updateRefresh => "update_refresh"
+  | .repoMapPrewarm => "repo_map_prewarm"
 
 def Res.name : Res → String
   | .flags => "flags" | .keys => "keys" | .http => "http" | .cwd => "cwd"
   | .updateCache => "update_cache" | .mcp => "mcp" | .settings => "settings"
   | .companionSlot => "companion_slot" | .approvals => "approvals" | .prompt => "prompt"
   | .agent => "agent" | .session => "session" | .history => "history" | .caBundle => "ca_bundle"
-  | .catalogLanding => "catalog_landing" | .terminal => "terminal"
+  | .catalogLanding => "catalog_landing" | .terminal => "terminal" | .repoMap => "repo_map"
 
 def Kind.name : Kind → String
   | .critical => "critical" | .goal => "goal" | .joined => "joined" | .detached => "detached"

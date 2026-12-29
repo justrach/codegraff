@@ -85,9 +85,6 @@ pub fn build(b: *std.Build) void {
         }),
     });
     exe.root_module.addImport("graff", app_mod);
-    const accord_dep = b.dependency("accord", .{ .target = target, .optimize = optimize });
-    const accord_mod = accord_dep.module("accord");
-    app_mod.addImport("accord", accord_mod);
     const http_zig_dep = b.dependency("http_zig", .{ .target = target, .optimize = optimize });
     const http_zig_mod = http_zig_dep.module("http_zig");
     app_mod.addImport("http_zig", http_zig_mod);
@@ -153,22 +150,21 @@ pub fn build(b: *std.Build) void {
         unit_tests.step.dependOn(&b.addFail("-Dguard-tests needs mmap and mprotect; it is not available on Windows targets").step);
     if (sanitize_thread and windows_target)
         unit_tests.step.dependOn(&b.addFail("-Dsanitize-thread is not available on Windows targets").step);
-    // The standalone grid does not pull the policy-learning engine into release builds.
-    if (!minimal) {
+    if (!minimal) for ([_]struct { name: []const u8, files: []const []const u8 }{
+        .{ .name = "roster_grid.pyz", .files = &.{ "graff-evals/roster_grid.py", "graff-evals/roster_archive.py", "graff-evals/roster_graff.py", "graff-evals/roster_fx.py", "graff-evals/reader_adapters.py", "graff-evals/subagent_split.py" } },
+        .{ .name = "benchmark.pyz", .files = &.{ "benchmarks/graff_benchmark.py", "scripts/eval/mock_model.py" } },
+    }) |app| {
         const pack = b.addSystemCommand(&.{"python3"});
         pack.addFileArg(b.path("scripts/pack-roster-grid.py"));
-        const archive = pack.addOutputFileArg("roster_grid.pyz");
-        for ([_][]const u8{ "roster_grid", "roster_archive", "roster_graff", "roster_fx", "reader_adapters", "subagent_split" }) |name|
-            pack.addFileArg(b.path(b.fmt("graff-evals/{s}.py", .{name})));
-        app_mod.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
-        unit_tests.root_module.addAnonymousImport("roster_grid.pyz", .{ .root_source_file = archive });
-    }
+        const archive = pack.addOutputFileArg(app.name);
+        for (app.files) |file| pack.addFileArg(b.path(file));
+        for ([_]*std.Build.Module{ app_mod, unit_tests.root_module }) |mod| mod.addAnonymousImport(app.name, .{ .root_source_file = archive });
+    };
     for ([_]*std.Build.Module{ app_mod, unit_tests.root_module }) |mod| {
         mod.addOptions("build_options", opts);
         if (tui_bundle) |path| mod.addAnonymousImport("graff_tui_bundle", .{ .root_source_file = path });
         if (fire_bundle) |path| mod.addAnonymousImport("graff_fire_bundle", .{ .root_source_file = path });
     }
-    unit_tests.root_module.addImport("accord", testModule(accord_mod, sanitize_thread));
     unit_tests.root_module.addImport("http_zig", testModule(http_zig_mod, sanitize_thread));
     unit_tests.root_module.addImport("models_rank", testModule(models_rank_mod, sanitize_thread));
     unit_tests.root_module.addImport("slash_suggest", testModule(slash_suggest_mod, sanitize_thread));
@@ -512,7 +508,6 @@ pub fn build(b: *std.Build) void {
         tsan_app.unwind_tables = null;
         tsan_app.omit_frame_pointer = false;
         tsan_app.error_tracing = null;
-        tsan_app.addImport("accord", testModule(accord_mod, true));
         tsan_app.addImport("http_zig", testModule(http_zig_mod, true));
         tsan_app.addImport("models_rank", testModule(models_rank_mod, true));
         tsan_app.addImport("slash_suggest", testModule(slash_suggest_mod, true));

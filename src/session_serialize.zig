@@ -5,7 +5,6 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const Agent = @import("agent.zig").Agent;
-const session_peer = @import("session_peer.zig");
 const subagent_ledger = @import("subagent_ledger.zig");
 const protocol_seq = @import("protocol_seq.zig");
 const http_headers = @import("http_headers.zig");
@@ -112,7 +111,6 @@ pub fn metadata(root: *Agent, gpa: Allocator, arena: Allocator, saved_msgs: std.
     try s.write(http_headers.sessionId(root.io));
     try s.objectField("prompt_cache_key");
     try s.write(http_headers.projectRootId(root.io)); // idle-park resume must keep this partition
-    try session_peer.writeFields(&s);
     try subagent_ledger.writeFields(&s, root.io);
     try s.endObject();
 

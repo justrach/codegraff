@@ -133,6 +133,7 @@ pub fn pinLatched(self: *Agent, trim_on_fail: bool) bool {
 /// provider request. DNS failure is independent of history size.
 pub fn compactBeforeRequest(self: *Agent, trim_on_fail: bool) error{ ApiError, RunBudgetExhausted }!void {
     if (pinLatched(self, trim_on_fail)) return;
+    if (@import("async_compact.zig").tryAdopt(self)) return;
     const has_opaque = @import("compaction_window.zig").latestBlob(self.messages.items) != null;
     const server_only = has_opaque or server_compact.serverOnlyFor(self);
     if (!server_only) {

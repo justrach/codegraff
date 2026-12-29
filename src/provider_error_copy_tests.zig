@@ -159,6 +159,42 @@ test "#1756: quota and access-denied faults preserve cap markers and structured 
     try testing.expectEqualStrings("access_denied", denied.last_api_error_detail.?.kind);
 }
 
+test "organization billing: a CodeGraff 402 offers an explicit browser choice without retrying or requesting reauth" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var agent = makeTestAgent(arena.allocator(), null, "codegraff", "mimo-v2-pro");
+    var refreshed = false;
+    for ([_][]const u8{ "402", "insufficient_quota" }) |code| {
+        try testing.expectError(error.ProviderQuotaExceeded, quota.handle(&agent, "", code, "", &refreshed));
+        const detail = agent.last_api_error_detail.?;
+        try testing.expectEqualStrings("quota_exhausted", detail.kind);
+        try testing.expectEqualStrings(code, detail.code.?);
+        try testing.expect(!refreshed and agent.last_api_reauth == null);
+        for ([_][]const u8{ "Settings → Accounts", "sign out", "graff login codegraff", "organization", "browser", copy.billing_dashboard, "/model" }) |needle|
+            try testing.expect(std.mem.indexOf(u8, detail.remedy, needle) != null);
+        try testing.expect(std.mem.indexOf(u8, agent.last_api_error.?, detail.remedy) != null);
+        try testing.expect(util.indexOfIgnoreCase(agent.last_api_error.?, "sign in again") == null);
+        try testing.expect(!headless_result.classify(error.ApiError, agent.last_api_error.?).retryable);
+    }
+}
+
+test "organization billing: other providers, plan limits and key budgets keep their own guidance" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const gateway = makeProvider("codegraff", "mimo-v2-pro");
+    for ([_]copy.Input{
+        .{ .provider = makeProvider("openai", "gpt-5"), .code = "insufficient_quota" },
+        .{ .provider = gateway, .code = "subscription_sharing_usage_limit_exceeded" },
+        .{ .provider = gateway, .code = "key_budget_exceeded", .etype = "insufficient_quota" },
+        .{ .provider = gateway, .etype = "exceeded_current_quota_error", .message = "5-hour usage limit" },
+    }) |input| {
+        const f = try copy.format(arena.allocator(), input);
+        try testing.expectEqualStrings("quota_exhausted", f.detail.kind);
+        try testing.expect(std.mem.indexOf(u8, f.detail.remedy, "organization") == null);
+        try testing.expect(std.mem.indexOf(u8, f.detail.remedy, "graff login") == null);
+    }
+}
+
 test "#1756: transport give-up parses captured JSON/SSE bodies, redacts URLs, and handles network drops" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

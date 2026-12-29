@@ -241,35 +241,8 @@ pub fn agentDirs(io: Io, arena: Allocator, home: ?[]const u8, project: Io.Dir, p
     return out.items;
 }
 
-fn pathEq(a: []const u8, b: []const u8) bool {
-    return std.mem.eql(u8, std.mem.trimEnd(u8, a, "/\\"), std.mem.trimEnd(u8, b, "/\\"));
-}
-
-fn putServers(arena: Allocator, servers: *std.json.ObjectMap, found: *bool, v: ?Value) void {
-    const obj = if (v) |x| (if (x == .object) x.object else return) else return;
-    var it = obj.iterator();
-    while (it.next()) |e| {
-        if (servers.get(e.key_ptr.*) != null) continue;
-        if (e.value_ptr.* != .object) continue;
-        servers.put(arena, e.key_ptr.*, e.value_ptr.*) catch continue;
-        found.* = true;
-    }
-}
-
 fn ingest(arena: Allocator, servers: *std.json.ObjectMap, found: *bool, text: []const u8, cwd: ?[]const u8) void {
-    const parsed = std.json.parseFromSliceLeaky(Value, arena, text, .{ .allocate = .alloc_always }) catch return;
-    if (parsed != .object) return;
-    putServers(arena, servers, found, parsed.object.get("mcpServers"));
-    if (cwd) |c| {
-        const projects = parsed.object.get("projects") orelse return;
-        if (projects != .object) return;
-        var it = projects.object.iterator();
-        while (it.next()) |e| {
-            if (!pathEq(e.key_ptr.*, c)) continue;
-            if (e.value_ptr.* != .object) continue;
-            putServers(arena, servers, found, e.value_ptr.object.get("mcpServers"));
-        }
-    }
+    @import("plugin_mcp_json.zig").ingest(arena, servers, found, text, cwd);
 }
 
 fn takeAbs(io: Io, arena: Allocator, servers: *std.json.ObjectMap, found: *bool, path: []const u8, cwd: ?[]const u8) void {

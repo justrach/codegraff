@@ -186,6 +186,22 @@ fn connect(io: Io, path: []const u8) ?net.Stream {
     return addr.connect(io) catch null;
 }
 
+fn backoffMs(attempt: u32) u32 {
+    if (attempt < 10) return 2;
+    if (attempt < 30) return 5;
+    if (attempt < 75) return 20;
+    return 50;
+}
+
+fn pollConnect(io: Io, path: []const u8) ?net.Stream {
+    var attempt: u32 = 0;
+    while (attempt < 255) : (attempt += 1) { // ~10 s total bound
+        if (connect(io, path)) |s| return s;
+        io.sleep(.fromMilliseconds(backoffMs(attempt)), .awake) catch {};
+    }
+    return null;
+}
+
 fn connectOrStart(io: Io, a: Allocator, path: []const u8, key: []const u8, command: []const []const u8) ?net.Stream {
     if (connect(io, path)) |s| return s;
     const self_exe = std.process.executablePathAlloc(io, a) catch return null;
@@ -194,12 +210,30 @@ fn connectOrStart(io: Io, a: Allocator, path: []const u8, key: []const u8, comma
     argv.appendSlice(a, command) catch return null;
     // Its own process group: the broker outlives the session that started it.
     _ = std.process.spawn(io, .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore, .pgid = 0 }) catch return null;
-    var waited: u32 = 0;
-    while (waited < 200) : (waited += 1) { // up to ~10 s for the server to start
-        if (connect(io, path)) |s| return s;
-        io.sleep(.fromMilliseconds(50), .awake) catch {};
-    }
-    return null;
+    return pollConnect(io, path);
+}
+
+/// Connect directly to the shared broker Unix socket (no `mcp attach` relay
+/// process), spawning the detached broker with `env_map`/`cwd` if not running.
+pub fn connectShared(io: Io, a: Allocator, home: []const u8, cfg: std.json.ObjectMap, command: []const []const u8, env_map: ?*std.process.Environ.Map, cwd: ?[]const u8) ?net.Stream {
+    if (!supported or home.len == 0 or !wantsShared(cfg)) return null;
+    const key = keyFor(cfg);
+    const path = socketPath(a, home, &key) catch return null;
+    if (connect(io, path)) |s| return s;
+    const self_exe = std.process.executablePathAlloc(io, a) catch return null;
+    var argv: std.ArrayList([]const u8) = .empty;
+    argv.appendSlice(a, &.{ self_exe, "mcp", "broker", "--key", &key, "--" }) catch return null;
+    argv.appendSlice(a, command) catch return null;
+    _ = std.process.spawn(io, .{
+        .argv = argv.items,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .environ_map = env_map,
+        .cwd = if (cwd) |p| .{ .path = p } else .inherit,
+        .pgid = 0,
+    }) catch return null;
+    return pollConnect(io, path);
 }
 
 // ── broker: graff mcp broker --key K -- command… ──────────────────────────

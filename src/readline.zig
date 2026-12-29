@@ -151,7 +151,7 @@ pub fn readLine(
             // #1001 / #1007: empty composer polls so peer mail can start a turn
             // without a key — same latch as TUI idleWakeCb and graff acp.
             if (buf.items.len == 0) {
-                const idle_ms: i32 = if (@import("presence_accord.zig").enabled()) 50 else 200;
+                const idle_ms: i32 = 200;
                 while (!inputPendingTimed(idle_ms)) {
                     notices.deliver(root, out, prompt_text, own_row, &rstate);
                     var wake_buf: [4096]u8 = undefined;

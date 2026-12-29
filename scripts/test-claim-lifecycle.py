@@ -84,7 +84,7 @@ def run(binary, recovery, evidence):
     with tempfile.TemporaryDirectory(prefix='graff-claim-life-') as temp:
         work = Path(temp)
         env = {k:v for k,v in os.environ.items() if not k.endswith('_API_KEY')}
-        env.update(HOME=temp, LMSTUDIO_API_KEY='local', GRAFF_NO_TELEMETRY='1', GRAFF_ACCORD='0',
+        env.update(HOME=temp, LMSTUDIO_API_KEY='local', GRAFF_NO_TELEMETRY='1', GRAFF_AGENT_BOARD='1',
             GRAFF_FLEET='off', GRAFF_NO_SMOLIFY='1', GRAFF_NO_CODEDB_GUARD='1',
             GRAFF_AUTO_ISOLATE='0')
         prepare(work, env, {'checks':'SUCCESS', 'runs':'success', 'new_runs':'success', 'head_branch':'fixture'})
@@ -99,7 +99,7 @@ def run(binary, recovery, evidence):
         (work/'gh-state.json').write_text(json.dumps(state))
         commands = ['git commit -m fixture', 'git push origin HEAD',
                     'gh pr create --title fixture --body-file notes.md', 'gh pr edit 1 --title fixture']
-        claim = lambda action: tool('peer_message', action=action, kind='publication', key='fixture', repo='fixture/primary')
+        claim = lambda action: tool('agent_board', action=action, kind='publication', key='fixture', repo='fixture/primary')
         owner = caller = None
         model.start(1234)
         try:
@@ -190,7 +190,7 @@ def independent_issue(binary, evidence):
     with tempfile.TemporaryDirectory(prefix='graff-claim-issue-') as temp:
         work = Path(temp)
         env = {k:v for k,v in os.environ.items() if not k.endswith('_API_KEY')}
-        env.update(HOME=temp, LMSTUDIO_API_KEY='local', GRAFF_NO_TELEMETRY='1', GRAFF_ACCORD='0',
+        env.update(HOME=temp, LMSTUDIO_API_KEY='local', GRAFF_NO_TELEMETRY='1', GRAFF_AGENT_BOARD='1',
             GRAFF_FLEET='off', GRAFF_NO_SMOLIFY='1', GRAFF_NO_CODEDB_GUARD='1',
             GRAFF_AUTO_ISOLATE='0')
         prepare(work,env,{'checks':'SUCCESS'})
@@ -199,7 +199,7 @@ def independent_issue(binary, evidence):
         try:
             owner = Client(binary,work,env)
             caller = Client(binary,work,env)
-            model.owner_steps = [tool('peer_message',action='claim',kind='issue',key='1',repo='fixture/primary')]
+            model.owner_steps = [tool('agent_board',action='claim',kind='issue',key='1',repo='fixture/primary')]
             owner.prompt('fixture-lifecycle-owner: hold issue one.')
             model.caller_steps = [tool('bash',command='gh issue edit 1 --title fixture'),
                                   tool('bash',command='gh issue edit 2 --title fixture')]

@@ -1,12 +1,9 @@
 //! Human-readable provider and gateway error copy with accurate model/maker
 //! attribution and preserved structured technical details (#1756).
 //!
-//! Surfaces (REPL, `-p`, `--json`, ACP v1/v2) share one classifier and one
-//! message shape:
-//!   `<Headline sentence>. <Remedy sentence>. Technical details — <technical>`
-//! Clients that extract the lead sentence (e.g. Harness's banner summary) show
-//! the model-attributed headline cleanly while expanding the full remedy,
-//! verbatim provider diagnostic, retry count, and `[cg_req_<id>]` under Details.
+//! REPL, `-p`, `--json` and ACP v1/v2 share the same classifier and message.
+//! Keep the headline to one sentence for banners. Details include the remedy,
+//! provider diagnostic, retry count and `[cg_req_<id>]`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -376,12 +373,17 @@ pub fn format(arena: Allocator, in: Input) !Formatted {
             allow_retry_prefix = false;
         },
         .credits_quota => {
-            const target = if (cls.attribution == .gateway) "Codegraff account" else subject;
+            const target = if (cls.attribution == .gateway) "The current CodeGraff account" else subject;
             try hw.print("{s} is out of credits or billing allowance.", .{target});
-            base_remedy = if (cls.attribution == .gateway)
-                "Check your balance at " ++ billing_dashboard ++ " or switch models with /model."
+            const balance = "Check your balance at " ++ billing_dashboard ++ " or switch models with /model.";
+            const code = in.code orelse in.etype;
+            base_remedy = if (cls.attribution != .gateway)
+                "Check your provider's usage limits or switch models with /model."
+            else if (std.mem.eql(u8, code, "402") or std.ascii.eqlIgnoreCase(code, "insufficient_quota"))
+                balance ++ " To switch billing, sign out of CodeGraff and back in via Settings → Accounts or run `graff login codegraff`. " ++
+                    "Choose your organization in the browser if listed."
             else
-                "Check your provider's usage limits or switch models with /model.";
+                balance;
             allow_retry_prefix = false;
         },
         .compaction_rejected => {

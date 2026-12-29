@@ -91,7 +91,8 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
     if (!self.sub) @import("worktree_cache_auto.zig").drain(@import("engine_sink.zig").forAgent(self), self.io); // ADR 0401
     const preloaded = @import("mcp_preload.zig").namedServers(self); // ADR 0231: a named server's schemas ride this request
     const withdrawn = @import("agent_catalog.zig").refreshMcp(self);
-    if (try @import("agent_catalog.zig").syncLoadedTools(self, joined or preloaded or withdrawn)) {
+    const delta = @import("catalog_deltas.zig").sync(self, joined, withdrawn);
+    if (try @import("agent_catalog.zig").syncLoadedTools(self, preloaded or delta != .keep_catalog)) {
         // The caller's snapshot is the catalog that just went stale. Send the
         // rebuilt one, or servers that joined miss this request and change
         // `tools` on the next, throwing away the prompt cache (ADR 0221).
@@ -186,6 +187,7 @@ pub fn request(self: *Agent, tools_in: ?[]const u8) !std.json.ObjectMap {
             const sent = if (tools) |t| (if (at.active(self.provider)) at.stripTail(self, self.scratchAlloc(), t) else t) else "";
             const effort_wire = if (self.sendReasoningEffort()) @import("effort_route.zig").wireEffort(self.provider.id, self.provider.model, @tagName(self.reasoning)) else "";
             hud.noteRequestWithEffort(self.io, self.systemPrompt(), sent, effort_wire);
+            @import("catalog_deltas.zig").pinAfterRequest(self);
             var aff_buf: [96]u8 = undefined;
             hud.noteAffinity(
                 http_headers.promptCacheKey(self.io, self.label, self, &aff_buf),

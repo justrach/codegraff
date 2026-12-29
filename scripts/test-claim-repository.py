@@ -58,9 +58,9 @@ class Model(ScriptedModel):
         c = self.case
         if actor == 'owner':
             if step == 0:
-                return tool('peer_message', action='claim', kind=c.get('owner_kind','publication'), key=c['held'], repo=c['owner'])
+                return tool('agent_board', action='claim', kind=c.get('owner_kind','publication'), key=c['held'], repo=c['owner'])
             if c.get('wait_release') and step == 2:
-                return tool('peer_message', action='release', kind='publication', key=c['held'], repo=c['owner'])
+                return tool('agent_board', action='release', kind='publication', key=c['held'], repo=c['owner'])
             if c.get('wait_release') and step == 3:
                 assert 'claim released' in json.dumps(body), body
                 (self.work/'release-done').touch()
@@ -68,7 +68,7 @@ class Model(ScriptedModel):
                 command = "python3 - <<'PYCLAIM'\nimport json, subprocess\nfrom pathlib import Path\ncommon=subprocess.check_output(['git','rev-parse','--git-common-dir'], text=True).strip()\nroot=Path(common)\nif not root.is_absolute(): root=Path.cwd()/root\np=root.parent/'.graff'/'artifact-claims.json'\nrows=json.loads(p.read_text())\nfor row in rows: row.pop('repo',None)\np.write_text(json.dumps(rows))\nPYCLAIM"
                 return tool('bash', command=command)
             if c.get('rebind') and step == 2:
-                return tool('peer_message', action='claim', kind=c.get('owner_kind','publication'), key=c['held'], repo=c['owner'])
+                return tool('agent_board', action='claim', kind=c.get('owner_kind','publication'), key=c['held'], repo=c['owner'])
             self.owner_ready.set()
             return {'text': 'Claim remains held.'}
         selector = f'https://github.com/{c["caller"]}/pull/1' if c.get('url') else '1'
@@ -79,8 +79,8 @@ class Model(ScriptedModel):
             edit = f'gh --repo {c["caller"]} pr edit --title fixture 1'
             ready = f'gh --repo {c["caller"]} pr ready 1'
         steps = [
-            tool('peer_message', action='claim', kind='branch', key='feature', repo=c.get('head_repo',c['caller'])),
-            tool('peer_message', action='claim', kind='pull_request', key='1', repo=c['caller']),
+            tool('agent_board', action='claim', kind='branch', key='feature', repo=c.get('head_repo',c['caller'])),
+            tool('agent_board', action='claim', kind='pull_request', key='1', repo=c['caller']),
             tool('bash', command=edit), tool('bash', command=ready),
             {'text': 'Ownership result observed.'},
         ]
@@ -93,7 +93,7 @@ def run_case(binary, name, case, evidence):
         work = Path(temp)
         model.work = work
         env = {k: v for k, v in os.environ.items() if not k.endswith('_API_KEY')}
-        env.update(HOME=temp, LMSTUDIO_API_KEY='local', GRAFF_NO_TELEMETRY='1', GRAFF_ACCORD='0',
+        env.update(HOME=temp, LMSTUDIO_API_KEY='local', GRAFF_NO_TELEMETRY='1', GRAFF_AGENT_BOARD='1',
                    GRAFF_FLEET='off', GRAFF_NO_SMOLIFY='1', GRAFF_NO_CODEDB_GUARD='1',
                    GRAFF_AUTO_ISOLATE='0')
         state = dict(checks='SUCCESS', head_branch='feature', pr_unavailable=case.get('pr_unavailable', False))

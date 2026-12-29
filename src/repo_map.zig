@@ -14,6 +14,7 @@
 //! skipped names, unreadable directories, and later changes limit this map.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -47,6 +48,51 @@ const Budget = struct {
 };
 
 var cached: ?[]const u8 = null; // built once per process (see module doc)
+
+const PrewarmResult = struct {
+    arena_state: std.heap.ArenaAllocator,
+    text: ?[]const u8,
+};
+const PrewarmSlot = struct {
+    future: Io.Future(PrewarmResult),
+    cwd: [std.fs.max_path_bytes]u8 = undefined,
+    cwd_len: usize = 0,
+};
+var prewarm_slot: ?PrewarmSlot = null;
+
+fn prewarmTask(gpa: Allocator, io: Io) PrewarmResult {
+    var worker_arena = std.heap.ArenaAllocator.init(gpa);
+    const text = build(io, worker_arena.allocator(), ".");
+    return .{ .arena_state = worker_arena, .text = text };
+}
+
+fn startPrewarmUnchecked(io: Io, gpa: Allocator) void {
+    if (prewarm_slot != null) return;
+    var s: PrewarmSlot = .{ .future = undefined };
+    s.cwd_len = Io.Dir.cwd().realPath(io, &s.cwd) catch return;
+    // Never `io.async`: run inline it would serialize boot again.
+    s.future = io.concurrent(prewarmTask, .{ gpa, io }) catch return;
+    prewarm_slot = s;
+}
+
+/// Start building the working-tree map on a worker thread once cwd is final
+/// (ADR 0427). Skipped when disabled, lean, in tests, or on self-tests.
+pub fn startPrewarm(io: Io, gpa: Allocator, environ_map: anytype, flags: @import("args.zig").Flags) void {
+    if (builtin.is_test) return;
+    if (environ_map.get("GRAFF_NO_REPO_MAP") != null) return;
+    if (flags.effectiveLean() or environ_map.get("GRAFF_LEAN") != null) return;
+    if (flags.selftest_spinner_flag or flags.selftest_markdown_flag) return;
+    startPrewarmUnchecked(io, gpa);
+}
+
+/// Join and release an unadopted prewarm so no worker outlives `io`.
+pub fn discardPrewarm(io: Io) void {
+    if (prewarm_slot) |*s| {
+        var res = s.future.await(io);
+        res.arena_state.deinit();
+        prewarm_slot = null;
+    }
+}
 
 /// The startup snapshot, without scanning or replacing a restored session map.
 pub fn cachedSegment() ?[]const u8 {
@@ -83,13 +129,35 @@ fn readChildren(io: Io, arena: Allocator, root: []const u8, parent: *Node) void 
     while (it.next(io) catch null) |entry| {
         if (skipped(entry.name)) continue;
         const is_dir = entry.kind == .directory;
-        const rel = std.fmt.allocPrint(arena, "{s}{s}{s}", .{ parent.rel, entry.name, if (is_dir) "/" else "" }) catch continue;
+        const rel = arena.alloc(u8, parent.rel.len + entry.name.len + @intFromBool(is_dir)) catch continue;
+        @memcpy(rel[0..parent.rel.len], parent.rel);
+        @memcpy(rel[parent.rel.len..][0..entry.name.len], entry.name);
+        if (is_dir) rel[parent.rel.len + entry.name.len] = '/';
         const n = arena.create(Node) catch continue;
         n.* = .{ .rel = rel, .is_dir = is_dir, .depth = parent.depth + 1, .top = null };
         n.top = if (parent.depth == 0) n else parent.top;
         parent.kids.append(arena, n) catch continue;
     }
     @import("stable_sort.zig").sort(*Node, parent.kids.items, {}, nodeLt);
+}
+
+/// Fast path at `max_depth` when `budget.entries >= max_entries`: no child can
+/// be selected, so only non-skipped counts matter (no Node allocs or sort).
+fn countSkippedChildren(io: Io, arena: Allocator, root: []const u8, parent: *Node, budget: *Budget) void {
+    const dir_path: []const u8 = if (std.mem.eql(u8, root, "."))
+        parent.rel[0 .. parent.rel.len - 1]
+    else
+        std.fmt.allocPrint(arena, "{s}/{s}", .{ root, parent.rel[0 .. parent.rel.len - 1] }) catch return;
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var it = dir.iterate();
+    var count: usize = 0;
+    while (it.next(io) catch null) |entry| {
+        if (skipped(entry.name)) continue;
+        count += 1;
+    }
+    budget.omitted += count;
+    if (parent.top) |t| t.omitted_below += count;
 }
 
 fn take(b: *Budget, n: *Node) void {
@@ -144,6 +212,10 @@ pub fn build(io: Io, arena: Allocator, root: []const u8) ?[]const u8 {
     level.append(arena, root_node) catch return null;
     var depth: usize = 1;
     while (depth <= max_depth and level.items.len > 0) : (depth += 1) {
+        if (depth == max_depth and depth >= 2 and budget.entries >= max_entries) {
+            for (level.items) |p| countSkippedChildren(io, arena, root, p, &budget);
+            break;
+        }
         for (level.items) |p| readChildren(io, arena, root, p);
         // Round-robin across this level's directories: each gets its first
         // child before any gets its second, so a fat sibling cannot starve
@@ -180,6 +252,19 @@ pub fn build(io: Io, arena: Allocator, root: []const u8) ?[]const u8 {
 /// the process so every prompt rebuild reuses the same bytes.
 pub fn segment(io: Io, arena: Allocator) ?[]const u8 {
     if (cached) |c| return if (c.len == 0) null else c;
+    if (prewarm_slot) |*s| {
+        var res = s.future.await(io);
+        defer res.arena_state.deinit();
+        var now_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const now_n = Io.Dir.cwd().realPath(io, &now_buf) catch 0;
+        const matched = now_n > 0 and std.mem.eql(u8, now_buf[0..now_n], s.cwd[0..s.cwd_len]);
+        prewarm_slot = null;
+        if (matched) {
+            const built = if (res.text) |t| (arena.dupe(u8, t) catch "") else "";
+            cached = built;
+            return if (built.len == 0) null else built;
+        }
+    }
     const built = build(io, arena, ".") orelse "";
     cached = built;
     return if (built.len == 0) null else built;
@@ -275,4 +360,41 @@ test "top-level overflow is reported as such" {
     try std.testing.expect(std.mem.indexOf(u8, out, "\nf299.txt\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "\nf300.txt\n") == null);
     try std.testing.expect(std.mem.endsWith(u8, out, "... (10 more entries not shown; 10 of them top-level — list a directory on demand)\n"));
+}
+
+test "depth-3 full-budget fast path matches exact trailer counts and omitted totals" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    // Fill budget at depth 2 across 60 dirs x 6 files (360 > max_entries 300),
+    // with depth-3 directories holding children that must still be counted.
+    var d: usize = 0;
+    while (d < 6) : (d += 1) {
+        var dn: [16]u8 = undefined;
+        const top = std.fmt.bufPrint(&dn, "d{d}", .{d}) catch unreachable;
+        try tmp.dir.createDirPath(io, top);
+        var i: usize = 0;
+        while (i < 55) : (i += 1) {
+            var sub: [32]u8 = undefined;
+            const sd = std.fmt.bufPrint(&sub, "d{d}/s{d:0>2}", .{ d, i }) catch unreachable;
+            try tmp.dir.createDirPath(io, sd);
+            var fp: [48]u8 = undefined;
+            try tmp.dir.writeFile(io, .{ .sub_path = std.fmt.bufPrint(&fp, "{s}/leaf.txt", .{sd}) catch unreachable, .data = "x" });
+        }
+    }
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const abs = try tmpAbs(io, &tmp, &buf);
+    const out = build(io, arena_state.allocator(), abs) orelse return error.TestUnexpectedResult;
+    // 6 top + 330 depth-2 = 336, so 294 depth-2 dirs are selected and expanded
+    // at depth 3 (294 leaves). Total visited: 630; 300 selected => 330 omitted.
+    try std.testing.expect(std.mem.indexOf(u8, out, "... (330 more entries not shown; not fully expanded: d0/, d1/, d2/, d3/, d4/, d5/") != null);
+}
+
+test "repo_map prewarm and discard lifecycle leaks nothing" {
+    const io = std.testing.io;
+    startPrewarmUnchecked(io, std.testing.allocator);
+    discardPrewarm(io);
+    try std.testing.expect(prewarm_slot == null);
 }

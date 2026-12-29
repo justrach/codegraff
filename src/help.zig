@@ -1,9 +1,8 @@
 //! /help, organized for humans: the flat command catalog grouped into themes
-//! with plain-language headers and a short prose explainer where a one-line
-//! desc cannot carry the semantics (today: who hears what on the #469 peer
-//! channel). Command names/usages/descs still come from command_catalog — this
-//! file only chooses the grouping, and its test fails the suite the day a new
-//! command ships without a section, so help can never quietly drift.
+//! with plain-language headers. Command names/usages/descs still come from
+//! command_catalog — this file only chooses the grouping, and its test fails
+//! the suite the day a new command ships without a section, so help can never
+//! quietly drift.
 
 const std = @import("std");
 const Io = std.Io;
@@ -16,22 +15,10 @@ pub const Section = struct {
     blurb: []const u8 = "",
 };
 
-const peers_blurb =
-    \\    how hearing works: graff sessions in the SAME folder hear each other's
-    \\    coordination posts automatically — announce what you're restructuring,
-    \\    ask the others to hold off a file, split the work. Nothing crosses
-    \\    folders unless it names your session or comes from you: /tell to one
-    \\    session is a DM (only it hears, any folder), /tell all is YOUR
-    \\    broadcast to every graff on this device. Other folders' chatter
-    \\    collapses into a one-line "skipped" marker, never a wall of text.
-    \\
-;
-
 pub const sections = [_]Section{
     .{ .title = "getting around", .names = &.{ "/new", "/clear", "/resume", "/fork", "/save", "/sessions", "/workspace", "/experiment", "/rename", "/rewind", "/edit", "/snapshot", "/teleport" } },
     .{ .title = "the model", .names = &.{ "/model", "/models", "/refresh", "/effort", "/reasoning", "/fast", "/ultrafast", "/thinking", "/followups", "/checkpoint", "/keepcontext", "/fallback", "/routes" } },
-    .{ .title = "working autonomously", .names = &.{ "/goal", "/goals", "/schedule", "/swarm", "/review", "/issue", "/plan", "/orchestrator", "/unharnessed", "/todo", "/jobs", "/workers", "/ultracode", "/strict", "/yolo", "/never" } },
-    .{ .title = "talking to other graffs", .names = &.{ "/tell", "/daddy", "/peek", "/adapter" }, .blurb = peers_blurb },
+    .{ .title = "working autonomously", .names = &.{ "/goal", "/goals", "/schedule", "/adapter", "/swarm", "/review", "/issue", "/plan", "/orchestrator", "/unharnessed", "/todo", "/jobs", "/workers", "/ultracode", "/strict", "/yolo", "/never" } },
     .{ .title = "your setup", .names = &.{ "/login", "/key", "/cost", "/usage", "/version", "/update", "/privacy", "/mcp", "/computer", "/import-claude", "/skills", "/plugins", "/agents", "/hooks", "/tools", "/fleet" } },
     .{ .title = "context & history", .names = &.{ "/compact", "/compact-at", "/btw", "/doctor", "/debug", "/cache", "/trace", "/trajectory" } },
     .{ .title = "shell & images", .names = &.{ "/bash", "/image", "/images", "/paste" } },
@@ -79,13 +66,12 @@ test "every catalog command appears in exactly one /help section" {
     }
 }
 
-test "render prints every section title, the peers blurb, and the exit footer" {
+test "render prints every section title and the exit footer" {
     var aw: Io.Writer.Allocating = .init(std.testing.allocator);
     defer aw.deinit();
     try render(&aw.writer);
     const text = aw.writer.buffered();
     for (sections) |sec| try std.testing.expect(std.mem.indexOf(u8, text, sec.title) != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "how hearing works") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "exit | /exit | /quit") != null);
     const login = find("/login") orelse return error.MissingLogin;
     try std.testing.expect(std.mem.indexOf(u8, text, login.usage) != null);

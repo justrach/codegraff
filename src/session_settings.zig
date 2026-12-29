@@ -131,6 +131,13 @@ pub fn applyEnvKnobs(arena: Allocator, environ_map: anytype) !void {
     if (environ_map.get("GRAFF_CLOCK_SLEEP")) |v| {
         main_mod.g_clock_sleep = main_mod.g_clock_sleep or std.mem.eql(u8, v, "1") or std.ascii.eqlIgnoreCase(v, "true") or std.ascii.eqlIgnoreCase(v, "on") or std.ascii.eqlIgnoreCase(v, "yes");
     }
+    if (environ_map.get("GRAFF_AGENT_BOARD")) |v| {
+        const ab = @import("agent_board.zig");
+        if (!ab.cli_set) {
+            ab.env_set = true;
+            ab.enabled = ab.enabled or std.mem.eql(u8, v, "1") or std.ascii.eqlIgnoreCase(v, "true") or std.ascii.eqlIgnoreCase(v, "on") or std.ascii.eqlIgnoreCase(v, "yes");
+        }
+    }
     {
         // Always query so session_settings_tests can catch a dropped parse.
         // CLI (`--rlm` / `--old`) wins: env must not clobber an explicit flag.
@@ -300,6 +307,13 @@ pub fn applyEnvKnobs(arena: Allocator, environ_map: anytype) !void {
     }
     @import("orchestrator_mode.zig").applyEnv(environ_map.get("GRAFF_ORCHESTRATOR"));
     @import("unharnessed_mode.zig").applyEnv(environ_map.get("GRAFF_UNHARNESSED"));
+    @import("async_compact.zig").applyEnv(environ_map.get("GRAFF_ASYNC_COMPACT"), environ_map.get("GRAFF_ASYNC_COMPACT_PCT"));
+    if (environ_map.get("GRAFF_CATALOG_DELTAS")) |v| {
+        const off = std.mem.eql(u8, v, "0") or std.ascii.eqlIgnoreCase(v, "false") or std.ascii.eqlIgnoreCase(v, "off") or std.ascii.eqlIgnoreCase(v, "no");
+        @import("catalog_deltas.zig").enabled = !off;
+        if (off) @import("skill_deltas.zig").deltas_enabled = false;
+    }
+    @import("skill_deltas.zig").applyEnv(environ_map.get("GRAFF_SKILL_CATALOG_DELTAS"), environ_map.get("GRAFF_OMIT_SKILL_DESCRIPTIONS"), environ_map.get("GRAFF_PATHLESS_HOST_SKILLS"));
 }
 
 fn codegraffLoginKey(io: Io, arena: Allocator, environ_map: anytype) ?[]const u8 {
@@ -322,6 +336,9 @@ pub fn setupSkillsAndTheme(io: Io, arena: Allocator, environ_map: anytype, out: 
     @import("followups.zig").load(io, arena); // {"followups": "queue"|"immediate"} → Codex/ChatGPT delivery
     @import("orchestrator_mode.zig").loadSettings(io, arena); // {"orchestrator": "off"|"auto"|"on"} → same-chat baton handoff
     @import("unharnessed_mode.zig").loadSettings(io, arena); // {"unharnessed": true|false} → 1-tool python REPL mode
+    @import("agent_board.zig").loadSettings(io, arena); // {"agent_board": true|false} → opt-in durable thread board
+    @import("async_compact.zig").loadSettings(io, arena); // {"async_compaction": true|false} → opt-in background compaction
+    @import("skill_deltas.zig").loadSettings(io, arena); // {"omit_skill_descriptions", "pathless_host_skills", "skill_catalog_deltas"}
     const theme_on = anim.g_theme != null and use_color and !json_mode;
     if (theme_on) {
         out.writeAll(anim.themes[anim.g_theme.?].seq) catch {};

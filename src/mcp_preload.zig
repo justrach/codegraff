@@ -38,6 +38,7 @@ pub fn namedServers(self: *Agent) bool {
             gate.autoLoad(self.arena, reg_tools, t.qualified_name);
             loaded.print(msg_alloc, "{s}{s}", .{ if (loaded.items.len == 0) "" else ", ", t.qualified_name }) catch {};
         };
+        if (self.registry) |reg| @import("mcp_wake.zig").wakeServer(reg, server);
     }
     const mcp_loaded = loaded.items.len > 0;
     namedNatives(self, msg_alloc, text, &loaded);
@@ -49,13 +50,9 @@ pub fn namedServers(self: *Agent) bool {
 
 /// Folded natives a message asks for outright. A request to split work across
 /// subagents spawns them and waits on what they return, so both load with the
-/// request instead of one load call each. A peer wake says "peer_message
-/// action=inbox": the turn it starts reads the inbox first, and on Claude
-/// Agent a call to the unloaded tool is refused by Claude Code itself
-/// ("No such tool available"), which also costs a fresh session (ADR 0311).
+/// request instead of one load call each.
 const named_natives = [_]struct { words: []const []const u8, tools: []const []const u8 }{
     .{ .words = &.{ "subagent", "subagents", "sub-agent", "sub-agents" }, .tools = &.{ "subagent", "agent_output" } },
-    .{ .words = &.{"peer_message"}, .tools = &.{"peer_message"} },
 };
 
 fn among(word: []const u8, choices: []const []const u8) bool {
@@ -244,23 +241,7 @@ test "natural worker assignments reveal delegation without loading it for implem
     for ([_][]const u8{ "Fix the worker pool.", "We have two workers in the queue.", "Use a thread pool with two workers.", "Do not use two reviewers.", "Don't spawn a worker.", "Read a file yourself." }) |text| try std.testing.expect(!requestsWorkers(text));
 }
 
-test "a peer wake loads peer_message with the turn it starts (ADR 0311)" {
-    const fold = @import("native_fold.zig");
-    fold.clearLoadedSession();
-    defer fold.clearLoadedSession();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    var loaded: std.ArrayList(u8) = .empty;
-    namedNatives(null, arena_state.allocator(), "Message the peer when you are done.", &loaded);
-    try std.testing.expectEqual(@as(usize, 0), loaded.items.len);
-    namedNatives(null, arena_state.allocator(), "[peer] 1 unread from lead \u{2014} parked; peer_message action=inbox when relevant", &loaded);
-    if (fold.enabled) {
-        try std.testing.expectEqualStrings("peer_message", loaded.items);
-        try std.testing.expect(fold.isLoaded("peer_message"));
-    }
-}
-
-test "compaction_request mentioning peer_message in persists_note does not preload tools or bust cache_fork" {
+test "compaction_request mentioning subagent does not preload tools or bust cache_fork" {
     const fold = @import("native_fold.zig");
     fold.clearLoadedSession();
     defer fold.clearLoadedSession();
@@ -268,7 +249,7 @@ test "compaction_request mentioning peer_message in persists_note does not prelo
     defer arena_state.deinit();
     const a = arena_state.allocator();
     var msgs = std.json.Array.init(a);
-    try msgs.append(try @import("messages.zig").textMessage(a, "user", "Who is live and what they said are pull: peer_message action=list / action=inbox"));
+    try msgs.append(try @import("messages.zig").textMessage(a, "user", "Summarize how subagent calls finished."));
     var agent: Agent = .{
         .gpa = std.testing.allocator,
         .arena = a,
@@ -282,7 +263,7 @@ test "compaction_request mentioning peer_message in persists_note does not prelo
         .compaction_request = true,
     };
     try std.testing.expect(!namedServers(&agent));
-    try std.testing.expect(!fold.isLoaded("peer_message"));
+    try std.testing.expect(!fold.isLoaded("subagent"));
     try std.testing.expectEqual(@as(usize, 1), agent.messages.items.len);
 }
 

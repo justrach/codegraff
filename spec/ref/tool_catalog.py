@@ -62,7 +62,6 @@ ROOT_EXTRAS = (
     "agent_message",
     "subagent_resume",
     "learn_candidate",
-    "peer_message",
     "workspace",
     "yield_turn",
 )

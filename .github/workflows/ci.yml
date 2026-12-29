@@ -255,9 +255,6 @@ jobs:
       - name: Line-REPL prompt reflow
         run: python3 scripts/eval/process_guard.py --timeout 90 python3 scripts/test-repl-prompt-reflow.py zig-out/bin/graff
 
-      - name: PTY peer-channel delivery smoke test (#469)
-        run: python3 scripts/test-pty-peer-channel.py zig-out/bin/graff
-
       - name: AI title and first turn run in parallel
         run: python3 scripts/test-title-parallel.py zig-out/bin/graff
 

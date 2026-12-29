@@ -11,7 +11,6 @@ pub fn release(gpa: Allocator, io: Io) void {
     // #469: our presence record leaves the registry with us; a crashed session
     // skips this and gets reaped by the next reader's liveness probe instead.
     presence.retire(io);
-    @import("presence_accord.zig").stop(io);
     presence.deinit(gpa);
     // #1196: filled by the first successful MCP tool result.
     @import("mcp_shapes.zig").shutdown(io);

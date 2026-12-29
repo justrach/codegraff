@@ -39,6 +39,7 @@ pub const Phase = enum {
     catalog_fetch,
     companion_prewarm,
     update_refresh,
+    repo_map_prewarm,
 
     pub fn row(p: Phase) Row {
         return rows[@backingInt(p)];
@@ -50,7 +51,7 @@ pub const Phase = enum {
     }
 };
 
-pub const Res = enum { flags, keys, http, cwd, update_cache, mcp, settings, companion_slot, approvals, prompt, agent, session, history, ca_bundle, catalog_landing, terminal };
+pub const Res = enum { flags, keys, http, cwd, update_cache, mcp, settings, companion_slot, approvals, prompt, agent, session, history, ca_bundle, catalog_landing, terminal, repo_map };
 
 pub const Kind = enum { critical, goal, joined, detached };
 
@@ -78,7 +79,7 @@ pub const rows = [_]Row{
     .{ .phase = .settings, .kind = .critical, .reads = &.{ .flags, .cwd }, .writes = &.{ .settings, .terminal }, .mark = "settings/theme" }, // session_settings.setupSkillsAndTheme
     .{ .phase = .companion, .kind = .critical, .reads = &.{ .settings, .companion_slot }, .writes = &.{.mcp}, .mark = "companion" }, // session_start.connectCompanion
     .{ .phase = .approvals, .kind = .critical, .reads = &.{ .flags, .cwd }, .writes = &.{.approvals}, .mark = "approvals/hooks/fleet" }, // session_run.initApprovalsHooksFleet
-    .{ .phase = .prompt, .kind = .critical, .reads = &.{ .mcp, .settings, .cwd }, .writes = &.{.prompt}, .mark = "system prompt" }, // startup.buildSystemPrompt
+    .{ .phase = .prompt, .kind = .critical, .reads = &.{ .mcp, .settings, .cwd, .repo_map }, .writes = &.{.prompt}, .mark = "system prompt" }, // startup.buildSystemPrompt
     .{ .phase = .root, .kind = .critical, .reads = &.{ .prompt, .approvals, .mcp, .keys, .http, .cwd }, .writes = &.{.agent}, .mark = "root agent" }, // session_run.buildRootAgent
     .{ .phase = .session, .kind = .critical, .reads = &.{.agent}, .writes = &.{.session}, .mark = "session" }, // behaviour trace, save/resume, restore
     .{ .phase = .history, .kind = .critical, .writes = &.{.history}, .mark = "input history" }, // session_run.loadInputHistory: REPL edits it, --json rewrites it at exit
@@ -92,6 +93,7 @@ pub const rows = [_]Row{
     .{ .phase = .catalog_fetch, .kind = .detached, .reads = &.{.keys}, .writes = &.{.catalog_landing}, .start = .credentials }, // ADR 0340
     .{ .phase = .companion_prewarm, .kind = .joined, .reads = &.{.flags}, .writes = &.{.companion_slot}, .start = .workspace, .join = .companion }, // ADR 0337/0339
     .{ .phase = .update_refresh, .kind = .detached, .writes = &.{.update_cache}, .start = .workspace }, // update_check_cache
+    .{ .phase = .repo_map_prewarm, .kind = .joined, .reads = &.{ .flags, .cwd }, .writes = &.{.repo_map}, .start = .workspace, .join = .prompt }, // ADR 0427
 };
 
 comptime {
@@ -114,9 +116,9 @@ pub fn critical(e: Entry) []const Phase {
 pub fn concurrent(e: Entry) []const Phase {
     return switch (e) {
         .version, .help, .acp_pre_auth => &.{},
-        .repl => &.{ .ca_warm, .catalog_fetch, .update_refresh },
-        .json, .acp => &.{ .ca_warm, .catalog_fetch },
-        .oneshot => &.{ .ca_warm, .catalog_fetch, .companion_prewarm },
+        .repl => &.{ .ca_warm, .catalog_fetch, .update_refresh, .repo_map_prewarm },
+        .json, .acp => &.{ .ca_warm, .catalog_fetch, .repo_map_prewarm },
+        .oneshot => &.{ .ca_warm, .catalog_fetch, .companion_prewarm, .repo_map_prewarm },
     };
 }
 

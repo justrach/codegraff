@@ -24,8 +24,8 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.async_tools_armed = !self.sub and self.eval_cmd == null;
     defer self.async_tools_armed = false;
     defer @import("agent_async_tools.zig").reset(self);
-    if (!self.sub) @import("peer_idle.zig").noteTurnStart();
-    defer if (!self.sub) @import("peer_idle.zig").noteTurnEnd();
+    if (!self.sub) @import("turn_idle.zig").noteTurnStart();
+    defer if (!self.sub) @import("turn_idle.zig").noteTurnEnd();
     var pending_work = empty_completion.PendingWork.begin(self);
     var eval_reminded = false;
     var bounced_answer: empty_completion.BounceAnswer = .{};
@@ -47,6 +47,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
     self.yielded = null;
     if (!self.sub) self.pending_turn_shell_jobs.reset();
     self.read_miss.reset();
+    self.read_lesson = .{};
     const deferred_notice = @import("session_recovery.zig").beginTurn(self);
     defer if (deferred_notice) |notice| {
         self.health.gaps.notice = notice;
@@ -147,6 +148,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
         defer @import("agent_length_cutoff.zig").discardEmptyReply(self, root, reply_start);
         const done = try length.step(self, root);
         @import("compaction_notice.zig").afterReply(self, reply_start); // a server compaction in this reply
+        if (done == null) @import("async_compact.zig").maybeStart(self);
         if (done == null) if (self.tool_repeat.stopText()) |stop| { // #1706: every wire's tool batch lands here
             try self.say("{s}\n", .{stop});
             _ = @import("tool_call_repair.zig").endsTurn(self, stop);
@@ -193,6 +195,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
                         @import("turn_lifecycle.zig").phase(self, .settling);
                     }
                 }
+                @import("async_compact.zig").maybeStart(self);
                 settleFinal(self);
                 return review_deadline.finish(text);
             }
@@ -207,7 +210,7 @@ pub fn run(self: *Agent, root_turn_prepared: *std.atomic.Value(bool)) anyerror![
 /// reopening it. A yielded turn is a handoff, already latched harder; a
 /// stopped tool loop did not finish the task and settles nothing.
 fn settleFinal(self: *Agent) void {
-    if (!self.sub) @import("peer_idle.zig").noteFinalAnswer();
+    if (!self.sub) @import("turn_idle.zig").noteFinalAnswer();
 }
 
 /// #1686: the previous compaction left the context over the line; wait for

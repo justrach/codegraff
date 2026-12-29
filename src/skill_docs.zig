@@ -179,6 +179,10 @@ pub fn scanAll(io: Io, arena: Allocator) []const Skill {
     return collect(io, arena, g_home).items;
 }
 
+pub fn scanCurrent(io: Io, arena: Allocator, lean: bool) []const Skill {
+    return if (lean) projectSkills(io, arena, "") else scan(io, arena, g_home);
+}
+
 fn scan(io: Io, arena: Allocator, home: ?[]const u8) []const Skill {
     var list = collect(io, arena, home);
     applyDisabled(io, arena, &list);
@@ -224,50 +228,38 @@ fn loadDir(io: Io, arena: Allocator, list: *std.ArrayList(Skill), dir_path: []co
     var it = dir.iterate();
     while (it.next(io) catch null) |entry| switch (entry.kind) {
         .file => {
-            if (!std.mem.endsWith(u8, entry.name, ".md")) continue;
-            // A bare SKILL.md directly in the skills dir has no name of its own.
-            if (std.ascii.eqlIgnoreCase(entry.name, "SKILL.md")) continue;
-            const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, entry.name }) catch continue;
-            mergeFile(io, arena, list, dir_path, path, entry.name[0 .. entry.name.len - ".md".len], source);
+            if (!std.mem.endsWith(u8, entry.name, ".md") or std.ascii.eqlIgnoreCase(entry.name, "SKILL.md")) continue;
+            mergeFromDir(io, arena, list, dir, dir_path, entry.name, entry.name[0 .. entry.name.len - ".md".len], source, false);
         },
-        // A symlinked skill directory is common when skills are shared between
-        // checkouts; the SKILL.md read below decides whether it's really one.
         .directory, .sym_link => {
-            const skill_dir = std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, entry.name }) catch continue;
-            const path = std.fmt.allocPrint(arena, "{s}/SKILL.md", .{skill_dir}) catch continue;
-            mergeFile(io, arena, list, skill_dir, path, entry.name, source);
+            var rel_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const rel = std.fmt.bufPrint(&rel_buf, "{s}/SKILL.md", .{entry.name}) catch continue;
+            mergeFromDir(io, arena, list, dir, dir_path, rel, entry.name, source, true);
         },
         else => {},
     };
 }
 
-fn mergeFile(io: Io, arena: Allocator, list: *std.ArrayList(Skill), dir_path: []const u8, path: []const u8, raw_name: []const u8, source: Source) void {
-    // Prefix only: name + description for the prompt. The body stays on disk
-    // until `skill name=` / render, same as ADR 0007 and OpenCode's catalog.
-    const data = readHead(io, arena, path) orelse return;
-    // raw_name points into the directory iterator's buffer, which the next
-    // entry overwrites — the parsed skill has to own it.
-    const fallback = arena.dupe(u8, raw_name) catch return;
-    const p = parseDoc(fallback, data);
-    if (p.body.len == 0) return; // an empty playbook is not a skill
-    insert(arena, list, .{
-        .name = p.name,
-        .desc = p.desc,
-        .body = "",
-        .dir = dir_path,
-        .path = path,
-        .source = source,
-    });
+fn mergeFromDir(io: Io, arena: Allocator, list: *std.ArrayList(Skill), dir: Io.Dir, dir_path: []const u8, rel: []const u8, raw_name: []const u8, source: Source, is_subdir: bool) void {
+    var buf: [head_cap]u8 = undefined;
+    const data = dir.readFile(io, rel, &buf) catch return;
+    const p = parseDoc(raw_name, data);
+    if (p.body.len == 0) return;
+    const name = arena.dupe(u8, p.name) catch return;
+    const desc = arena.dupe(u8, p.desc) catch return;
+    const skill_dir = if (is_subdir) (std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, raw_name }) catch return) else dir_path;
+    const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, rel }) catch return;
+    insert(arena, list, .{ .name = name, .desc = desc, .body = "", .dir = skill_dir, .path = path, .source = source });
 }
 
-/// The first `head_cap` bytes of a SKILL.md, never the whole file. The
-/// catalog used `readFileAlloc(.limited(head_cap))`, which fails with
-/// StreamTooLong at the cap instead of truncating, so every playbook over
-/// 8 KB silently vanished from the catalog and `skill <name>` could not load
-/// it (#730). A truncating read keeps the catalog cheap and the skill present.
-fn readHead(io: Io, arena: Allocator, path: []const u8) ?[]const u8 {
-    const buf = arena.alloc(u8, head_cap) catch return null;
-    return Io.Dir.cwd().readFile(io, path, buf) catch null;
+fn mergeFile(io: Io, arena: Allocator, list: *std.ArrayList(Skill), dir_path: []const u8, path: []const u8, raw_name: []const u8, source: Source) void {
+    var buf: [head_cap]u8 = undefined;
+    const data = Io.Dir.cwd().readFile(io, path, &buf) catch return;
+    const p = parseDoc(raw_name, data);
+    if (p.body.len == 0) return;
+    const name = arena.dupe(u8, p.name) catch return;
+    const desc = arena.dupe(u8, p.desc) catch return;
+    insert(arena, list, .{ .name = name, .desc = desc, .body = "", .dir = dir_path, .path = path, .source = source });
 }
 
 /// Append, or replace the same-named skill from a lower tier.
@@ -324,9 +316,13 @@ pub fn promptCatalog(arena: Allocator, list: []const Skill) []const u8 {
     }.lessThan);
     var aw: Io.Writer.Allocating = .init(arena);
     aw.writer.writeAll("# Skills\nName + trigger only. `skill name=` loads the body. `skill` with no name re-lists, including any added this session.\n") catch return "";
+    const omit_desc = @import("skill_deltas.zig").omit_descriptions;
     for (order) |i| {
         const sk = list[i];
-        aw.writer.print("- {s} ({s}): {s}\n", .{ sk.name, sk.source.label(), util.utf8Prefix(sk.desc, desc_cap) }) catch return "";
+        if (omit_desc)
+            aw.writer.print("- {s} ({s})\n", .{ sk.name, sk.source.label() }) catch return ""
+        else
+            aw.writer.print("- {s} ({s}): {s}\n", .{ sk.name, sk.source.label(), util.utf8Prefix(sk.desc, desc_cap) }) catch return "";
     }
     return @import("context_limits.zig").applySectionAlloc(arena, "skill catalog", aw.writer.buffered(), @import("context_limits.zig").skill_catalog_bytes, "call `skill` with no name for the full list");
 }
@@ -355,9 +351,14 @@ pub fn render(gpa: Allocator, io: Io, sk: Skill) ![]u8 {
     errdefer aw.deinit();
     try aw.writer.print("# skill: {s} ({s})\n\n", .{ sk.name, sk.source.label() });
     try aw.writer.writeAll(util.utf8Prefix(body, body_cap));
-    if (body.len > body_cap)
-        try aw.writer.print("\n\n[body truncated at {d} KB — read the rest from {s}]", .{ body_cap / 1024, sk.path });
-    if (sk.dir.len > 0) {
+    const hide_path = @import("skill_deltas.zig").pathless_host and sk.source != .project;
+    if (body.len > body_cap) {
+        if (hide_path)
+            try aw.writer.print("\n\n[body truncated at {d} KB]", .{body_cap / 1024})
+        else
+            try aw.writer.print("\n\n[body truncated at {d} KB — read the rest from {s}]", .{ body_cap / 1024, sk.path });
+    }
+    if (sk.dir.len > 0 and !hide_path) {
         @import("skill_read_roots.zig").remember(io, sk.dir);
         try aw.writer.print("\n\n[this skill lives in {s}/ — read anything it references from there with read_file]", .{sk.dir});
     }

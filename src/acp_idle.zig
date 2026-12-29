@@ -1,4 +1,5 @@
-//! #1007: idle ACP roots start a turn on parked peer mail, same latch as TUI/REPL.
+//! #1007: idle ACP roots start a turn on queued wakes (jobs, schedules,
+//! subagents, channel workers), same latch as TUI/REPL.
 //! No `session/prompt` request id — the client did not send one. Mid-turn
 //! preemption stays out of scope (#430): this only runs between prompts.
 
@@ -9,8 +10,7 @@ const Allocator = std.mem.Allocator;
 const engine = @import("acp_engine.zig");
 const proto = @import("acp_protocol.zig");
 const idle_wake = @import("idle_wake_sources.zig");
-const peer_idle = @import("peer_idle.zig");
-const peer_inbox = @import("peer_inbox.zig");
+const turn_idle = @import("turn_idle.zig");
 
 pub fn startupEffortNotice(d: *engine.Dispatch, root: anytype, w: *Io.Writer) !void {
     const sid = d.session_id orelse return;
@@ -35,7 +35,7 @@ test "stale effort reset reaches ACP once after session creation" {
 pub fn maybeWake(d: *engine.Dispatch, arena: Allocator, w: *Io.Writer, io: Io, session_name: []const u8) !void {
     const sid = d.session_id orelse return;
     if (sid.len == 0) return;
-    if (peer_idle.isBusy()) return; // in-flight prompt is not preempted (#1136)
+    if (turn_idle.isBusy()) return; // in-flight prompt is not preempted (#1136)
     var buf: [4096]u8 = undefined;
     const wake = idle_wake.takeIdleWake(io, session_name, &buf) orelse return;
     const interactive = @import("subagent_interactive.zig");
@@ -75,50 +75,38 @@ fn echoTurn(_: *anyopaque, arena: Allocator, text: []const u8) anyerror![]const 
 }
 
 test "#1007 idle wake without a request id streams the turn and no RPC result" {
-    peer_inbox.resetForTest();
-    peer_idle.resetForTest();
-    defer {
-        peer_inbox.resetForTest();
-        peer_idle.resetForTest();
-    }
+    turn_idle.resetForTest();
+    defer turn_idle.resetForTest();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var buf: [4096]u8 = undefined;
     var w: Io.Writer = .fixed(&buf);
     var d: engine.Dispatch = .{ .turn = echoTurn, .ctx = undefined, .session_id = "s1" };
-    try promptWake(&d, a, &w, "[peer] 1 unread");
+    try promptWake(&d, a, &w, "[job 1] done");
     const out = w.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, out, "echo:[peer] 1 unread") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "echo:[job 1] done") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "gui_turn_end") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "\"id\"") == null);
 }
 
 test "#1136 maybeWake is silent while a root turn is in flight" {
-    peer_inbox.resetForTest();
-    peer_idle.resetForTest();
-    defer {
-        peer_inbox.resetForTest();
-        peer_idle.resetForTest();
-    }
+    turn_idle.resetForTest();
+    defer turn_idle.resetForTest();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var buf: [256]u8 = undefined;
     var w: Io.Writer = .fixed(&buf);
     var d: engine.Dispatch = .{ .turn = echoTurn, .ctx = undefined, .session_id = "s1" };
-    peer_idle.noteTurnStart();
+    turn_idle.noteTurnStart();
     try maybeWake(&d, arena.allocator(), &w, std.testing.io, "s1");
     try std.testing.expectEqual(@as(usize, 0), w.buffered().len);
-    peer_idle.noteTurnEnd();
+    turn_idle.noteTurnEnd();
 }
 
 test "#1154 a finished background job starts an ACP turn with its output" {
-    peer_inbox.resetForTest();
-    peer_idle.resetForTest();
-    defer {
-        peer_inbox.resetForTest();
-        peer_idle.resetForTest();
-    }
+    turn_idle.resetForTest();
+    defer turn_idle.resetForTest();
     const notify = @import("job_notify.zig");
     const io = std.testing.io;
     var scratch: [4096]u8 = undefined;
@@ -137,12 +125,8 @@ test "#1154 a finished background job starts an ACP turn with its output" {
 }
 
 test "#1007 maybeWake is silent without a session or mail" {
-    peer_inbox.resetForTest();
-    peer_idle.resetForTest();
-    defer {
-        peer_inbox.resetForTest();
-        peer_idle.resetForTest();
-    }
+    turn_idle.resetForTest();
+    defer turn_idle.resetForTest();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var buf: [256]u8 = undefined;

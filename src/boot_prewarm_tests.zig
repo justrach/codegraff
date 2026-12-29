@@ -232,12 +232,14 @@ test "boot prewarm: main starts it after credentials and the banner, and defers 
     const src = @embedFile("main.zig");
     const keys = std.mem.indexOf(u8, src, "startup.resolveKeysOrRunAcpPreAuth(") orelse return error.TestExpectedHook;
     const banner = std.mem.indexOf(u8, src, "session_start.setupWorktreeAndBanner(") orelse return error.TestExpectedHook;
-    const hook = std.mem.indexOf(u8, src, "@import(\"boot_prewarm.zig\").startCompanion(") orelse return error.TestExpectedHook;
+    const hook = std.mem.indexOf(u8, src, "@import(\"boot_prewarm.zig\").startAfterWorkspace(") orelse return error.TestExpectedHook;
     const registry = std.mem.indexOf(u8, src, "session_start.initRegistryConsent(") orelse return error.TestExpectedHook;
     try testing.expect(keys < banner and banner < hook and hook < registry);
     const next_line = std.mem.indexOfScalarPos(u8, src, hook, '\n') orelse return error.TestExpectedHook;
-    try testing.expect(std.mem.startsWith(u8, std.mem.trimStart(u8, src[next_line + 1 ..], " "), "defer @import(\"boot_prewarm.zig\").discard(io);"));
+    try testing.expect(std.mem.startsWith(u8, std.mem.trimStart(u8, src[next_line + 1 ..], " "), "defer @import(\"boot_prewarm.zig\").discardAll(io);"));
     try testing.expect(std.mem.indexOf(u8, @embedFile("startup.zig"), "startCompanion") == null);
+    try testing.expect(std.mem.indexOf(u8, @embedFile("boot_prewarm.zig"), "startCompanion(io, gpa, environ_map, flags);") != null);
+    try testing.expect(std.mem.indexOf(u8, @embedFile("boot_prewarm.zig"), "discard(io);") != null);
 }
 
 test "boot prewarm: the settings opt-out is read the way loadSkillSettings reads it" {
@@ -452,6 +454,6 @@ test "boot prewarm: an unresolved-key run never reaches the start" {
     // — the fatal path returns before any spawn.
     const src = @embedFile("main.zig");
     const guarded = std.mem.indexOf(u8, src, "resolveKeysOrRunAcpPreAuth(io, gpa, arena, init, flags)) orelse return") orelse return error.TestExpectedHook;
-    const hook = std.mem.indexOf(u8, src, "@import(\"boot_prewarm.zig\").startCompanion(") orelse return error.TestExpectedHook;
+    const hook = std.mem.indexOf(u8, src, "@import(\"boot_prewarm.zig\").startAfterWorkspace(") orelse return error.TestExpectedHook;
     try testing.expect(guarded < hook);
 }

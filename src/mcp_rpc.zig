@@ -16,6 +16,7 @@ const mcp_stdio = @import("mcp_stdio.zig");
 const mcp_teardown = @import("mcp_teardown.zig");
 const mcp_notify = @import("mcp_notify.zig");
 const mcp_wait = @import("mcp_wait.zig");
+const mcp_stream = @import("mcp_stream.zig");
 const legacy_protocol = mcp_protocol.legacy_protocol;
 const modern_protocol = mcp_protocol.modern_protocol;
 
@@ -24,6 +25,7 @@ pub const StdioTransport = struct {
     stdin_writer: Io.File.Writer,
     stdout_reader: Io.File.Reader,
     relaunch: ?DormantStdio = null, // ADR 0270: how to start it again after it closes
+    wake_arena: ?*mcp_stream.WakeArena = null,
 };
 
 /// A stdio server not spawned (yet, or again); woken before any request (mcp_lazy.zig).
@@ -31,6 +33,7 @@ pub const DormantStdio = struct { cfg: std.json.ObjectMap, restarts: u8 = 0 };
 
 pub const Transport = union(enum) {
     stdio: StdioTransport,
+    socket: mcp_stream.SocketTransport,
     http: mcp_http.HttpTransport,
     dormant: DormantStdio,
 };
@@ -61,6 +64,8 @@ pub const Server = struct {
     notes: mcp_notify.Sink = .{},
     /// Call lock (held for each round trip) and status view (ADR 0387).
     conn: @import("mcp_conn.zig").Conn = .{},
+    /// Set while a speculative background wake is queued or completed.
+    wake_queued: std.atomic.Value(bool) = .init(false),
 };
 
 /// Point the notification sink at this server (after `transport` is set).
@@ -72,9 +77,13 @@ pub fn bindNotes(server: *Server) void {
 pub fn deinitServer(server: *Server, io: Io, budget: mcp_teardown.Budget) void {
     finishInitialized(server);
     switch (server.transport) {
-        .stdio => |*stdio| mcp_stdio.stopChild(io, &stdio.child),
+        .stdio => |*stdio| {
+            mcp_stdio.stopChild(io, &stdio.child);
+            mcp_stream.freeWakeArena(&stdio.wake_arena);
+        },
+        .socket => |*sock| mcp_stream.close(io, sock),
         .dormant => {},
-        .http => |*http| { // never waits on a peer: bounded by `budget` (#305)
+        .http => |*http| {
             if (http.session_id) |session_id| http.client.allocator.free(session_id);
             http.session_id = null;
             mcp_teardown.deinitHttpClient(&http.client, io, budget);
@@ -82,20 +91,10 @@ pub fn deinitServer(server: *Server, io: Io, budget: mcp_teardown.Budget) void {
     }
 }
 
-/// A stdio server is a local process, so a handshake reply is a pipe write
-/// away - but `request`'s stdio branch loops on takeDelimiter with NO deadline.
-/// That is fine for a live tool call (the turn is interruptible) and wrong at
-/// STARTUP: a server that holds stdout open and never answers `initialize`
-/// hangs graff before the REPL exists, with no way out (#275). Generous, since
-/// a cold `npx` server can be slow to first byte; overridable for the truly odd
-/// one via GRAFF_MCP_HANDSHAKE_SECS (parsed in session_run.zig).
+/// Bounded handshake timeout for stdio servers (`GRAFF_MCP_HANDSHAKE_SECS`).
 pub var stdio_handshake_timeout_ms: i64 = 15_000;
 
-/// GRAFF_MCP_HANDSHAKE_SECS raises/lowers the bound above (default 15s). A cold
-/// `npx` server can be slow to first byte and the bound only has to be shorter
-/// than "forever", so this is a safety valve, not a tuning knob. Seconds;
-/// ignored if unparseable or 0; clamped to <=1 day. Lives here rather than in
-/// session_run.zig, which is at the 600-line cap.
+/// Override `stdio_handshake_timeout_ms` from env (seconds, clamped <= 1 day).
 pub fn applyHandshakeTimeoutEnv(environ_map: anytype) void {
     applyProbeTimeoutEnv(environ_map);
     const v = environ_map.get("GRAFF_MCP_HANDSHAKE_SECS") orelse return;
@@ -127,10 +126,7 @@ fn stdioHandshakeTimeoutTask(io: Io) void {
 fn stdioRequestBounded(server: *Server, a: Allocator, io: Io, params: []const u8, method: []const u8) !Value {
     const id = server.next_id;
     server.next_id += 1;
-    {
-        const stdio = &server.transport.stdio;
-        try mcp_stdio.writeRequest(&stdio.stdin_writer.interface, try mcp_protocol.buildRequest(a, id, method, params, server.era == .modern));
-    }
+    try mcp_stdio.writeRequest(mcp_stream.writer(&server.transport), try mcp_protocol.buildRequest(a, id, method, params, server.era == .modern));
     var done_buf: [2]StdioProbeDone = undefined;
     var select: Io.Select(StdioProbeDone) = .init(io, &done_buf);
     select.concurrent(.replied, stdioProbeReadTask, .{ server, a, id }) catch return error.McpHandshakeTimeout;
@@ -155,14 +151,14 @@ fn stdioRequestBounded(server: *Server, a: Allocator, io: Io, params: []const u8
 /// A handshake round trip, bounded when the caller supplied an Io and the
 /// transport is stdio. HTTP is already bounded by the client's own timeouts.
 pub fn handshakeRequest(server: *Server, a: Allocator, bound_io: ?Io, params: []const u8, method: []const u8) !Value {
-    if (bound_io) |io| if (server.transport == .stdio) return stdioRequestBounded(server, a, io, params, method);
+    if (bound_io) |io| if (mcp_stream.isLocal(server.transport)) return stdioRequestBounded(server, a, io, params, method);
     return request(server, a, params, method, null);
 }
 
 pub fn initializeServer(server: *Server, response_alloc: Allocator, session_alloc: Allocator, bound_io: ?Io) !void {
     const init_resp = try handshakeRequest(server, response_alloc, bound_io, mcp_elicitation.initialize_params, "initialize");
     const protocol_transport: mcp_protocol.Transport = switch (server.transport) {
-        .stdio => .stdio,
+        .stdio, .socket => .stdio,
         .http => .streamable_http,
         .dormant => return error.McpServerNotStarted,
     };
@@ -202,13 +198,14 @@ pub fn request(server: *Server, response_alloc: Allocator, params: []const u8, m
     const body = if (std.mem.eql(u8, method, "tools/call")) try mcp_notify.withProgressToken(response_alloc, built, id) else built;
 
     switch (server.transport) {
-        .stdio => |*stdio| {
-            try mcp_stdio.writeRequest(&stdio.stdin_writer.interface, body);
+        .stdio, .socket => {
+            const w = mcp_stream.writer(&server.transport);
+            try mcp_stdio.writeRequest(w, body);
             return mcp_wait.awaitStdio(.{
-                .writer = &stdio.stdin_writer.interface,
-                .reader = &stdio.stdout_reader.interface,
+                .writer = w,
+                .reader = mcp_stream.reader(&server.transport),
                 .sink = &server.notes,
-            }, stdio.stdout_reader.io, response_alloc, id);
+            }, mcp_stream.readerIo(&server.transport), response_alloc, id);
         },
         .http => |*http| {
             const protocol_version = if (modern) modern_protocol else if (std.mem.eql(u8, method, "initialize")) legacy_protocol else server.protocol_version;
@@ -235,8 +232,8 @@ pub fn request(server: *Server, response_alloc: Allocator, params: []const u8, m
 /// notifications/initialized to send.
 pub fn notify(server: *Server, response_alloc: Allocator, method: []const u8) !void {
     switch (server.transport) {
-        .stdio => |*stdio| {
-            const w = &stdio.stdin_writer.interface;
+        .stdio, .socket => {
+            const w = mcp_stream.writer(&server.transport);
             try w.print(
                 \\{{"jsonrpc":"2.0","method":"{s}","params":{{}}}}
             ++ "\n", .{method});
@@ -286,7 +283,7 @@ pub fn finishInitialized(server: *Server) void {
     if (server.pending_initialized) |*fut| {
         const io = switch (server.transport) {
             .http => |*http| http.client.io,
-            .stdio, .dormant => return,
+            .stdio, .socket, .dormant => return,
         };
         fut.await(io);
         server.pending_initialized = null;
@@ -318,11 +315,11 @@ pub fn finishInitialized(server: *Server) void {
 /// moves it either way.
 pub var stdio_probe_timeout_ms: i64 = 5_000;
 fn stdioProbeReadTask(server: *Server, response_alloc: Allocator, id: i64) anyerror!Value {
-    const stdio = &server.transport.stdio;
-    const r = &stdio.stdout_reader.interface;
+    const r = mcp_stream.reader(&server.transport);
+    const w = mcp_stream.writer(&server.transport);
     while (true) {
         const line = try mcp_stdio.takeLine(r);
-        if (try mcp_inbound.replyStdio(&stdio.stdin_writer.interface, response_alloc, line)) continue;
+        if (try mcp_inbound.replyStdio(w, response_alloc, line)) continue;
         if (mcp_http.matchingResponse(response_alloc, line, id)) |parsed| return parsed;
     }
 }
@@ -424,13 +421,8 @@ pub fn probeStdio(server: *Server, a: Allocator, io: Io) !StdioProbeOutcome {
     const id = server.next_id;
     server.next_id += 1;
     {
-        const stdio = &server.transport.stdio;
-        const w = &stdio.stdin_writer.interface;
-        // The probe is itself a modern request, so it MUST carry the `_meta`
-        // envelope. Sending bare `params:{}` made a conforming server answer
-        // -32602 "missing params._meta", which classifies as an error and so
-        // as LEGACY: graff fell back on exactly the servers the probe exists
-        // to find. Proven against codedb-pro 0.2.16, which speaks 2026-07-28.
+        const w = mcp_stream.writer(&server.transport);
+        // Send the modern `_meta` envelope so conforming servers do not reply -32602.
         const body = try mcp_protocol.buildRequest(a, id, "server/discover", "{}", true);
         try w.writeAll(body);
         try w.writeAll("\n");

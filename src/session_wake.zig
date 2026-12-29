@@ -132,6 +132,84 @@ pub fn writeWireArray(s: *std.json.Stringify, items: []const std.json.Value) !vo
     try s.endArray();
 }
 
+/// Legacy prefixes from the retired `peer_message` stack, recognized so old
+/// saved `.session.json` files stay clean across resume, compaction, and titles.
+pub fn isLegacyPeerInjectContent(text: []const u8) bool {
+    return std.mem.startsWith(u8, text, "[peer] ") or
+        std.mem.startsWith(u8, text, "[peer message ") or
+        std.mem.startsWith(u8, text, "[presence] ") or
+        std.mem.startsWith(u8, text, "[daddy] ");
+}
+
+pub fn isLegacyPeerInject(m: std.json.Value) bool {
+    if (m != .object) return false;
+    const content = m.object.get("content") orelse return false;
+    return switch (content) {
+        .string => |s| isLegacyPeerInjectContent(s),
+        .array => |arr| blk: {
+            for (arr.items) |block| {
+                if (block != .object) continue;
+                const typ = block.object.get("type") orelse continue;
+                if (typ != .string) continue;
+                if (!std.mem.eql(u8, typ.string, "text") and !std.mem.eql(u8, typ.string, "input_text")) continue;
+                const tx = block.object.get("text") orelse continue;
+                if (tx == .string and tx.string.len > 0) break :blk isLegacyPeerInjectContent(tx.string);
+            }
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+pub fn isHumanUserTurn(m: std.json.Value) bool {
+    if (m != .object) return false;
+    if (m.object.get("type")) |kind| {
+        if (kind == .string and std.mem.eql(u8, kind.string, "user_input"))
+            return !isLegacyPeerInjectContent(@import("messages.zig").userPromptText(m) orelse return false);
+    }
+    const role = m.object.get("role") orelse return false;
+    if (role != .string or !std.mem.eql(u8, role.string, "user")) return false;
+    return !isNotice(m) and !isLegacyPeerInject(m);
+}
+
+pub fn messagesForSave(arena: std.mem.Allocator, items: []const std.json.Value) !std.json.Array {
+    var out = std.json.Array.init(arena);
+    for (items) |m| {
+        if (isLegacyPeerInject(m)) continue;
+        try out.append(m);
+    }
+    return out;
+}
+
+pub fn dropUnsentInjects(msgs: *std.json.Array) void {
+    var start = msgs.items.len;
+    while (start > 0) : (start -= 1) {
+        const m = msgs.items[start - 1];
+        if (m != .object) break;
+        const role = m.object.get("role") orelse break;
+        if (role != .string or !std.mem.eql(u8, role.string, "user")) break;
+    }
+    var i = start;
+    while (i < msgs.items.len) {
+        if (isLegacyPeerInject(msgs.items[i])) {
+            _ = msgs.orderedRemove(i);
+            continue;
+        }
+        i += 1;
+    }
+}
+
+pub fn dropAllInjects(msgs: *std.json.Array) void {
+    var i: usize = 0;
+    while (i < msgs.items.len) {
+        if (isLegacyPeerInject(msgs.items[i])) {
+            _ = msgs.orderedRemove(i);
+            continue;
+        }
+        i += 1;
+    }
+}
+
 test "inject is a no-op on subagents" {
     var root: Agent = undefined;
     root.sub = true;
@@ -168,15 +246,15 @@ test "notification provenance survives saved JSON and conversation adoption with
     try cv.adopt(&.{.{ .role = .user, .text = "wake up", .notification = true }});
     try cv.adopt(&.{.{ .role = .user, .text = "wake up" }});
     try std.testing.expectEqual(@as(usize, 2), cv.len());
-    const saved = try @import("session_peer.zig").messagesForSave(a, cv.list().items);
+    const saved = try messagesForSave(a, cv.list().items);
     var aw: std.Io.Writer.Allocating = .init(a);
     var s: std.json.Stringify = .{ .writer = &aw.writer };
     try s.write(std.json.Value{ .array = saved });
     const restored = try std.json.parseFromSliceLeaky(std.json.Value, a, aw.written(), .{});
     try std.testing.expect(isNotice(restored.array.items[0]));
-    try std.testing.expect(!@import("session_peer.zig").isHumanUserTurn(restored.array.items[0]));
+    try std.testing.expect(!isHumanUserTurn(restored.array.items[0]));
     try std.testing.expect(!isNotice(restored.array.items[1]));
-    try std.testing.expect(@import("session_peer.zig").isHumanUserTurn(restored.array.items[1]));
+    try std.testing.expect(isHumanUserTurn(restored.array.items[1]));
     try std.testing.expectEqualStrings("wake up", @import("messages.zig").latestUserText(restored.array.items));
 }
 

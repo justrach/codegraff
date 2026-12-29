@@ -252,6 +252,8 @@ pub fn foldedBase(a: Allocator, base: []const u8, latest: ?[]const u8, date: ?[]
 /// the prompt holds.
 pub fn afterCompact(self: anytype) void {
     if (self.sub) return;
+    @import("catalog_deltas.zig").afterCompact(self);
+    @import("skill_deltas.zig").afterCompact(self);
     var i: usize = 0;
     while (i < self.messages.items.len) {
         if (isHotContext(self.messages.items[i])) _ = self.messages.orderedRemove(i) else i += 1;

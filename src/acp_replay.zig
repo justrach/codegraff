@@ -6,7 +6,7 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const proto = @import("acp_protocol.zig");
 const util = @import("util.zig");
-const session_peer = @import("session_peer.zig");
+const session_wake = @import("session_wake.zig");
 const v2 = @import("acp_v2.zig");
 
 /// `viewed`: announced through the live tool view, so an edit carries its diff.
@@ -157,7 +157,7 @@ pub fn replay(arena: Allocator, w: *Io.Writer, sid: []const u8, messages: []cons
             continue;
         }
         const role = field(obj, "role") orelse continue;
-        if (std.mem.eql(u8, role, "user") and !session_peer.isHumanUserTurn(item)) continue;
+        if (std.mem.eql(u8, role, "user") and !session_wake.isHumanUserTurn(item)) continue;
         if (std.mem.eql(u8, role, "tool")) {
             const id = field(obj, "tool_call_id") orelse continue;
             const output = obj.get("content") orelse .null;

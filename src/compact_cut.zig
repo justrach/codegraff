@@ -10,7 +10,7 @@ const std = @import("std");
 const Value = std.json.Value;
 
 const context_tokens = @import("context_tokens.zig");
-const peer_context = @import("peer_context.zig");
+const session_wake = @import("session_wake.zig");
 const trace = @import("trace.zig");
 
 /// Last clean user turn — the opening prompt of the current (or just-finished)
@@ -240,7 +240,7 @@ pub fn cleanUserTurn(m: Value) bool {
     if (role != .string or !std.mem.eql(u8, role.string, "user")) return false;
     const content = m.object.get("content") orelse return true;
     switch (content) {
-        .string => |s| return !peer_context.isPeerInjectContent(s),
+        .string => |s| return !session_wake.isLegacyPeerInjectContent(s),
         .array => |arr| {
             // An anthropic user message that only carries tool_result blocks
             // is the response half of a tool call — it can't begin a
@@ -261,7 +261,7 @@ fn interactionsUserTurn(obj: std.json.ObjectMap) bool {
     const t = obj.get("type") orelse return false;
     if (t != .string or !std.mem.eql(u8, t.string, "user_input")) return false;
     const content = obj.get("content") orelse return true;
-    return content != .string or !peer_context.isPeerInjectContent(content.string);
+    return content != .string or !session_wake.isLegacyPeerInjectContent(content.string);
 }
 
 fn imageUser(arena: std.mem.Allocator, kind: []const u8, payload: []const u8) !Value {

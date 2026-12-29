@@ -25,7 +25,14 @@ pub const Ctx = struct {
     /// `$HOME`, for `~/` in include paths and pathname values; null if unset.
     home: ?[]const u8,
     depth: u8 = 0,
+    /// Non-null only when checking `<common>/config`: permits
+    /// `extensions.worktreeConfig` (bool) and records whether it appeared so
+    /// the caller can validate `<git_dir>/config.worktree`.
+    saw_worktree_config: ?*bool = null,
 };
+
+/// Result of reading one `[branch "<name>"] <key>` entry in-process.
+pub const KeyResult = union(enum) { found: []const u8, missing, fallback };
 
 /// A config file at `path` (absolute). Missing is `missing_ok`; unreadable,
 /// oversized or not a regular file is false.
@@ -39,6 +46,42 @@ pub fn fileOk(ctx: Ctx, path: []const u8, missing_ok: bool) bool {
     var c = ctx;
     c.depth += 1;
     return p.run(c, std.fs.path.dirname(path) orelse "/");
+}
+
+/// Validate a repository's `<common>/config` and, when
+/// `extensions.worktreeConfig` is set, `<git_dir>/config.worktree` as well.
+pub fn repoFileOk(ctx: Ctx, common_config_path: []const u8, git_dir: []const u8) bool {
+    var saw_wt = false;
+    var c = ctx;
+    c.saw_worktree_config = &saw_wt;
+    if (!fileOk(c, common_config_path, false)) return false;
+    if (!saw_wt) return true;
+    const wt_cfg = std.fs.path.join(ctx.arena, &.{ git_dir, "config.worktree" }) catch return false;
+    var plain = ctx;
+    plain.saw_worktree_config = null;
+    return fileOk(plain, wt_cfg, true);
+}
+
+/// Read `[branch "<branch>"] <target_key>` from `path` (where `target_key` is
+/// already lowercase). When `follow_includes` is true (global/system/XDG
+/// configs), any matching key, `hasconfig:` include, or parse error returns
+/// `.fallback` so `git config --get` resolves precedence. When false (repo
+/// config / `config.worktree`), returns the last matching value, `.missing`, or
+/// `.fallback` on includes, bare keys, or unmodelled syntax.
+pub fn readBranchKey(ctx: Ctx, path: []const u8, branch: []const u8, target_key: []const u8, missing_ok: bool, follow_includes: bool) KeyResult {
+    if (ctx.depth > max_depth or branch.len == 0) return .fallback;
+    const text = Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(max_bytes)) catch |err| return switch (err) {
+        error.FileNotFound, error.NotDir => if (missing_ok) .missing else .fallback,
+        else => .fallback,
+    };
+    const dir = std.fs.path.dirname(path) orelse "/";
+    var p: Parser = .{ .s = text };
+    var c = ctx;
+    c.depth += 1;
+    var last: ?[]const u8 = null;
+    if (!p.scanBranchKey(c, dir, branch, target_key, follow_includes, &last)) return .fallback;
+    if (last) |v| return .{ .found = v };
+    return .missing;
 }
 
 /// Config text as if read from a file in `dir` (for relative includes).
@@ -117,6 +160,56 @@ const Parser = struct {
             if (!std.ascii.isAlphabetic(c) or !in_section) return false;
             const has_value = p.entry(ctx.arena, c) orelse return false;
             if (!entryOk(ctx, dir, p.section.items, if (p.sub) |s| s.items else null, p.key.items, if (has_value) p.value.items else null)) return false;
+        }
+    }
+
+    fn scanBranchKey(p: *Parser, ctx: Ctx, dir: []const u8, branch: []const u8, target_key: []const u8, follow_includes: bool, last: *?[]const u8) bool {
+        for (p.s, 0..) |c, i| {
+            if (c == '\r' and !(i + 1 < p.s.len and p.s[i + 1] == '\n')) return false;
+            if (c < 0x20 and c != '\t' and c != '\n' and c != '\r') return false;
+            if (c == 0x7f) return false;
+        }
+        if (std.mem.startsWith(u8, p.s, "\xef")) return false;
+        var comment = false;
+        var in_section = false;
+        while (true) {
+            const c = p.next();
+            if (c == '\n') {
+                if (p.eof) return true;
+                comment = false;
+                continue;
+            }
+            if (comment or c == ' ' or c == '\t') continue;
+            if (c == '#' or c == ';') {
+                comment = true;
+                continue;
+            }
+            if (c == '[') {
+                if (!p.header(ctx.arena)) return false;
+                in_section = true;
+                continue;
+            }
+            if (!std.ascii.isAlphabetic(c) or !in_section) return false;
+            const has_value = p.entry(ctx.arena, c) orelse return false;
+            const sec = p.section.items;
+            const sub: ?[]const u8 = if (p.sub) |s| s.items else null;
+            const key = p.key.items;
+            const v: ?[]const u8 = if (has_value) p.value.items else null;
+            if (std.mem.eql(u8, sec, "include") and sub == null and std.mem.eql(u8, key, "path")) {
+                if (!follow_includes) return false;
+                const inc = resolveInclude(ctx, dir, v) orelse return false;
+                if (readBranchKey(ctx, inc, branch, target_key, true, true) != .missing) return false;
+            } else if (std.mem.eql(u8, sec, "includeif") and sub != null and std.mem.eql(u8, key, "path")) {
+                if (!follow_includes) return false;
+                if (std.ascii.startsWithIgnoreCase(sub.?, "hasconfig:")) return false;
+                const inc = resolveInclude(ctx, dir, v) orelse return false;
+                if (readBranchKey(ctx, inc, branch, target_key, true, true) != .missing) return false;
+            } else if (std.mem.eql(u8, sec, "branch") and sub != null and std.mem.eql(u8, key, target_key)) {
+                const hit = if (follow_includes) std.ascii.eqlIgnoreCase(sub.?, branch) else std.mem.eql(u8, sub.?, branch);
+                if (!hit) continue;
+                if (follow_includes or !has_value) return false;
+                last.* = ctx.arena.dupe(u8, p.value.items) catch return false;
+            }
         }
     }
 
@@ -256,20 +349,35 @@ fn pathOk(ctx: Ctx, v: ?[]const u8) bool {
     return s.len > 0 and s[0] != '~' and !std.mem.startsWith(u8, s, "%(");
 }
 
+/// Resolve `include.path` / `includeIf.*.path` relative to `dir`, or null if unmodelled.
+fn resolveInclude(ctx: Ctx, dir: []const u8, v: ?[]const u8) ?[]const u8 {
+    const s = v orelse return null;
+    if (!pathOk(ctx, s)) return null;
+    if (std.mem.startsWith(u8, s, "~/"))
+        return std.fs.path.join(ctx.arena, &.{ ctx.home.?, s[2..] }) catch null;
+    return if (std.fs.path.isAbsolute(s)) s else std.fs.path.join(ctx.arena, &.{ dir, s }) catch null;
+}
+
 /// Follow `include.path` / `includeIf.*.path` to the file git would read.
 fn includeOk(ctx: Ctx, dir: []const u8, v: ?[]const u8) bool {
-    const s = v orelse return false;
-    if (!pathOk(ctx, s)) return false;
-    const path = if (std.mem.startsWith(u8, s, "~/"))
-        std.fs.path.join(ctx.arena, &.{ ctx.home.?, s[2..] }) catch return false
-    else if (std.fs.path.isAbsolute(s)) s else std.fs.path.join(ctx.arena, &.{ dir, s }) catch return false;
-    return fileOk(ctx, path, true);
+    const path = resolveInclude(ctx, dir, v) orelse return false;
+    var inc_ctx = ctx;
+    inc_ctx.saw_worktree_config = null;
+    return fileOk(inc_ctx, path, true);
 }
 
 /// One `section[.sub].key = value`: true when git accepts it at startup.
 fn entryOk(ctx: Ctx, dir: []const u8, section: []const u8, sub: ?[]const u8, key: []const u8, v: ?[]const u8) bool {
     const S = std.mem.eql;
-    if (S(u8, section, "extensions")) return false; // repository format: git's call
+    if (S(u8, section, "extensions")) {
+        if (ctx.saw_worktree_config) |saw| {
+            if (sub == null and S(u8, key, "worktreeconfig") and isBool(v)) {
+                saw.* = true;
+                return true;
+            }
+        }
+        return false; // other repository format extensions: git's call
+    }
     if (S(u8, section, "include")) return sub != null or !S(u8, key, "path") or includeOk(ctx, dir, v);
     if (S(u8, section, "includeif")) {
         const cond = sub orelse return true; // git ignores includeIf without a condition

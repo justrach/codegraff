@@ -21,7 +21,7 @@ const extractText = providers.extractText;
 
 const messages_mod = @import("messages.zig");
 const textMessage = messages_mod.textMessage;
-const peer_context = @import("peer_context.zig");
+const session_wake = @import("session_wake.zig");
 
 pub fn titleFromPrompt(prompt: []const u8) []const u8 {
     const trimmed = std.mem.trim(u8, prompt, " \t\r\n");
@@ -57,7 +57,7 @@ pub fn firstUserTitle(arena: Allocator, msgs: std.json.Array) []const u8 {
         if (m != .object) continue;
         const role = if (m.object.get("role")) |r| (if (r == .string) r.string else "") else "";
         if (!std.mem.eql(u8, role, "user")) continue;
-        if (peer_context.isPeerInject(m)) continue;
+        if (session_wake.isLegacyPeerInject(m)) continue;
         return titleFromPrompt(extractText(arena, m));
     }
     return "Chat";

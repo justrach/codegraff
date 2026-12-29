@@ -271,10 +271,17 @@ fn segmentAllowed(argv: []const []const u8) bool {
     if (std.mem.eql(u8, verb, "pdftotext")) return isStdoutPdfToTextArgv(argv);
     if (std.mem.eql(u8, verb, "gh")) return isReadOnlyGhArgv(argv);
     if (std.mem.eql(u8, verb, "git")) return isReadOnlyGitArgv(argv);
-    if (!inList(verb, &.{ "ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "which", "file" })) return false;
-    if (std.mem.eql(u8, verb, "rg") or std.mem.eql(u8, verb, "grep")) {
+    if (!inList(verb, &.{ "ls", "cat", "head", "tail", "wc", "grep", "fgrep", "rg", "ffd", "fdu", "fjq", "pwd", "which", "file" })) return false;
+    if (std.mem.eql(u8, verb, "rg") or std.mem.eql(u8, verb, "grep") or std.mem.eql(u8, verb, "fgrep")) {
         for (argv[1..]) |tok| {
             if (std.mem.eql(u8, tok, "--pre") or std.mem.startsWith(u8, tok, "--pre=")) return false;
+        }
+    }
+    if (std.mem.eql(u8, verb, "ffd")) {
+        for (argv[1..]) |tok| {
+            if (std.mem.eql(u8, tok, "-x") or std.mem.eql(u8, tok, "--exec") or
+                std.mem.eql(u8, tok, "--exec-batch") or std.mem.startsWith(u8, tok, "--exec=") or
+                std.mem.startsWith(u8, tok, "--exec-batch=")) return false;
         }
     }
     if (std.mem.eql(u8, verb, "file")) {

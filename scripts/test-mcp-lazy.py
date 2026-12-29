@@ -95,10 +95,23 @@ def main():
         def starts(name):
             return [e for e in events(logs[name], name) if e['event'] == 'start']
 
+        def load_cache():
+            servers = {}
+            sdir = temp / '.codegraff/mcp-cache'
+            if sdir.is_dir():
+                for p in sdir.glob('*.json'):
+                    d = json.loads(p.read_text())
+                    servers[d['key']] = d
+            legacy = temp / '.codegraff/mcp-list-cache.json'
+            if legacy.is_file():
+                for k, v in json.loads(legacy.read_text()).get('servers', {}).items():
+                    servers.setdefault(k, v)
+            return {'servers': servers}
+
         # 1. First session ever: nothing cached, so the server starts to learn its tools.
         run(binary, work, env, [{'text': 'hello'}])
         assert len(starts('lazy')) == 1, events(logs['lazy'], 'lazy')
-        cache = json.loads((temp / '.codegraff/mcp-list-cache.json').read_text())
+        cache = load_cache()
         # Both servers connect at once; each must keep its own entry.
         for n in ('lazy', 'pinned'):
             assert any(str(logs[n]) in k for k in cache['servers']), (n, cache)
@@ -108,14 +121,14 @@ def main():
         before = len(starts('lazy'))
         model = run(binary, work, env, [{'text': 'hello again'}])
         assert len(starts('lazy')) == before, 'the lazy server started without being used\n' + \
-            (temp / '.codegraff/mcp-list-cache.json').read_text()[:1500] + '\n' + model.stderr[-2500:]
+            json.dumps(load_cache())[:1500] + '\n' + model.stderr[-2500:]
         assert '[mcp:lazy] ready — 1 tool(s), starts on first use' in model.stderr, model.stderr[-800:]
         assert len(starts('pinned')) == 2, 'a "startup":"eager" server must still start with every session'
         print('PASS a cached server is registered from its cached tools but not spawned; "startup": "eager" still starts at boot', flush=True)
 
         # 3. First use spawns it once, handshakes (legacy), answers, and refreshes the cache.
         logs['lazy'].write_text('')
-        stamp_before = json.loads((temp / '.codegraff/mcp-list-cache.json').read_text())
+        stamp_before = load_cache()
         model = run(binary, work, env, [
             {'tool': 'mcp__lazy__echo', 'arguments': {}},
             {'tool': 'mcp__lazy__echo', 'arguments': {}},
@@ -128,7 +141,7 @@ def main():
         assert methods.count('tools/call') == 2 and 'tools/list' in methods, methods
         results = [m.get('content') for r in model.requests for m in r.get('messages', []) if m.get('role') == 'tool']
         assert any('echo from pid' in str(r) for r in results), results
-        stamp_after = json.loads((temp / '.codegraff/mcp-list-cache.json').read_text())
+        stamp_after = load_cache()
         key = next(k for k in stamp_after['servers'] if str(logs['lazy']) in k)
         assert stamp_after['servers'][key]['fetched_unix_ms'] > stamp_before['servers'][key]['fetched_unix_ms'], 'cache not refreshed on wake'
         print('PASS the first call spawns it once, runs initialize before tools/call, answers both calls, refreshes the cache', flush=True)

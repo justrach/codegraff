@@ -84,6 +84,11 @@ pub fn extractCall(arena: Allocator, stmt: []const u8) !?Call {
 /// (the latest binding wins). Speculation has no binds, so it never
 /// pre-runs a call that needs one.
 pub fn extractCallBound(arena: Allocator, stmt: []const u8, binds: []const Bound) !?Call {
+    return extractChecked(arena, stmt, binds, null);
+}
+
+/// Only the ordered evaluator collects recovery evidence, never speculation.
+pub fn extractChecked(arena: Allocator, stmt: []const u8, binds: []const Bound, evidence: ?*@import("rlm_read_lesson.zig").Evidence) !?Call {
     const line = stripComment(stmt);
     const trimmed = std.mem.trim(u8, line, " \t");
     if (trimmed.len == 0) return null;
@@ -94,10 +99,11 @@ pub fn extractCallBound(arena: Allocator, stmt: []const u8, binds: []const Bound
     if (std.mem.eql(u8, name, "print")) return null;
     const close = lastParen(call_src) orelse return null;
     const inner = call_src[open + 1 .. close];
-    const args_json = parseArgs(arena, name, inner, binds) catch |err| switch (err) {
+    const args = try parseArgs(arena, inner, binds) orelse return null;
+    const args_json = canonicalize(arena, name, args, evidence) catch |err| switch (err) {
         error.NeedKeywords => return null,
         else => return err,
-    } orelse return null;
+    };
     return .{ .name = try arena.dupe(u8, name), .args_json = args_json };
 }
 
@@ -206,12 +212,11 @@ const Value = union(enum) {
     json: []const u8, // ADR 0236: a JSON array/object literal, canonical text
 };
 
-fn parseArgs(arena: Allocator, tool: []const u8, inner: []const u8, binds: []const Bound) !?[]const u8 {
+fn parseArgs(arena: Allocator, inner: []const u8, binds: []const Bound) !?[]const Arg {
     var args: std.ArrayList(Arg) = .empty;
     var i: usize = 0;
     const src = inner;
     skipWs(src, &i);
-    if (i >= src.len) return try canonicalize(arena, tool, &.{});
     while (i < src.len) {
         skipWs(src, &i);
         if (i >= src.len) break;
@@ -237,7 +242,7 @@ fn parseArgs(arena: Allocator, tool: []const u8, inner: []const u8, binds: []con
         if (src[i] != ',') return null;
         i += 1;
     }
-    return try canonicalize(arena, tool, args.items);
+    return args.items;
 }
 
 fn parseValue(arena: Allocator, src: []const u8, i: *usize, binds: []const Bound) !?Value {
@@ -329,15 +334,22 @@ fn skipWs(src: []const u8, i: *usize) void {
     while (i.* < src.len and (src[i.*] == ' ' or src[i.*] == '\t')) i.* += 1;
 }
 
-fn canonicalize(arena: Allocator, tool: []const u8, args: []const Arg) ![]const u8 {
+fn canonicalize(arena: Allocator, tool: []const u8, args: []const Arg, evidence: ?*@import("rlm_read_lesson.zig").Evidence) ![]const u8 {
     var obj: std.json.ObjectMap = .empty;
     const field = hostField(tool);
     const positional = for (args) |a| {
         if (a.key != null) break false;
     } else true;
-    // write_file(path, content) is the one two-argument positional call:
-    // how a script saves a bound result for the shell to compute over.
-    if (positional and args.len == 2 and std.mem.eql(u8, tool, "write_file")) {
+    const read = std.mem.eql(u8, tool, "read_file");
+    if (positional and args.len == 2 and read and args[0].value == .string and args[1].value == .int) {
+        if (evidence) |e| e.missingEnd(args[0].value.string, args[1].value.int);
+        return error.NeedKeywords;
+    } else if (positional and args.len == 3 and read) {
+        if (args[0].value != .string or args[1].value != .int or args[2].value != .int) return error.NeedKeywords;
+        try putValue(arena, &obj, field, args[0].value);
+        try putValue(arena, &obj, "start_line", args[1].value);
+        try putValue(arena, &obj, "end_line", args[2].value);
+    } else if (positional and args.len == 2 and std.mem.eql(u8, tool, "write_file")) {
         try putValue(arena, &obj, field, args[0].value);
         // The file holds the literal's JSON text.
         try putValue(arena, &obj, "content", switch (args[1].value) {
@@ -357,6 +369,7 @@ fn canonicalize(arena: Allocator, tool: []const u8, args: []const Arg) ![]const 
             try putValue(arena, &obj, k, a.value);
         }
     }
+    if (read) if (evidence) |e| e.window(obj);
     var aw: std.Io.Writer.Allocating = .init(arena);
     var s: std.json.Stringify = .{ .writer = &aw.writer };
     try s.write(std.json.Value{ .object = obj });
@@ -479,23 +492,6 @@ fn putValue(arena: Allocator, obj: *std.json.ObjectMap, key: []const u8, v: Valu
     try obj.put(arena, key, jv);
 }
 
-test "Segmenter yields a line only after the newline, then flushes the tail" {
-    const gpa = std.testing.allocator;
-    var seg: Segmenter = .{};
-    defer seg.deinit(gpa);
-    const none = try seg.feed(gpa, "a = read_file(\"x\")");
-    defer gpa.free(none);
-    try std.testing.expectEqual(@as(usize, 0), none.len);
-    const one = try seg.feed(gpa, "\nb = read_file(\"y\")\n");
-    defer {
-        for (one) |s| gpa.free(s);
-        gpa.free(one);
-    }
-    try std.testing.expectEqual(@as(usize, 2), one.len);
-    try std.testing.expectEqualStrings("a = read_file(\"x\")", one[0]);
-    try std.testing.expectEqualStrings("b = read_file(\"y\")", one[1]);
-}
-
 test "extractCall reads positional and keyword literals; print and names are skipped" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -585,7 +581,7 @@ test "extractCallBound: a bare bound name passes its text; write_file takes path
     // Without binds (speculation) the call is not pre-run; an unknown name is not a call.
     try std.testing.expect((try extractCall(a, "write_file(\"out.json\", notes)")) == null);
     try std.testing.expect((try extractCallBound(a, "write_file(\"out.json\", missing)", &binds)) == null);
-    // Other tools keep one positional argument.
+    // A positional read window needs both line numbers.
     try std.testing.expect((try extractCallBound(a, "read_file(\"a\", notes)", &binds)) == null);
     // shell is the catalog name for the command tool: its one positional
     // argument is `command`, as the tool description tells scripts to use it.

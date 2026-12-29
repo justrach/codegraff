@@ -1,7 +1,7 @@
 //! Every announced ACP tool row gets exactly one terminal status (#1600).
 //!
 //! The engine closes an ordinary call with `tool_result` (the terminal update)
-//! and then `tool_call_finished` (timing only). Meta tools (`peer_message`,
+//! and then `tool_call_finished` (timing only). Meta tools (`workspace`,
 //! `load_tool_schemas`, `todo_write`, …) keep their result off the durable
 //! wire, so their `tool_call_finished` is the only end they get. The stream
 //! remembers which ids a result already closed: a finish for any other id
@@ -72,7 +72,7 @@ test "finish closes a meta tool that never got a result, once" {
     var buf: [2048]u8 = undefined;
     var w: Io.Writer = .fixed(&buf);
     var resolved: Resolved = .{};
-    const ev = try object(a, "{\"type\":\"tool_call_finished\",\"id\":\"pm1\",\"name\":\"peer_message\",\"is_error\":false,\"ms\":3}");
+    const ev = try object(a, "{\"type\":\"tool_call_finished\",\"id\":\"pm1\",\"name\":\"workspace\",\"is_error\":false,\"ms\":3}");
     try testing.expect(try finish(&w, "s1", ev, &resolved));
     try testing.expect(std.mem.indexOf(u8, w.buffered(), "\"toolCallId\":\"pm1\"") != null);
     try testing.expect(std.mem.indexOf(u8, w.buffered(), "\"status\":\"completed\"") != null);
@@ -136,8 +136,8 @@ test "EventSink: every announced id ends once, meta tools included (#1600)" {
         "{\"type\":\"tool_call\",\"id\":\"b1\",\"name\":\"bash\",\"input\":{\"command\":\"ls\"}}",
         "{\"type\":\"tool_result\",\"id\":\"b1\",\"name\":\"bash\",\"is_error\":false,\"text\":\"a\"}",
         "{\"type\":\"tool_call_finished\",\"id\":\"b1\",\"name\":\"bash\",\"is_error\":false,\"ms\":2}",
-        "{\"type\":\"tool_call\",\"id\":\"pm1\",\"name\":\"peer_message\",\"input\":{}}",
-        "{\"type\":\"tool_call_finished\",\"id\":\"pm1\",\"name\":\"peer_message\",\"is_error\":false,\"ms\":1}",
+        "{\"type\":\"tool_call\",\"id\":\"pm1\",\"name\":\"workspace\",\"input\":{}}",
+        "{\"type\":\"tool_call_finished\",\"id\":\"pm1\",\"name\":\"workspace\",\"is_error\":false,\"ms\":1}",
         "{\"type\":\"tool_call\",\"id\":\"td1\",\"name\":\"todo_write\",\"input\":{}}",
         "{\"type\":\"tool_call_finished\",\"id\":\"td1\",\"name\":\"todo_write\",\"is_error\":true,\"ms\":1}",
         "{\"type\":\"tool_call\",\"id\":\"ac\",\"name\":\"attempt_completion\",\"input\":{}}",

@@ -73,7 +73,7 @@ pub fn beginTurn(root: *Agent) ?Pending {
     root.health.gaps.notice = null;
     if (pending.owner != owner(root.session_name)) return null;
     const items = root.messages.items;
-    if (root.review_mode or items.len == 0 or !@import("session_peer.zig").isHumanUserTurn(items[items.len - 1])) return pending;
+    if (root.review_mode or items.len == 0 or !@import("session_wake.zig").isHumanUserTurn(items[items.len - 1])) return pending;
     var buf: [384]u8 = undefined;
     if (root.steer_inbox) |inbox| {
         acp(inbox, root.session_name, pending.text(&buf)) catch {};

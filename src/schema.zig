@@ -11,7 +11,7 @@ const learn_store = @import("learn_store.zig");
 /// #1764: note_constraint advertises the byte ceiling playbook_glue enforces.
 const playbook_max_text = std.fmt.comptimePrint("{d}", .{@import("playbook.zig").max_text});
 const skill_docs = @import("skill_docs.zig"); // SKILL.md playbooks: the `skill` tool's name/desc/schema live there
-const peer_channel = @import("peer_channel.zig");
+const agent_board = @import("agent_board.zig");
 const workspace_switch = @import("workspace_switch.zig");
 const no_local_tools = @import("no_local_tools.zig"); // #330: the hard --no-local-tools gate (layer 1 lives here, layer 2 in exec.zig)
 const tool_gates = @import("tool_gates.zig"); // #352: the additive twin — optional tools that only exist when startup found their backing capability
@@ -170,9 +170,8 @@ pub const learn_candidate_spec = ToolSpec{
     ,
 };
 
-const peer_spec = ToolSpec{ .name = peer_channel.tool_name, .desc = peer_channel.tool_desc, .schema = peer_channel.tool_schema };
 const workspace_spec = ToolSpec{ .name = workspace_switch.tool_name, .desc = workspace_switch.tool_desc, .schema = workspace_switch.tool_schema };
-pub const root_specs = base_specs ++ meta_specs ++ [_]ToolSpec{ subagent_spec, workflow_spec, agent_output_spec, agent_message_spec, @import("schema_agents.zig").subagent_resume_spec, learn_candidate_spec, peer_spec, workspace_spec, @import("turn_handoff.zig").spec };
+pub const root_specs = base_specs ++ meta_specs ++ [_]ToolSpec{ subagent_spec, workflow_spec, agent_output_spec, agent_message_spec, @import("schema_agents.zig").subagent_resume_spec, learn_candidate_spec, workspace_spec, @import("turn_handoff.zig").spec };
 /// The root catalog minus the named optional entries, built once at compile
 /// time. The length check is the guard: each name must match EXACTLY one
 /// spec, so a rename or a duplicated entry is a compile error rather than a
@@ -193,7 +192,7 @@ const root_specs_without_clock = rootSpecsWithout(&.{"clock_sleep"});
 const root_specs_without_learning = rootSpecsWithout(&.{"learn_candidate"});
 const root_specs_without_optional = rootSpecsWithout(&.{ "clock_sleep", "learn_candidate" });
 
-pub const meta_names = [_][]const u8{ "todo_write", "todo_read", "ask_user", "eval", "attempt_completion", "yield_turn", "clock_sleep", "note_constraint", mcp_schema_gate.tool_name, mcp_select.search_name, mcp_select.select_name, peer_channel.tool_name, workspace_switch.tool_name };
+pub const meta_names = [_][]const u8{ "todo_write", "todo_read", "ask_user", "eval", "attempt_completion", "yield_turn", "clock_sleep", "note_constraint", mcp_schema_gate.tool_name, mcp_select.search_name, mcp_select.select_name, agent_board.tool_name, workspace_switch.tool_name };
 
 pub fn isMetaName(name: []const u8) bool {
     for (meta_names) |m| if (std.mem.eql(u8, name, m)) return true;
@@ -283,9 +282,20 @@ pub fn effectiveRootSpecs(arena: Allocator) ![]const ToolSpec {
         (if (learn_store.active_agent_loaded) &root_specs_without_clock else &root_specs_without_optional);
     // Optionals before #330 (optional ≠ exempt); lean + licensed surface filter chain inside assembleRoot.
     const fire = @import("fire_call.zig");
-    const optional: []const ToolSpec = if (fire.available()) &(optional_specs ++ fire.specs) else &optional_specs;
+    const fire_specs = fire.catalogSpecs(@import("main.zig").plan_mode);
+    const optional: []const ToolSpec = if (fire_specs.len == 0)
+        &optional_specs
+    else if (fire_specs.len == fire.read_only_specs.len)
+        &(optional_specs ++ fire.read_only_specs)
+    else
+        &(optional_specs ++ fire.specs);
     const with_rlm = try rlm.maybeAppend(ToolSpec, arena, try tool_gates.assembleRoot(ToolSpec, arena, chosen, optional));
-    return @import("orchestrator_mode.zig").maybeAppendSpecs(ToolSpec, arena, with_rlm);
+    const with_orch = try @import("orchestrator_mode.zig").maybeAppendSpecs(ToolSpec, arena, with_rlm);
+    if (!agent_board.enabled or no_local_tools.lean or no_local_tools.enabled) return with_orch;
+    const out = try arena.alloc(ToolSpec, with_orch.len + 1);
+    @memcpy(out[0..with_orch.len], with_orch);
+    out[with_orch.len] = .{ .name = agent_board.tool_name, .desc = agent_board.tool_desc, .schema = agent_board.tool_schema };
+    return out;
 }
 
 const Schema = union(enum) { raw: []const u8, value: Value };

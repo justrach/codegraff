@@ -69,14 +69,62 @@ pub fn forgetProcessCaForTest() void {
     if (builtin.is_test) process_ca_ready.store(false, .release);
 }
 
+fn seedProcessCaFrom(io: Io, source: *const Bundle) void {
+    if (process_ca_ready.load(.acquire) or empty(source)) return;
+    process_ca_init.lockUncancelable(io);
+    defer process_ca_init.unlock(io);
+    if (process_ca_ready.load(.acquire)) return;
+    const alloc = std.heap.page_allocator;
+    var tmp: Bundle = .empty;
+    tmp.bytes.appendSlice(alloc, source.bytes.items) catch return;
+    tmp.map.ensureTotalCapacityContext(alloc, source.map.count(), .{ .cb = &tmp }) catch {
+        tmp.deinit(alloc);
+        return;
+    };
+    var it = source.map.iterator();
+    while (it.next()) |entry| {
+        tmp.map.putAssumeCapacityNoClobberContext(entry.key_ptr.*, entry.value_ptr.*, .{ .cb = &tmp });
+    }
+    {
+        process_ca_rw.lockUncancelable(io);
+        defer process_ca_rw.unlock(io);
+        process_ca.deinit(alloc);
+        process_ca = tmp;
+    }
+    process_ca_rescans += 1;
+    process_ca_ready.store(true, .release);
+}
+
 /// Pre-load the shared HTTP client's CA bundle single-threaded so concurrent
-/// agents never race Zig's lazy first-connect rescan. Also warms the process
-/// bundle so the first WSS dial does not pay a second disk walk.
+/// agents never race Zig's lazy first-connect rescan. Clones that bundle into
+/// the process-wide WSS bundle so startup scans the host CA store once.
 pub fn prewarmCaBundle(client: *std.http.Client, gpa: std.mem.Allocator, io: Io) !void {
     const now = Io.Clock.real.now(io);
     try scanHost(&client.ca_bundle, gpa, io, now);
     client.now = now;
-    ensureProcessCa(io) catch return;
+    seedProcessCaFrom(io, &client.ca_bundle);
+}
+
+/// Clone the already-warmed process CA bundle into `client` without
+/// rescanning the host store. Returns immediately when not warmed yet.
+pub fn seedClientCa(client: *std.http.Client, gpa: std.mem.Allocator, io: Io) void {
+    if (!process_ca_ready.load(.acquire)) return;
+    process_ca_rw.lockSharedUncancelable(io);
+    defer process_ca_rw.unlockShared(io);
+    if (empty(&process_ca)) return;
+    var tmp: Bundle = .empty;
+    tmp.bytes.appendSlice(gpa, process_ca.bytes.items) catch return;
+    tmp.map.ensureTotalCapacityContext(gpa, process_ca.map.count(), .{ .cb = &tmp }) catch {
+        tmp.deinit(gpa);
+        return;
+    };
+    var it = process_ca.map.iterator();
+    while (it.next()) |entry| {
+        tmp.map.putAssumeCapacityNoClobberContext(entry.key_ptr.*, entry.value_ptr.*, .{ .cb = &tmp });
+    }
+    client.ca_bundle.deinit(gpa);
+    client.ca_bundle = tmp;
+    client.now = Io.Clock.real.now(io);
 }
 
 /// Warm off the launch critical path. Outbound users wait on
@@ -84,4 +132,21 @@ pub fn prewarmCaBundle(client: *std.http.Client, gpa: std.mem.Allocator, io: Io)
 pub fn prewarmCaBundleTask(client: *std.http.Client, gpa: std.mem.Allocator, io: Io, ready: *Io.Event, failed: *std.atomic.Value(bool)) void {
     defer ready.set(io);
     prewarmCaBundle(client, gpa, io) catch failed.store(true, .release);
+}
+
+test "seedClientCa copies the warmed bundle without rescanning" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var src: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer src.deinit();
+    try prewarmCaBundle(&src, gpa, io);
+    const rescans_before = process_ca_rescans;
+    var dst: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer dst.deinit();
+    seedClientCa(&dst, gpa, io);
+    if (process_ca_ready.load(.acquire)) {
+        try std.testing.expectEqual(rescans_before, process_ca_rescans);
+        try std.testing.expect(dst.now != null);
+        try std.testing.expectEqual(process_ca.map.count(), dst.ca_bundle.map.count());
+    }
 }

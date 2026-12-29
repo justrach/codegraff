@@ -144,9 +144,8 @@ pub fn buildSystemPrompt(
     if (!lean) {
         skill_docs.g_skills = skill_docs.load(io, arena, fleet.g_home);
         const skill_catalog = skill_docs.promptCatalog(arena, skill_docs.g_skills);
-        if (skill_catalog.len > 0) {
-            sys_normal = try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ sys_normal, skill_catalog });
-        }
+        if (skill_catalog.len > 0) sys_normal = try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ sys_normal, skill_catalog });
+        @import("skill_deltas.zig").noteBaked(io, skill_docs.g_skills, fleet.g_home, false, skill_catalog);
         for (skill_docs.g_skills) |sk| if (sk.source == .project) {
             skill_docs.g_workspace_skills = true;
         };
@@ -157,7 +156,9 @@ pub fn buildSystemPrompt(
         if (local.len > 0) {
             skill_docs.g_skills = local;
             skill_docs.g_workspace_skills = true;
-            sys_normal = try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ sys_normal, skill_docs.promptCatalog(arena, local) });
+            const local_cat = skill_docs.promptCatalog(arena, local);
+            sys_normal = try std.fmt.allocPrint(arena, "{s}\n\n{s}", .{ sys_normal, local_cat });
+            @import("skill_deltas.zig").noteBaked(io, local, fleet.g_home, true, local_cat);
         }
     }
     // Workspace-varying segments (AGENTS.md, repo_map, --append-system-prompt)
@@ -270,6 +271,7 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
         try hw.interface.flush();
         return true;
     }
+    if (flags.is_subcommand and std.mem.eql(u8, flags.positionals.items[0], "benchmark")) return @import("roster_grid_cli.zig").benchmark(init, flags.positionals.items[1..], main_mod.json_mode);
     if (flags.oneshot_prompt == null and flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "tui"))
         std.process.fatal("use graff tui [arguments]: put tui before its flags", .{});
     router_config.load(io, arena) catch |err|
@@ -449,13 +451,6 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
     }
     if ((comptime build_options.extras) and flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "doctor")) {
         if (flags.doctor_compat) try @import("doctor_compat.zig").command(io, arena, init.environ_map, flags) else try @import("doctor_live.zig").cliCommand(gpa, io, arena, init.environ_map.get("HOME") orelse "", flags.positionals.items[1..]);
-        return true;
-    }
-
-    // `graff peer <list|send|inbox>`: the device's agent rooms for any agent
-    // with a shell (Claude Code, Codex, scripts), not only graff sessions.
-    if ((comptime build_options.extras) and flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "peer")) {
-        try @import("peer_cli.zig").command(gpa, io, arena, init.environ_map.get("HOME") orelse "", init.environ_map.get("GRAFF_PEER_NAME"), flags.positionals.items[1..]);
         return true;
     }
 

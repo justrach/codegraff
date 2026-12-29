@@ -82,6 +82,9 @@ pub fn resetConversationSteering(root: *Agent) void {
     @import("rlm_spec.zig").resetBindsSession(root.io);
     @import("python_repl.zig").resetSession(root.io);
     @import("native_fold.zig").resetSession();
+    @import("async_compact.zig").cancelAndJoin(root);
+    @import("catalog_deltas.zig").reset();
+    @import("skill_deltas.zig").reset();
     root.invalidateRootTools();
     @import("subagent_ledger.zig").reset(root.gpa); // #753: handles belong to the conversation
 }
@@ -529,6 +532,7 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
     }
     if (std.mem.eql(u8, line, "/plan")) {
         main_mod.plan_mode = !main_mod.plan_mode;
+        root.invalidateRootTools();
         if (main_mod.plan_mode) {
             try out.print("plan mode {s}on{s} — read-only: the agent explores and proposes; writes/edits/mutating bash are denied. /plan again to execute.\n", .{ style.accent, style.reset });
         } else {

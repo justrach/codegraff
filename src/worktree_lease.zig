@@ -168,7 +168,7 @@ pub fn duplicateOwnerWarning(arena: Allocator, rec: Owner, age_ms: i64) []const 
     const guidance = if (isGitIdentity(rec.identity))
         "you would both be editing the same uncommitted tree — restart with -w for an isolated worktree, or continue knowing edits can collide"
     else
-        "you would both be editing the same folder — coordinate via peer_message or keep edits on separate files knowing edits can collide";
+        "you would both be editing the same folder — coordinate via agent_board (when enabled) or keep edits on separate files knowing edits can collide";
     return std.fmt.allocPrint(
         arena,
         "⚠ another graff session already owns this worktree\n  pid {d} · session {s} · active {d}m{s}\n  {s}\n",

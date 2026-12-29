@@ -7,7 +7,7 @@ phase registry critical reads=flags,cwd writes=mcp mark=MCP registry
 phase settings critical reads=flags,cwd writes=settings,terminal mark=settings/theme
 phase companion critical reads=settings,companion_slot writes=mcp mark=companion
 phase approvals critical reads=flags,cwd writes=approvals mark=approvals/hooks/fleet
-phase prompt critical reads=mcp,settings,cwd writes=prompt mark=system prompt
+phase prompt critical reads=mcp,settings,cwd,repo_map writes=prompt mark=system prompt
 phase root critical reads=prompt,approvals,mcp,keys,http,cwd writes=agent mark=root agent
 phase session critical reads=agent writes=session mark=session
 phase history critical reads=- writes=history mark=input history
@@ -21,10 +21,11 @@ phase ca_warm joined reads=- writes=ca_bundle start=client join=first_request
 phase catalog_fetch detached reads=keys writes=catalog_landing start=credentials
 phase companion_prewarm joined reads=flags writes=companion_slot start=workspace join=companion
 phase update_refresh detached reads=- writes=update_cache start=workspace
+phase repo_map_prewarm joined reads=flags,cwd writes=repo_map start=workspace join=prompt
 entry version goal=cli_text critical=args concurrent=-
 entry help goal=cli_text critical=args concurrent=-
-entry repl goal=repl_loop critical=args,credentials,client,workspace,registry,settings,companion,approvals,prompt,root,session,history concurrent=ca_warm,catalog_fetch,update_refresh
-entry json goal=json_loop critical=args,credentials,client,workspace,registry,settings,companion,approvals,prompt,root,session,history concurrent=ca_warm,catalog_fetch
-entry acp goal=acp_loop critical=args,credentials,client,workspace,registry,settings,companion,approvals,prompt,root,session concurrent=ca_warm,catalog_fetch
+entry repl goal=repl_loop critical=args,credentials,client,workspace,registry,settings,companion,approvals,prompt,root,session,history concurrent=ca_warm,catalog_fetch,update_refresh,repo_map_prewarm
+entry json goal=json_loop critical=args,credentials,client,workspace,registry,settings,companion,approvals,prompt,root,session,history concurrent=ca_warm,catalog_fetch,repo_map_prewarm
+entry acp goal=acp_loop critical=args,credentials,client,workspace,registry,settings,companion,approvals,prompt,root,session concurrent=ca_warm,catalog_fetch,repo_map_prewarm
 entry acp_pre_auth goal=pre_auth critical=args,credentials concurrent=-
-entry oneshot goal=first_request critical=args,credentials,client,workspace,registry,settings,companion,approvals,prompt,root,session concurrent=ca_warm,catalog_fetch,companion_prewarm
+entry oneshot goal=first_request critical=args,credentials,client,workspace,registry,settings,companion,approvals,prompt,root,session concurrent=ca_warm,catalog_fetch,companion_prewarm,repo_map_prewarm

@@ -15,7 +15,7 @@
 const std = @import("std");
 const Value = std.json.Value;
 const Allocator = std.mem.Allocator;
-const peer_context = @import("peer_context.zig");
+const session_wake = @import("session_wake.zig");
 const orchestrator_turn = @import("orchestrator_turn.zig");
 
 /// Ends both compaction instructions (compact_handoff_note, compact_note).
@@ -32,14 +32,14 @@ pub fn dropped(item: Value, verbatim: bool) bool {
 /// What summaryInput leaves out outside a cache fork. Hosted compaction's
 /// transcripts read the same rule (ADR 0373).
 pub fn summaryDrops(item: Value) bool {
-    return peer_context.isPeerInject(item) or dropped(item, false);
+    return session_wake.isLegacyPeerInject(item) or dropped(item, false);
 }
 
 fn cloneKept(arena: Allocator, items: []const Value, verbatim: bool, drop_peer: bool) Allocator.Error!std.json.Array {
     var out = std.json.Array.init(arena);
     try out.ensureTotalCapacity(items.len);
     for (items) |item| {
-        if (drop_peer and peer_context.isPeerInject(item)) continue; // ADR 0004: the summarizer does not hoard the room
+        if (drop_peer and session_wake.isLegacyPeerInject(item)) continue; // legacy injects stay out of summaries
         if (dropped(item, verbatim)) continue;
         out.appendAssumeCapacity(try @import("agent_compact.zig").cloneJsonValue(arena, item));
     }

@@ -73,7 +73,7 @@ pub const compact_instruction =
 ++ "\n" ++ @import("compaction_input.zig").leave_out;
 const session_transcript = @import("session_transcript.zig");
 const tool_spill = @import("tool_spill.zig");
-const peer_context = @import("peer_context.zig");
+const session_wake = @import("session_wake.zig");
 
 /// Most modified paths named before the list is elided. A compaction runs at
 /// the point context is scarce, so this block has to stay a note rather than
@@ -94,10 +94,8 @@ const persists_note =
     \\and failed, explicit user requests (not invented standing rules), and the exact state of the
     \\unfinished work. Recorded user constraints are durable harness state, supplied structurally
     \\in the active instructions. Do not regenerate a recorded-constraints section
-    \\or claim note_constraint succeeded from memory. Peer-channel notes are a working set, not the conversation:
-    \\do not transcribe [peer message] or [presence] lines or [peer] wakes; the
-    \\harness drops them. Who is live and what they said are pull: peer_message
-    \\action=list / action=inbox (the room log stays on disk).
+    \\or claim note_constraint succeeded from memory. Legacy peer-channel notes
+    \\are dropped on compaction.
 ;
 
 /// The user message compact() sends to ask for the handoff summary: the
@@ -155,7 +153,6 @@ pub fn durableState(arena: Allocator, root: *Agent, discarded: []const Value) !?
     if (rewindLine(arena, root)) |line| try lines.append(arena, line);
     if (try handleLine(arena, discarded)) |line| try lines.append(arena, line);
     if (try transcriptLine(arena, root)) |line| try lines.append(arena, line);
-    if (try peer_context.durableRosterLine(arena, root.io)) |line| try lines.append(arena, line);
     if (lines.items.len == 0) return null;
     return try std.fmt.allocPrint(arena,
         \\[durable state, re-derived by the harness at this compaction rather than
@@ -192,7 +189,7 @@ fn recentRequests(arena: Allocator, discarded: []const Value) Allocator.Error!?[
         // userPromptText excludes them. Only take their plain text payload.
         const text = if (steer and content == .string) content.string else @import("messages.zig").userPromptText(item) orelse continue;
         if (text.len > left or !std.unicode.utf8ValidateSlice(text)) break;
-        if (std.mem.trim(u8, text, " \t\r\n").len == 0 or peer_context.isPeerInjectContent(text)) continue;
+        if (std.mem.trim(u8, text, " \t\r\n").len == 0 or session_wake.isLegacyPeerInjectContent(text)) continue;
         const quote = try std.json.Stringify.valueAlloc(arena, text, .{});
         if (quote.len + 1 > left) break;
         left -= quote.len + 1;
@@ -380,8 +377,8 @@ test "the summary request says what persists and asks for names, not contents (#
     }
     try testing.expect(std.mem.indexOf(u8, req, "Record NAMES, not contents") != null);
     try testing.expect(std.mem.indexOf(u8, req, "restated to you in full") != null);
-    try testing.expect(std.mem.indexOf(u8, req, "Peer-channel notes are a working set") != null);
-    try testing.expect(std.mem.indexOf(u8, req, "do not transcribe [peer message]") != null);
+    try testing.expect(std.mem.indexOf(u8, req, "Legacy peer-channel notes") != null);
+    try testing.expect(std.mem.indexOf(u8, req, "dropped on compaction") != null);
     // The ground truth itself belongs on the FAR side of the summary, where the
     // model cannot summarize it away. It must not be in the request.
     try testing.expect(std.mem.indexOf(u8, req, "durable state, re-derived") == null);

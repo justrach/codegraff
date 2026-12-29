@@ -175,7 +175,7 @@ fn gatePlaybookLedger(self: *Agent, call: ToolCall) !?ExecResult {
 /// is a read when it is a companion read or its server declares it read-only
 /// (ADR 0228).
 fn readOnlyChildAllows(registry: ?*mcp.Registry, call: ToolCall) bool {
-    for ([_][]const u8{ "write_file", "edit_file", "imagegen", "peer_message", "learn_candidate", "python_repl", "python" }) |name|
+    for ([_][]const u8{ "write_file", "edit_file", "imagegen", "agent_board", "learn_candidate", "python_repl", "python" }) |name|
         if (std.mem.eql(u8, call.name, name)) return false;
     if (web_qa.actsOnPage(call)) return false; // ADR 0422: rendering is a read, a click can submit a form
     if (mcp.Registry.isMcp(call.name)) return mcpReadOnly(registry, call);
@@ -236,8 +236,11 @@ test "a declined call never suggests delegating the declined work (ADR 0372)" {
 
 pub fn gateTool(self: *Agent, requested: ToolCall) !?ExecResult {
     const fire = @import("fire_call.zig");
-    const call = if (fire.isTool(requested.name)) blk: {
-        if (fire.refusal(requested, self.sub or self.read_only)) |reason| return .{ .text = reason, .is_error = true };
+    const is_fire = fire.isTool(requested.name);
+    const fire_ro_in_cwd = is_fire and fire.isReadOnlyInCwd(requested);
+    const fire_ro_external = is_fire and fire.isReadOnlyExternal(requested);
+    const call = if (is_fire) blk: {
+        if (fire.refusal(requested, self.sub or self.read_only or main_mod.plan_mode)) |reason| return .{ .text = reason, .is_error = true };
         break :blk try fire.forPolicy(self.scratchAlloc(), requested);
     } else requested;
     if (try gateHarnessPolicyWrite(self, call)) |blocked| return blocked; // #366: before the sub branch — children are exactly who must not widen approvals
@@ -255,7 +258,7 @@ pub fn gateTool(self: *Agent, requested: ToolCall) !?ExecResult {
                 };
             };
         }
-        if (self.read_only and !readOnlyChildAllows(self.registry, call)) return .{
+        if (self.read_only and !(fire_ro_in_cwd or fire_ro_external) and !readOnlyChildAllows(self.registry, call)) return .{
             .text = try self.arena.dupe(u8, "this subagent is read-only (an informational task) — read, search and run read-only commands, and report the change instead of making it"),
             .is_error = true,
         };
@@ -284,7 +287,7 @@ pub fn gateTool(self: *Agent, requested: ToolCall) !?ExecResult {
             std.mem.eql(u8, call.name, "write_file") or std.mem.eql(u8, call.name, "edit_file") or
             @import("python_repl.zig").isTool(call.name) or web_qa.actsOnPage(call) or
             std.mem.eql(u8, call.name, "imagegen") or // #352: writes a file and spawns a workspace-write child
-            std.mem.eql(u8, call.name, "peer_message")) // #469: appends to a peer's inbox — a side effect
+            std.mem.eql(u8, call.name, "agent_board")) // durable board post / claim side effect
         {
             const msg = if (@import("orchestrator_mode.zig").g_phase == .planning)
                 "orchestrator Phase 1 planning is read-only — include this edit in exit_plan_mode(plan) so the executor runs it in Phase 2."
@@ -303,8 +306,8 @@ pub fn gateTool(self: *Agent, requested: ToolCall) !?ExecResult {
             const cmd_val = args.get("command") orelse return null;
             if (cmd_val != .string) return null;
             const cmd = std.mem.trim(u8, cmd_val.string, " \t");
-            if (Approvals.readOnlyAllowed(cmd) or plan_read_cmd.inCwdAllowed(cmd)) return null;
-            if (Approvals.readOnlyExternal(cmd) or plan_read_cmd.externalAllowed(cmd)) {
+            if (fire_ro_in_cwd or Approvals.readOnlyAllowed(cmd) or plan_read_cmd.inCwdAllowed(cmd)) return null;
+            if (fire_ro_external or Approvals.readOnlyExternal(cmd) or plan_read_cmd.externalAllowed(cmd)) {
                 if (approvals.planReadAllowed(self.io, cmd)) return null;
                 if (self.permission) |handler| {
                     const description = try std.fmt.allocPrint(self.arena, "plan mode — read outside the project: {s}", .{cmd});
@@ -368,7 +371,7 @@ pub fn gateTool(self: *Agent, requested: ToolCall) !?ExecResult {
         }
         const destructive_git = Approvals.isDestructiveGit(cmd);
         const gate_ok = !destructive_git or Approvals.destructiveGitAllowed(approvals.yolo, self.sub);
-        if (gate_ok and approvals.allowed(self.io, cmd)) return null;
+        if (gate_ok and (fire_ro_in_cwd or approvals.allowed(self.io, cmd))) return null;
         key = firstWord(cmd);
         prompt_line = if (destructive_git)
             std.fmt.bufPrint(&line_buf, "DESTRUCTIVE git — run: {s}", .{cmd}) catch cmd

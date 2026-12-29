@@ -32,7 +32,7 @@ const goal_state = @import("goal_state.zig");
 const goal_verify = @import("goal_verify.zig");
 const task_outcome = @import("task_outcome.zig");
 const goal_todo = @import("goal_todo.zig"); // todo_write's replace path + the omitted-completed preserve rule
-const peer_channel = @import("peer_channel.zig");
+const agent_board = @import("agent_board.zig");
 const workspace_switch = @import("workspace_switch.zig");
 const tool_call_args = @import("tool_call_args.zig");
 pub const toolInvalidatesEval = eval_control.toolInvalidatesEval;
@@ -371,8 +371,7 @@ fn runMeta(self: *Agent, call: ToolCall) !ExecResult {
     // Folded natives, meta path: inline dispatch never reaches exec.zig's
     // guard chain, so auto-load lives here too — same rule as gateExec.
     if (!self.sub) native_fold.markIfFolded(call.name);
-    // #469: sideways coordination between co-resident root sessions.
-    if (std.mem.eql(u8, call.name, peer_channel.tool_name)) return peer_channel.handleMessage(self, call);
+    if (std.mem.eql(u8, call.name, agent_board.tool_name)) return agent_board.handleTool(self, call);
     if (std.mem.eql(u8, call.name, workspace_switch.tool_name)) return workspace_switch.handle(self, call);
     if (local_tools.isInstall(call.name)) {
         if (main_mod.plan_mode) return .{ .text = "plan mode is on — install_agent_tool writes .graff/tools; switch to act first.", .is_error = true };
@@ -408,7 +407,7 @@ fn runMeta(self: *Agent, call: ToolCall) !ExecResult {
         const cleaned = try cite_markup.dupe(self.arena, raw);
         const result = cleaned;
         self.completed = result;
-        if (!self.sub) @import("peer_idle.zig").noteCompletion();
+        if (!self.sub) @import("turn_idle.zig").noteCompletion();
         if (!self.sub) task_outcome.noteGoalCompleted(self);
         // .complete retires the epoch (goal_state.currentEpoch) and the checklist parks - readable, no longer current, never deleted (#318).
         // A --goal standing objective is exempt: the completion is recorded above, the steering stays, and only /goal clear|pause|<new> retires it.

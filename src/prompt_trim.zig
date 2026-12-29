@@ -58,7 +58,7 @@ pub const public_write_note =
 pub const claim_ownership_note =
     \\
     \\One live session owns a claimed branch/issue/commit/PR; only
-    \\peer_message action=handoff transfers it.
+    \\agent_board action=handoff transfers it.
 ;
 
 /// Replaces the GUI guidance; prompt_trim_gui.zig delivers the full text.

@@ -35,6 +35,7 @@ pub fn note(self: *Agent, cause: Cause) void {
     switch (cause) {
         .compaction => {
             self.history_rewrites +%= 1;
+            @import("async_compact.zig").invalidate(self);
             // The directive's meter measured the uncut history; the next
             // pre-send gate measures again (in-request recovery included).
             self.presend_context_tokens = 0;

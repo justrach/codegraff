@@ -162,22 +162,25 @@ pub fn loadAgentTypes(io: Io, arena: Allocator, home: ?[]const u8) []const Agent
 /// Merge `<dir>/*.{md,toml}` into `list`. Markdown first, then TOML so a
 /// hand-authored `.toml` shadows a promoted `<name>.md` of the same niche.
 fn loadAgentDir(io: Io, arena: Allocator, list: *std.ArrayList(AgentType), dir_path: []const u8) void {
-    loadAgentExt(io, arena, list, dir_path, ".md");
-    loadAgentExt(io, arena, list, dir_path, ".toml");
-}
-
-fn loadAgentExt(io: Io, arena: Allocator, list: *std.ArrayList(AgentType), dir_path: []const u8, ext: []const u8) void {
     var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
     defer dir.close(io);
+    var tomls: std.ArrayList([]const u8) = .empty;
     var it = dir.iterate();
     while (it.next(io) catch null) |entry| {
         if (entry.kind != .file) continue;
-        if (!std.mem.endsWith(u8, entry.name, ext)) continue;
-        const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, entry.name }) catch continue;
-        const data = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(256 * 1024)) catch continue;
-        const draft = agent_file.parse(arena, entry.name, data) orelse continue;
-        upsertAgent(list, arena, draftToType(draft));
+        if (std.mem.endsWith(u8, entry.name, ".md")) {
+            loadAgentFile(io, arena, list, dir, entry.name);
+        } else if (std.mem.endsWith(u8, entry.name, ".toml")) {
+            if (arena.dupe(u8, entry.name) catch null) |name| tomls.append(arena, name) catch {};
+        }
     }
+    for (tomls.items) |name| loadAgentFile(io, arena, list, dir, name);
+}
+
+fn loadAgentFile(io: Io, arena: Allocator, list: *std.ArrayList(AgentType), dir: Io.Dir, name: []const u8) void {
+    const data = dir.readFileAlloc(io, name, arena, .limited(256 * 1024)) catch return;
+    const draft = agent_file.parse(arena, name, data) orelse return;
+    upsertAgent(list, arena, draftToType(draft));
 }
 
 fn draftToType(d: agent_file.Draft) AgentType {

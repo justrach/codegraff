@@ -3,6 +3,7 @@ const std = @import("std");
 const Agent = @import("agent.zig").Agent;
 
 pub fn deinit(agent: *Agent) void {
+    @import("async_compact.zig").cancelAndJoin(agent);
     @import("agent_render.zig").deinitMarkdown(agent);
     agent.thinking_text.deinit(agent.gpa);
 }

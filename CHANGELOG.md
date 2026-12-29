@@ -10,6 +10,58 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.123
+
+### Preemptive background compaction
+
+- Add opt-in, root-only `--async-compact` (`GRAFF_ASYNC_COMPACT=1` or `.harness/settings.json` `"async_compaction": true`; trigger percent via `GRAFF_ASYNC_COMPACT_PCT` / `"async_compaction_pct"`, default 85% of `compactAt`, clamped 50–98).
+- Prepare compaction off the foreground path from an isolated snapshot across Responses (`/responses/compact` and stateless in-stream SSE), Anthropic Claude (cache-preserving fork omitting tail `cache_control`), OpenAI Chat (cache-preserving fork keeping session reasoning effort), xAI Responses, and Google Interactions, adopting atomically with concurrent delta turns preserved.
+
+### Cache-friendly catalog and skill deltas
+
+- Freeze `load_tool_schemas`'s listing after the first root request under `g_stable_catalog`, delivering mid-session MCP `notifications/tools/list_changed` updates, deferred joins, namespace withdrawals, and unchanged restores as compact `<context key="mcp/catalog_delta">` notices instead of rewriting `tools`.
+- Evict modified or removed cached schemas via `mcp_schema_gate.evict`, re-announce updated definitions on `additional_tools` routes, deliver live skill additions/edits as budgeted `<context key="core/skills_delta">` notices without mutating `skill_docs.g_skills`, and fold live inventories on compaction.
+- Add opt-in `GRAFF_OMIT_SKILL_DESCRIPTIONS` (`"omit_skill_descriptions": true`) and `GRAFF_PATHLESS_HOST_SKILLS` (`"pathless_host_skills": true`), plus `GRAFF_CATALOG_DELTAS=0` and `GRAFF_SKILL_CATALOG_DELTAS=0` opt-outs.
+
+## v0.302.74.122
+
+### Startup and MCP cold start
+
+- Resolve `extensions.worktreeConfig` and `branch.<name>.graff-base` in-process, reuse merged MCP config, defer stale presence/claim sweeping off the critical path, overlap `repo_map` prewarm with boot, clone the prewarmed HTTP CA bundle into shared WSS/MCP clients, and replace 5 ms console-drainer exit polling with an event wait.
+- Shard MCP tool-list cache entries per server, skip redundant cache reads and legacy `server/discover` probes, dial shared stdio MCP brokers directly over Unix sockets with stepped backoff and a 600 s idle TTL, and isolate speculative background wakes in per-wake arenas.
+
+### Opt-in `agent_board`
+
+- Remove the always-on legacy peer messaging stack (`peer_message`, `daddy`, Accord listeners, `/tell`, `/daddy`, `/peek`, and `graff peer`) while keeping lightweight worktree collision detection and repository-scoped artifact claims.
+- Add opt-in, pull-only `agent_board` (`--agent-board`, `GRAFF_AGENT_BOARD=1`, or `.harness/settings.json` `"agent_board": true`) backed by a `flock`-guarded JSONL store under the repository's common `.graff/board` directory. Subscribed updates surface as advisory notices on active turns without waking idle sessions.
+
+### Direct Fire tools
+
+- Keep read-only direct Fire tools (`fgrep`, `ffd`, `fdu`, `fjq`) available and advertised in plan mode, Orchestrator Phase 1, `--lean` one-shots, subagents, and child `graff` processes that inherit the verified `GRAFF_FIRE_TOOLS` directory (`fawk` stays limited to unrestricted root sessions).
+- Auto-approve in-cwd read-only Fire calls directly from their structured `args` array (rejecting `--pre` on `fgrep` and `-x`/`--exec`/`--exec-batch` on `ffd`) so regex alternation and quoted patterns run without shell-parsing ambiguity.
+
+## v0.302.74.121
+
+### Organization billing
+
+- During CodeGraff sign-in, Graff now reminds you to choose Personal or your organization in the browser when both billing options are available.
+- If your current account runs out of credits, the error message explains how to check your balance and switch billing accounts. Graff leaves the choice to you and does not retry the request.
+
+## v0.302.74.120
+
+### Offline benchmark
+
+- Run `graff benchmark` to measure startup and scripted tool tasks without an API key. Save a report with `--json` and compare a later run with `--compare FILE`. The full CLI needs Python 3.9 or newer for this command.
+- Bundled Fire tools now describe when to use them instead of a shell command.
+- Includes the RLM file-range fix and verified syntax hints from v0.302.74.119 (#2065).
+
+## v0.302.74.119
+
+### RLM file reads
+
+- `read_file(path, start_line, end_line)` accepts inclusive integer bounds in RLM scripts. A valid positional range no longer stops the rest of the batch (#2065).
+- An incomplete positional range now shows the expected syntax. If the next request successfully corrects it, Graff can save a fixed syntax hint in the project's learned playbook. The hint contains no file names, arguments or results.
+
 ## v0.302.74.118
 
 ### First request

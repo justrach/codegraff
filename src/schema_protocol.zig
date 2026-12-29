@@ -37,6 +37,8 @@ pub const flags =
     \\  {"flag": "--timing", "arg": null, "description": "show per-tool wall-clock on result lines"},
     \\  {"flag": "--cost", "arg": null, "description": "show running session spend in the prompt"},
     \\  {"flag": "--clock-sleep", "arg": null, "description": "advertise the root-only clock_sleep tool. GRAFF_CLOCK_SLEEP=1 is the env form"},
+    \\  {"flag": "--agent-board", "arg": null, "description": "advertise the shared agent_board tool. GRAFF_AGENT_BOARD=1 is the env form"},
+    \\  {"flag": "--async-compact", "arg": null, "description": "prepare compaction in the background before compactAt. GRAFF_ASYNC_COMPACT=1 is the env form"},
     \\  {"flag": "--rlm", "arg": null, "description": "advertise the rlm REPL (default). Last flag wins vs --old. GRAFF_RLM=1 is the env form"},
     \\  {"flag": "--old", "arg": null, "description": "restore the pre-rlm structured-only catalog. --no-rlm is an alias. GRAFF_OLD=1 or GRAFF_RLM=0"},
     \\  {"flag": "--orchestrator", "arg": "off|auto|on", "description": "enable same-chat planner -> executor baton handoff (bare flag = on; --orchestrator=off|auto|on). GRAFF_ORCHESTRATOR is the env form"},

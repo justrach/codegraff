@@ -49,7 +49,7 @@ pub fn isNativeHost(name: []const u8) bool {
         "ask_user",          "todo_write",      "todo_read",
         "eval",              "note_constraint", "attempt_completion",
         "load_tool_schemas", "clock_sleep",     "workflow",
-        "agent_output",      "peer_message",    "workspace",
+        "agent_output",      "agent_board",     "workspace",
         "imagegen",          "learn_candidate", "rlm",
         "read_tool_result",  "render_html",     "mcp_search_tools",
         "mcp_select_tool",

@@ -139,7 +139,8 @@ pub fn writeAnthropicMessages(s: *std.json.Stringify, messages: std.json.Array, 
             continue;
         }
         const content = m.object.get("content").?;
-        const cache_this = cache != null and (i + 1 == items.len or (previous != null and i == previous.?));
+        const cache_last = !@import("cache_fork.zig").shares();
+        const cache_this = cache != null and ((cache_last and i + 1 == items.len) or (previous != null and i == previous.?));
         const string_content = content == .string;
         const array_cache = cache_this and content == .array and content.array.items.len > 0 and anthropicCacheableBlock(content.array.items[content.array.items.len - 1]);
         if (!normalize_blocks and !cache_this) {

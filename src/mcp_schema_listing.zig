@@ -87,6 +87,7 @@ pub fn matchQuery(arena: Allocator, all: []const mcp.Tool, query: []const u8) ![
 /// listing is how the model learns what exists (codex's tool_search source
 /// listing), and `query` covers discovery beyond it (#476).
 pub fn descWithListing(arena: Allocator, all: []const mcp.Tool) ![]const u8 {
+    if (@import("catalog_deltas.zig").pinnedListingAlloc(arena)) |pinned| return pinned;
     // Folded NATIVES ride this listing too (#476, the schema.zig zero-stub
     // rule): their names live here, once, instead of a static enumeration
     // every session re-pays after the tools load. Same stable-catalog rule

@@ -51,7 +51,6 @@ pub const folded = [_][]const u8{
     "subagent",
     "todo_write",
     "todo_read",
-    "peer_message",
     "workspace",
     "note_constraint",
     "agent_output",
@@ -471,11 +470,11 @@ test "fold: the listed tools are blocked until loaded, everything else flows" {
     try std.testing.expect(gateExec(std.testing.allocator, "workflow", true) == null);
     // A confident call to a folded tool auto-loads it instead of refusing
     // (user direction: the refuse → load → retry dance cost a round trip).
-    if (!isLoaded("peer_message")) {
-        try std.testing.expect(blocked("peer_message"));
-        try std.testing.expect(gateExec(std.testing.allocator, "peer_message", false) == null);
-        try std.testing.expect(isLoaded("peer_message"));
-        try std.testing.expect(!blocked("peer_message"));
+    if (!isLoaded("workspace")) {
+        try std.testing.expect(blocked("workspace"));
+        try std.testing.expect(gateExec(std.testing.allocator, "workspace", false) == null);
+        try std.testing.expect(isLoaded("workspace"));
+        try std.testing.expect(!blocked("workspace"));
     }
     // A loaded name never double-registers.
     const before = snapshot().len;

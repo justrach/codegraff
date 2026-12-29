@@ -16,7 +16,7 @@ const goal_flow = @import("goal_flow.zig");
 // branch could see the other, so the break only appeared at integration.
 const prompts = @import("prompts.zig");
 const handoff_note = @import("compact_handoff_note.zig"); // #411: both halves of "what survives a compaction"
-const peer_context = @import("peer_context.zig"); // ADR 0004: peer injects are not a human turn
+const session_wake = @import("session_wake.zig"); // legacy peer injects are not a human turn
 const compact_note_glue = @import("compact_note_glue.zig"); // #391
 const server_compact = @import("agent_server_compact.zig"); // #compact-ab telemetry
 const compact_mix = @import("compact_mix.zig"); // GRAFF_COMPACT_MIX: two-pass extract+synthesis arm
@@ -242,7 +242,7 @@ pub fn compact(self: *Agent) anyerror!usize {
     try fresh.append(try @import("session_wake.zig").handoffMessage(msg_alloc, self.provider.kind, handoff));
     // Preserve a valid recent suffix verbatim (up to ~8k estimated tokens),
     // including its user boundary and paired tool calls/results.
-    try peer_context.appendWorkingSet(&fresh, recent_messages, live_messages.items);
+    try fresh.appendSlice(recent_messages);
     self.messages = fresh;
     self.compact_summary_failures = 0; // #379: a usable summary ends the streak
     self.last_context_tokens = 0;
@@ -386,7 +386,7 @@ pub fn dropPriorTurnReasoning(self: *Agent) usize {
     for (self.messages.items, 0..) |m, i| {
         if (m != .object) continue;
         const role = m.object.get("role") orelse continue;
-        if (role == .string and std.mem.eql(u8, role.string, "user") and !peer_context.isPeerInject(m)) last_user = i;
+        if (role == .string and std.mem.eql(u8, role.string, "user") and !session_wake.isLegacyPeerInject(m)) last_user = i;
     }
     var w: usize = 0;
     for (self.messages.items, 0..) |m, i| {

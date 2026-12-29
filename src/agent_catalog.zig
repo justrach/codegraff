@@ -75,7 +75,7 @@ pub fn refreshMcp(self: *Agent) bool {
     if (self.sub) return false;
     const registry = self.registry orelse return false;
     if (!registry.catalog_dirty.swap(false, .acq_rel)) return false;
-    invalidateRootTools(self);
+    if (!@import("catalog_deltas.zig").defersRebuild(self)) invalidateRootTools(self);
     return true;
 }
 
@@ -94,9 +94,15 @@ pub fn ensureRootTools(self: *Agent, kind: Provider.Kind) !void {
         self.tools_epoch = @import("native_fold.zig").catalogEpoch();
         return;
     }
-    const specs = if (self.sub)
-        try surface.filterSpecs(@TypeOf(schema.base_specs[0]), self.arena, schema.base_specs[0..])
-    else blk: {
+    const specs = if (self.sub) blk_sub: {
+        const sub_base = try surface.filterSpecs(@TypeOf(schema.base_specs[0]), self.arena, schema.base_specs[0..]);
+        const fire = @import("fire_call.zig");
+        if (!fire.available() or no_local_tools.enabled) break :blk_sub sub_base;
+        const out = try self.arena.alloc(schema.ToolSpec, sub_base.len + fire.read_only_specs.len);
+        @memcpy(out[0..sub_base.len], sub_base);
+        @memcpy(out[sub_base.len..], &fire.read_only_specs);
+        break :blk_sub out;
+    } else blk: {
         @import("lsp_config.zig").root_enabled = self.lsp_registry.enabled();
         break :blk try withExtras(self.arena, try withoutAskUser(self, try schema.effectiveRootSpecs(self.arena)), self.provider, self.lsp_registry);
     };

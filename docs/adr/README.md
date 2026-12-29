@@ -442,6 +442,10 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0422](0422-look-at-the-page.md) | Give page-building workers the renderer and design skill, and have the page audit name contrast, font, clipping and structure defects. |
 | [0425](0425-bash-on-linux.md) | Run model commands in bash on Linux when it is installed, name the shell in the tool description, refuse brace expansion in the read-only gate, and find servers through `/proc` instead of `lsof`. |
 | [0426](0426-first-request-and-v2-prompt-retries.md) | The first request counts MCP restore time from enqueue. A keyed ACP v2 retry reuses the inserted message instead of starting another turn. |
+| [0427](0427-verified-rlm-read-corrections.md) | A verified RLM read correction can teach a fixed syntax hint without retaining arguments or results. |
+| [0428](0428-real-home-startup-optimizations.md) | Resolve `extensions.worktreeConfig` and `branch.<name>.graff-base` in-process, reuse merged MCP config and stream-parse foreign configs, defer presence/claim sweeping off the critical path, overlap `repo_map` prewarm with boot, trim skill/fleet allocations, clone the prewarmed HTTP CA bundle into the shared WSS bundle, and replace 5ms console-drainer exit polling with an Io.Event. |
+| [0429](0429-agent-board-mcp-cold-start-and-fire-tools.md) | Shard MCP tool-list cache entries, reuse the prewarmed HTTP CA bundle, skip legacy discovery probes, dial shared MCP brokers directly over Unix sockets with per-wake arenas, remove the always-on peer messaging / Accord stack in favor of opt-in `agent_board`, and keep read-only Fire tools available and auto-approved across plan mode, Orchestrator Phase 1, `--lean`, subagents, and inherited verified bundles. |
+| [0430](0430-async-compaction-and-catalog-deltas.md) | Add opt-in root-only preemptive background compaction preserving prefix caches across provider wires, and deliver mid-session MCP tool/namespace and skill updates as cache-friendly `<context>` deltas with opt-in `omit_skill_descriptions` and `pathless_host_skills` modes. |
 
 ## When to write one
 

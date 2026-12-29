@@ -102,6 +102,7 @@ pub const Console = struct {
     /// Bumped on every enqueue; the drainer sleeps on it as a futex word.
     wake: std.atomic.Value(u32) = .init(0),
     drainer_state: std.atomic.Value(DrainerState) = .init(.idle),
+    drainer_stopped: Io.Event = .unset,
     stop_requested: std.atomic.Value(bool) = .init(false),
     hold_prompt: std.atomic.Value(bool) = .init(false),
     hold_thinking: std.atomic.Value(bool) = .init(false),
@@ -194,6 +195,7 @@ pub const Console = struct {
             if (self.stop_requested.load(.acquire)) break;
             self.io.futexWaitUncancelable(u32, &self.wake.raw, seen);
         }
+        self.drainer_stopped.set(self.io);
         self.drainer_state.store(.stopped, .release);
     }
 
@@ -206,11 +208,18 @@ pub const Console = struct {
         var waited: usize = 0;
         while (self.drainer_state.load(.acquire) == .starting and waited < 100) : (waited += 1)
             self.io.sleep(.fromMilliseconds(5), .awake) catch break;
-        if (self.drainer) |t| t.join();
-        self.drainer = null;
-        waited = 0;
-        while (self.drainer_state.load(.acquire) == .running and waited < 100) : (waited += 1)
-            self.io.sleep(.fromMilliseconds(5), .awake) catch break;
+        if (self.drainer) |t| {
+            t.join();
+            self.drainer = null;
+        } else if (self.drainer_state.load(.acquire) == .running) {
+            const woke = blk: {
+                self.drainer_stopped.waitTimeout(self.io, .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(500) } }) catch break :blk false;
+                break :blk true;
+            };
+            if (woke) {
+                while (self.drainer_state.load(.acquire) == .running) std.Thread.yield() catch {};
+            }
+        }
     }
 
     /// Writes whatever can be written now on the calling thread.

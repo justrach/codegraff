@@ -133,6 +133,8 @@ const Node = struct {
     /// Load order (0 = never loaded): the stable-catalog tail appends in this
     /// order so a new load changes only the catalog's tail bytes (#476).
     seq: usize,
+    /// Cleared by `evict` when a live MCP `tools/list_changed` removes or modifies the tool.
+    active: std.atomic.Value(bool) = .init(true),
     next: ?*Node,
 };
 
@@ -146,6 +148,7 @@ var g_renders: usize = 0;
 pub fn reset() void {
     g_head.store(null, .release);
     g_renders = 0;
+    @import("catalog_deltas.zig").reset();
     @import("native_fold.zig").bumpCatalogEpoch();
 }
 
@@ -156,13 +159,44 @@ pub fn rendersForTest() usize {
 fn find(name: []const u8) ?*Node {
     var cur = g_head.load(.acquire);
     while (cur) |node| : (cur = node.next) {
-        if (std.mem.eql(u8, node.name, name)) return node;
+        if (node.active.load(.acquire) and std.mem.eql(u8, node.name, name)) return node;
     }
     return null;
 }
 
 pub fn isLoaded(name: []const u8) bool {
     return find(name) != null;
+}
+
+/// Mark any loaded cache entry for `name` inactive so the next load/call
+/// re-renders the updated schema. Returns true if an active entry was evicted.
+pub fn evict(name: []const u8) bool {
+    while (g_nodes_lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    defer g_nodes_lock.store(false, .release);
+    var evicted = false;
+    var cur = g_head.load(.acquire);
+    while (cur) |node| : (cur = node.next) {
+        if (std.mem.eql(u8, node.name, name) and node.active.swap(false, .acq_rel)) {
+            evicted = true;
+        }
+    }
+    if (evicted) @import("native_fold.zig").bumpCatalogEpoch();
+    return evicted;
+}
+
+/// Evict every active loaded entry belonging to `server`. Returns count evicted.
+pub fn evictServer(server: []const u8) usize {
+    while (g_nodes_lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    defer g_nodes_lock.store(false, .release);
+    var count: usize = 0;
+    var cur = g_head.load(.acquire);
+    while (cur) |node| : (cur = node.next) {
+        if (std.mem.eql(u8, serverOf(node.name), server) and node.active.swap(false, .acq_rel)) {
+            count += 1;
+        }
+    }
+    if (count > 0) @import("native_fold.zig").bumpCatalogEpoch();
+    return count;
 }
 
 /// Nodes outlive every turn arena (a scripted REPL freed its conversation arena
@@ -194,7 +228,7 @@ pub fn nextSeq() usize {
 /// stable-catalog tail sorts by this so loads are append-only.
 pub fn loadSeq(qualified: []const u8) ?usize {
     var cur = g_head.load(.acquire);
-    while (cur) |n| : (cur = n.next) if (std.mem.eql(u8, n.name, qualified)) return n.seq;
+    while (cur) |n| : (cur = n.next) if (n.active.load(.acquire) and std.mem.eql(u8, n.name, qualified)) return n.seq;
     return null;
 }
 
@@ -461,6 +495,7 @@ pub fn handleLoad(agent: anytype, input: Value) ExecResult {
     // Re-render the catalog so the provider sees the real schema too, not just
     // the copy in this tool result.
     if (r.loaded > 0) {
+        for (catalog) |t| if (isLoaded(t.qualified_name)) @import("mcp_wake.zig").wakeServer(reg, t.serverName());
         agent.invalidateRootTools();
         agent.ensureRootTools(agent.provider.kind) catch {};
     }
