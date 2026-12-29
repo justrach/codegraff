@@ -1,10 +1,12 @@
-# Install graff on Windows from the latest GitHub release.
+﻿# Install graff on Windows from the latest GitHub release.
 #
 #   irm https://github.com/justrach/codegraff/releases/latest/download/install.ps1 | iex
 #
 # Environment overrides:
 #   GRAFF_INSTALL_DIR  where graff.exe goes (default %LOCALAPPDATA%\Programs\graff\bin)
 #   GRAFF_VERSION      a release tag such as v0.0.302.20 (default: the latest release)
+#   HARNESS_NO_GRAFF=1 skip companion tools (including fire)
+#   HARNESS_NO_FIRE=1  do not install or update the native Fire compiler kit
 #   GRAFF_NO_PATH=1    do not add the install directory to the user PATH
 #
 # Unlike install.sh this runs no `graff mcp install`: that sets up a
@@ -120,6 +122,53 @@ $code = $LASTEXITCODE
 $version = $output | Select-Object -First 1
 if ($code -ne 0) { Fail "graff.exe did not start: $version" }
 Write-Host "  version   $version"
+
+# Best-effort native Fire compiler kit (compiler + Z3 + .fire-build/).
+if ($env:HARNESS_NO_GRAFF -ne '1' -and $env:HARNESS_NO_FIRE -ne '1') {
+    $fireArch = if ($target -eq 'aarch64-windows') { 'arm64' } else { 'x64' }
+    $fireRepo = if ($env:FIRE_REPO) { $env:FIRE_REPO } else { 'https://github.com/justrach/firelang' }
+    $fireTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("fire-install-" + [guid]::NewGuid().ToString('N'))
+    try {
+        $fireVer = $env:FIRE_VERSION
+        if (-not $fireVer) {
+            $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/justrach/firelang/releases/latest' -Headers @{ Accept = 'application/vnd.github+json' }
+            $fireVer = ($rel.tag_name -replace '^v', '')
+        }
+        $fireCmd = Join-Path $dir 'fire.cmd'
+        $fireCur = if (Test-Path $fireCmd) { ((& $fireCmd --version 2>$null) -split '\s+')[-1] } else { '' }
+        if ($fireCur -eq $fireVer -and $fireVer) {
+            Write-Host "  fire      up to date ($fireVer)"
+        } elseif ($fireVer -match '^[0-9.]+$') {
+            $fireKit = "fire-$fireVer-windows-$fireArch"
+            $fireAsset = "$fireKit.zip"
+            $fireBase = if ($env:FIRE_DIST_URL) { $env:FIRE_DIST_URL } else { "$fireRepo/releases/download/v$fireVer" }
+            New-Item -ItemType Directory -Path $fireTmp | Out-Null
+            Invoke-WebRequest -UseBasicParsing -Uri "$fireBase/$fireAsset" -OutFile (Join-Path $fireTmp $fireAsset)
+            Invoke-WebRequest -UseBasicParsing -Uri "$fireBase/SHA256SUMS" -OutFile (Join-Path $fireTmp 'SHA256SUMS')
+            $fline = Get-Content (Join-Path $fireTmp 'SHA256SUMS') | Where-Object { $_ -match "\s\*?$([regex]::Escape($fireAsset))$" } | Select-Object -First 1
+            if (-not $fline) { throw "SHA256SUMS missing $fireAsset" }
+            $fexp = ($fline -split '\s+')[0].ToLowerInvariant()
+            $fsha = [System.Security.Cryptography.SHA256]::Create()
+            $fstr = [System.IO.File]::OpenRead((Join-Path $fireTmp $fireAsset))
+            try { $fact = -join ($fsha.ComputeHash($fstr) | ForEach-Object { $_.ToString('x2') }) }
+            finally { $fstr.Dispose(); $fsha.Dispose() }
+            if ($fexp -ne $fact) { throw "checksum mismatch for $fireAsset" }
+            Expand-Archive -Path (Join-Path $fireTmp $fireAsset) -DestinationPath $fireTmp -Force
+            $libRoot = Join-Path (Split-Path -Parent $dir) 'lib'
+            $fireDest = Join-Path $libRoot "fire-$fireVer"
+            New-Item -ItemType Directory -Force -Path $libRoot | Out-Null
+            if (Test-Path $fireDest) { Remove-Item -Recurse -Force $fireDest }
+            Move-Item -Path (Join-Path $fireTmp $fireKit) -Destination $fireDest
+            Set-Content -Path (Join-Path $dir 'fire.cmd') -Value "@echo off`r`n`"$fireDest\fire.cmd`" %*" -Encoding Ascii
+            Set-Content -Path (Join-Path $dir 'firec.cmd') -Value "@echo off`r`n`"$fireDest\firec.cmd`" %*" -Encoding Ascii
+            Write-Host "  fire      installed $fireVer (requires Zig on PATH for native linking)" -ForegroundColor Green
+        }
+    } catch {
+        Write-Host "  fire      skipped ($($_.Exception.Message) — graff still works)" -ForegroundColor Yellow
+    } finally {
+        if (Test-Path $fireTmp) { Remove-Item -Recurse -Force $fireTmp -ErrorAction SilentlyContinue }
+    }
+}
 
 Write-Host ''
 Write-Host '  done! open a new terminal and run graff, or graff --help' -ForegroundColor White

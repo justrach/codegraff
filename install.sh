@@ -26,6 +26,7 @@ esac
 # HARNESS_BUILD=source (skip the release download and compile),
 # HARNESS_NO_GRAFF=1 (skip the codedb/zigrep companion suite),
 # HARNESS_NO_CODEDB=1 (leave codedb alone),
+# HARNESS_NO_FIRE=1 (leave fire alone),
 # HARNESS_NO_PATH=1 (do not append the install dir to ~/.zshrc / ~/.bashrc).
 
 REPO="${HARNESS_REPO:-https://github.com/justrach/codegraff}"
@@ -230,6 +231,109 @@ update_codedb() {
   echo "installed $latest"
 }
 
+# fire backs checked native Fire compilation and RLM retrieval kernels.
+# Download the native kit (compiler + Z3 + hidden .fire-build/) from
+# justrach/firelang, verify SHA256SUMS before unpacking, and atomically flip
+# $INSTALL_DIR/fire and $INSTALL_DIR/firec symlinks. Prints current,
+# installed <ver>, skipped, or failed.
+FIRE_REPO="${FIRE_REPO:-https://github.com/justrach/firelang}"
+fire_platform_name() {
+  case "$1" in
+    darwin-arm64) echo "macos-arm64" ;;
+    darwin-x86_64) echo "macos-x64" ;;
+    linux-arm64) echo "linux-arm64" ;;
+    linux-x86_64) echo "linux-x64" ;;
+    *) echo "" ;;
+  esac
+}
+
+update_fire() {
+  local platform="$1" fire_plat tag latest current asset base_url tmpd kit_name kit lib_root staged dest_fire dest_firec tmp_link old
+  fire_plat="$(fire_platform_name "$platform")"
+  [ -n "$fire_plat" ] || { echo skipped; return 0; }
+  if [ -n "${FIRE_VERSION:-}" ]; then
+    latest="$FIRE_VERSION"
+  else
+    tag="$(curl -fsSLI --max-time 30 -o /dev/null -w '%{url_effective}' "$FIRE_REPO/releases/latest" 2>/dev/null)" || { echo failed; return 0; }
+    latest="${tag##*/v}"
+  fi
+  case "$latest" in ''|*[!0-9.]*) echo failed; return 0 ;; esac
+  if [ -x "$INSTALL_DIR/fire" ]; then
+    current="$("$INSTALL_DIR/fire" --version 2>/dev/null | awk '{print $NF}')"
+    [ "$current" = "$latest" ] && { echo current; return 0; }
+  elif command -v fire >/dev/null 2>&1; then
+    current="$(command fire --version 2>/dev/null | awk '{print $NF}')"
+    [ "$current" = "$latest" ] && { echo current; return 0; }
+  fi
+  kit_name="fire-$latest-$fire_plat"
+  asset="$kit_name.tar.gz"
+  base_url="${FIRE_DIST_URL:-$FIRE_REPO/releases/download/v$latest}"
+  tmpd="$(mktemp -d)"
+  if ! curl -fsSL --max-time 180 "$base_url/$asset" -o "$tmpd/$asset" \
+    || ! curl -fsSL --max-time 30 "$base_url/SHA256SUMS" -o "$tmpd/SHA256SUMS"; then
+    rm -rf "$tmpd"; echo failed; return 0
+  fi
+  local expected actual
+  expected="$(awk -v file="$asset" 'NF == 2 && ($2 == file || $2 == "*" file) {print $1}' "$tmpd/SHA256SUMS")"
+  [ "${#expected}" -eq 64 ] || { rm -rf "$tmpd"; echo failed; return 0; }
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum < "$tmpd/$asset" | awk '{print $1}')"
+  else
+    actual="$(shasum -a 256 < "$tmpd/$asset" | awk '{print $1}')"
+  fi
+  [ "$actual" = "$expected" ] || { rm -rf "$tmpd"; echo failed; return 0; }
+  if ! tar -xzf "$tmpd/$asset" -C "$tmpd" >/dev/null 2>&1; then
+    rm -rf "$tmpd"; echo failed; return 0
+  fi
+  kit="$tmpd/$kit_name"
+  if [ ! -x "$kit/fire" ] || [ ! -x "$kit/.fire-build/firec" ] || [ "$(cat "$kit/VERSION" 2>/dev/null | tr -d '[:space:]')" != "$latest" ]; then
+    rm -rf "$tmpd"; echo failed; return 0
+  fi
+  lib_root="$(dirname "$INSTALL_DIR")/lib"
+  mkdir -p "$INSTALL_DIR" "$lib_root" || { rm -rf "$tmpd"; echo failed; return 0; }
+  staged="$lib_root/.fire-$latest.$$"
+  rm -rf "$staged"
+  if ! mv "$kit" "$staged"; then
+    rm -rf "$tmpd" "$staged"; echo failed; return 0
+  fi
+  rm -rf "$tmpd"
+  local target_dir="$lib_root/fire-$latest"
+  local backup_dir=""
+  if [ -e "$target_dir" ] || [ -L "$target_dir" ]; then
+    backup_dir="$lib_root/.fire-old-$$"
+    rm -rf "$backup_dir"
+    mv "$target_dir" "$backup_dir" || { rm -rf "$staged"; echo failed; return 0; }
+  fi
+  if ! mv "$staged" "$target_dir"; then
+    [ -n "$backup_dir" ] && mv "$backup_dir" "$target_dir" 2>/dev/null || true
+    rm -rf "$staged"; echo failed; return 0
+  fi
+  dest_fire="$INSTALL_DIR/fire"
+  dest_firec="$INSTALL_DIR/firec"
+  tmp_link="$(mktemp "$INSTALL_DIR/.fire-link.XXXXXX")" || { rm -rf "$backup_dir"; echo failed; return 0; }
+  rm -f "$tmp_link"
+  if ! ln -s "$target_dir/fire" "$tmp_link" || ! mv -f "$tmp_link" "$dest_fire"; then
+    rm -f "$tmp_link"
+    [ -n "$backup_dir" ] && mv "$backup_dir" "$target_dir" 2>/dev/null || true
+    echo failed; return 0
+  fi
+  tmp_link="$(mktemp "$INSTALL_DIR/.firec-link.XXXXXX")" || { rm -rf "$backup_dir"; echo failed; return 0; }
+  rm -f "$tmp_link"
+  if ! ln -s "$target_dir/firec" "$tmp_link" || ! mv -f "$tmp_link" "$dest_firec"; then
+    rm -f "$tmp_link"
+    echo failed; return 0
+  fi
+  if ! "$dest_fire" --version >/dev/null 2>&1; then
+    echo failed; return 0
+  fi
+  [ -n "$backup_dir" ] && rm -rf "$backup_dir"
+  for old in "$lib_root"/fire-*; do
+    [ "$old" = "$target_dir" ] && continue
+    [ -d "$old" ] && [ ! -L "$old" ] && rm -rf "$old"
+  done
+  echo "installed $latest"
+}
+
 build_from_source() {
   local src tmp=""
   need_zig
@@ -319,6 +423,16 @@ main() {
       current) printf "${G}✓${N} (up to date)\n" ;;
       installed*) printf "${G}✓${N} (updated)\n" ;;
       *) printf "${Y}skipped${N} ${D}(codedb release unavailable — graff still works)${N}\n" ;;
+    esac
+  fi
+
+  if [ -z "${HARNESS_NO_GRAFF:-}" ] && [ -z "${HARNESS_NO_FIRE:-}" ]; then
+    printf "  ${D}│${N} %-10s " "fire"
+    case "$(update_fire "$platform")" in
+      current) printf "${G}✓${N} (up to date)\n" ;;
+      installed*) printf "${G}✓${N} (updated)\n" ;;
+      skipped) printf "${D}skipped${N} ${D}(unsupported platform)${N}\n" ;;
+      *) printf "${Y}skipped${N} ${D}(fire release unavailable — graff still works)${N}\n" ;;
     esac
   fi
 
@@ -413,6 +527,15 @@ ensure_path() {
 
 if [ "${1:-}" = "--path-only" ]; then
   ensure_path
+  exit 0
+fi
+
+if [ "${1:-}" = "--fire-only" ]; then
+  if [ -n "${HARNESS_NO_GRAFF:-}" ] || [ -n "${HARNESS_NO_FIRE:-}" ]; then
+    echo skipped
+    exit 0
+  fi
+  update_fire "$(detect_platform)"
   exit 0
 fi
 
