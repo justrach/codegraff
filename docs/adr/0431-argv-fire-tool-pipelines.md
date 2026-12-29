@@ -12,13 +12,16 @@ per-stage argv safety and shell-free argument passing.
 
 ## Decision
 
-Expose `fire_pipe` as the single default advertised Fire tool (1 schema instead
-of 6) in `fire_call.read_only_specs` and `fire_call.specs` so REPL, ACP, plan
-mode, subagents, `--lean`, `--no-local-tools`, SDK generation, and `rlm` share
-one definition and gate. Legacy standalone Fire tool names (`fgrep`, `ffd`,
-`fdu`, `fjq`, `fawk`) remain recognized for runtime dispatch, policy checks, and
-session replay compatibility, but are no longer advertised in the default tool
-catalog.
+Expose native Fire tools (`fgrep`, `ffd`, `fdu`, `fjq`, `fawk`) as first-class
+off-context builtins inside `rlm` (`src/rlm_fire.zig`) whenever `rlm` is active
+and the Fire bundle is verified — adding **zero** extra top-level tool schemas.
+Bound variables passed as arg 0 (or `input=name`) pipe via private `0o600` temp
+files on `stdin_file` with zero shell parsing, and `glob_ext=` / `dir=` discover
+files via bundled `ffd`. When `--old`/`--no-rlm` disables `rlm`, `fire_pipe`
+remains the single default top-level Fire tool (`fire_call.catalogSpecs`).
+Legacy standalone Fire tool names (`fgrep`, `ffd`, `fdu`, `fjq`, `fawk`) remain
+recognized for runtime dispatch, policy checks, and session replay
+compatibility.
 
 - Cuts per-call schema overhead on models that pick `shell` and steers tool
   callers toward single-call pipelines instead of multi-turn standalone Fire

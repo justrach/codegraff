@@ -33,6 +33,7 @@ pub fn available() bool {
 pub fn catalogSpecs(plan_mode: bool) []const ToolSpec {
     _ = plan_mode;
     if (!available()) return &.{};
+    if (@import("rlm.zig").available) return &.{};
     return &specs;
 }
 
@@ -47,7 +48,7 @@ pub fn refusal(call: tools.ToolCall, restricted: bool) ?[]const u8 {
     if (args != .array or args.array.items.len == 0 or args.array.items.len > 128) return invalid;
     for (args.array.items) |arg| {
         if (arg != .string) return invalid;
-        for (arg.string) |c| if (std.ascii.isControl(c)) return invalid;
+        for (arg.string) |c| if (std.ascii.isControl(c) and c != '\t') return invalid;
     }
     return null;
 }
@@ -64,7 +65,7 @@ fn readOnlyArgCheck(call: tools.ToolCall) ?bool {
     for (args.array.items) |item| {
         if (item != .string) return null;
         const arg = item.string;
-        for (arg) |c| if (std.ascii.isControl(c)) return null;
+        for (arg) |c| if (std.ascii.isControl(c) and c != '\t') return null;
         if (!past_dash_dash and std.mem.eql(u8, arg, "--")) {
             past_dash_dash = true;
             continue;
@@ -168,9 +169,16 @@ test "fire_call: fire_pipe is the sole default Fire tool while legacy direct nam
         no_local.lean = saved_lean;
         no_local.enabled = saved_local;
     }
+    const rlm = @import("rlm.zig");
+    const saved_rlm = rlm.available;
+    defer rlm.available = saved_rlm;
     no_local.enabled = false;
     no_local.lean = true;
     try testing.expect(available());
+    rlm.available = true;
+    try testing.expectEqual(@as(usize, 0), catalogSpecs(true).len);
+    try testing.expectEqual(@as(usize, 0), catalogSpecs(false).len);
+    rlm.available = false;
     try testing.expectEqual(@as(usize, 1), catalogSpecs(true).len);
     try testing.expectEqual(@as(usize, 1), catalogSpecs(false).len);
     try testing.expectEqualStrings("fire_pipe", catalogSpecs(false)[0].name);

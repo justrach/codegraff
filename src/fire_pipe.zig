@@ -39,14 +39,14 @@ const Parsed = struct {
     dir: ?[]const u8,
 };
 
-fn isFireToolName(name: []const u8) bool {
+pub fn isFireToolName(name: []const u8) bool {
     for ([_][]const u8{ "fgrep", "ffd", "fdu", "fjq", "fawk" }) |allowed| {
         if (std.mem.eql(u8, name, allowed)) return true;
     }
     return false;
 }
 
-fn isValidGlobExt(ext: []const u8) bool {
+pub fn isValidGlobExt(ext: []const u8) bool {
     if (ext.len == 0 or ext.len > 32 or ext[0] == '-') return false;
     for (ext) |c| {
         if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_' and c != '-') return false;
@@ -56,7 +56,7 @@ fn isValidGlobExt(ext: []const u8) bool {
 
 const invalid_msg = "Pass stages as 1-8 {tool, args} objects using Fire tools (fgrep, ffd, fdu, fjq, fawk), 1-128 non-control arg strings per stage, optional glob_ext ([A-Za-z0-9._-], max 32 chars), and optional dir (requires glob_ext, max 512 chars).";
 
-fn isValidDir(dir: []const u8) bool {
+pub fn isValidDir(dir: []const u8) bool {
     if (dir.len == 0 or dir.len > 512 or dir[0] == '-') return false;
     for (dir) |c| if (std.ascii.isControl(c)) return false;
     return true;
@@ -148,7 +148,7 @@ pub fn readOnlyArgCheck(call: tools.ToolCall) ?bool {
     return has_external;
 }
 
-fn writeDisplayArg(w: *std.Io.Writer, arg: []const u8) !void {
+pub fn writeDisplayArg(w: *std.Io.Writer, arg: []const u8) !void {
     try w.writeByte(' ');
     const plain = for (arg) |c| {
         if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "-._/:=", c) == null) break false;
@@ -186,7 +186,7 @@ pub fn forPolicy(arena: Allocator, call: tools.ToolCall) !tools.ToolCall {
     return .{ .id = call.id, .name = "shell", .input = input };
 }
 
-fn toolBinary(a: Allocator, tool_name: []const u8) ![]const u8 {
+pub fn toolBinary(a: Allocator, tool_name: []const u8) ![]const u8 {
     const filename = if (windows) try std.mem.concat(a, u8, &.{ tool_name, ".exe" }) else tool_name;
     return std.fs.path.join(a, &.{ fire.directory().?, filename });
 }
@@ -203,7 +203,7 @@ fn tempBaseDir(env: ?*const std.process.Environ.Map) []const u8 {
     return if (windows) "C:\\Windows\\Temp" else "/tmp";
 }
 
-fn writeTempFile(a: Allocator, io: Io, env: ?*const std.process.Environ.Map, data: []const u8) ![]const u8 {
+pub fn writeTempFile(a: Allocator, io: Io, env: ?*const std.process.Environ.Map, data: []const u8) ![]const u8 {
     var nonce: [12]u8 = undefined;
     io.random(&nonce);
     const name = "graff-fpipe-".* ++ std.fmt.bytesToHex(nonce, .lower) ++ ".tmp".*;
@@ -218,7 +218,7 @@ fn writeTempFile(a: Allocator, io: Io, env: ?*const std.process.Environ.Map, dat
     return path;
 }
 
-fn discoverFiles(gpa: Allocator, a: Allocator, io: Io, cwd: ?[]const u8, ext: []const u8, dir: []const u8) !union(enum) { files: [][]const u8, err: tools.ToolOutput } {
+pub fn discoverFiles(gpa: Allocator, a: Allocator, io: Io, cwd: ?[]const u8, ext: []const u8, dir: []const u8) !union(enum) { files: [][]const u8, err: tools.ToolOutput } {
     const ffd_bin = try toolBinary(a, "ffd");
     const argv = [_][]const u8{ ffd_bin, "-e", ext, ".", dir };
     var opts = jobs.toolRunOptions(cwd);
@@ -246,7 +246,7 @@ fn discoverFiles(gpa: Allocator, a: Allocator, io: Io, cwd: ?[]const u8, ext: []
     return .{ .files = list.items };
 }
 
-fn isFgrepNoMatch(name: []const u8, run: jobs.CappedRun) bool {
+pub fn isFgrepNoMatch(name: []const u8, run: jobs.CappedRun) bool {
     return std.mem.eql(u8, name, "fgrep") and run.term == .exited and run.term.exited == 1 and
         !run.cancelled and !run.timed_out and run.stderr.len == 0 and !run.stderr_truncated;
 }

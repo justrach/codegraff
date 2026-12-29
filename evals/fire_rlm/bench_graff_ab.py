@@ -43,10 +43,18 @@ def parse_ndjson(stdout_text: str) -> dict[str, Any]:
     status = ""
     tool_counts: dict[str, int] = {}
     fire_pipe_errors = 0
+    rlm_fire_calls = 0
+    rlm_fire_errors = 0
     raw_tool_bytes = 0
     pending_tools: dict[str, tuple[str, Any]] = {}
     call_stack: list[tuple[str, Any]] = []
     error_samples: list[dict[str, Any]] = []
+
+    def is_rlm_fire(name: str, args: Any) -> bool:
+        if name != "rlm" or not isinstance(args, dict):
+            return False
+        code = str(args.get("code") or "")
+        return any(f"{fn}(" in code for fn in DIRECT_FIRE_TOOLS)
 
     for line in stdout_text.splitlines():
         line = line.strip()
@@ -65,6 +73,8 @@ def parse_ndjson(stdout_text: str) -> dict[str, Any]:
             args = ev.get("input")
             if args is None:
                 args = ev.get("args")
+            if is_rlm_fire(name, args):
+                rlm_fire_calls += 1
             cid = str(ev.get("call_id") or ev.get("id") or "")
             if cid:
                 pending_tools[cid] = (name, args)
@@ -87,6 +97,9 @@ def parse_ndjson(stdout_text: str) -> dict[str, Any]:
             if tname == "fire_pipe" and ev.get("is_error"):
                 fire_pipe_errors += 1
                 error_samples.append({"tool": tname, "args": targs, "error": out_s[:300]})
+            elif is_rlm_fire(tname, targs) and ev.get("is_error"):
+                rlm_fire_errors += 1
+                error_samples.append({"tool": "rlm_fire", "args": targs, "error": out_s[:300]})
         elif etype == "result":
             final_result = str(ev.get("result") or "")
             usage = ev.get("usage") or {}
@@ -100,7 +113,7 @@ def parse_ndjson(stdout_text: str) -> dict[str, Any]:
     cached_tok = int(usage.get("cached_input_tokens") or 0)
     out_tok = int(usage.get("output_tokens") or 0)
     fire_pipe_calls = tool_counts.get("fire_pipe", 0)
-    fire_tool_calls = sum(tool_counts.get(nm, 0) for nm in DIRECT_FIRE_TOOLS)
+    fire_tool_calls = sum(tool_counts.get(nm, 0) for nm in DIRECT_FIRE_TOOLS) + rlm_fire_calls
     shell_calls = tool_counts.get("shell", 0) + tool_counts.get("bash", 0)
     return {
         "answer": answer,
@@ -118,6 +131,8 @@ def parse_ndjson(stdout_text: str) -> dict[str, Any]:
         "fire_pipe_calls": fire_pipe_calls,
         "fire_tool_calls": fire_tool_calls,
         "fire_pipe_errors": fire_pipe_errors,
+        "rlm_fire_calls": rlm_fire_calls,
+        "rlm_fire_errors": rlm_fire_errors,
         "shell_calls": shell_calls,
         "raw_tool_bytes": raw_tool_bytes,
         "error_samples": error_samples,
@@ -198,6 +213,8 @@ def run_one(
         "fire_pipe_calls": parsed["fire_pipe_calls"],
         "fire_tool_calls": parsed["fire_tool_calls"],
         "fire_pipe_errors": parsed["fire_pipe_errors"],
+        "rlm_fire_calls": parsed["rlm_fire_calls"],
+        "rlm_fire_errors": parsed["rlm_fire_errors"],
         "shell_calls": parsed["shell_calls"],
         "tool_counts": parsed["tool_counts"],
         "error_samples": parsed["error_samples"],
@@ -219,6 +236,8 @@ def agg(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "fire_pipe_calls": sum(r["fire_pipe_calls"] for r in rows),
         "fire_tool_calls": sum(r["fire_tool_calls"] for r in rows),
         "fire_pipe_errors": sum(r["fire_pipe_errors"] for r in rows),
+        "rlm_fire_calls": sum(r["rlm_fire_calls"] for r in rows),
+        "rlm_fire_errors": sum(r["rlm_fire_errors"] for r in rows),
         "shell_calls": sum(r["shell_calls"] for r in rows),
     }
 
@@ -231,14 +250,14 @@ def print_summary(model: str, arm: str, split: str, rows: list[dict[str, Any]], 
         f"[{model} | {arm:7s} | {split:7s}] "
         f"all={all_s['pass']}/{all_s['n']} tok={all_s['total_tokens']:,} uncached={all_s['uncached_tokens']:,} "
         f"raw={all_s['raw_tool_bytes']:,}B calls={all_s['model_calls']} avg={all_s['avg_s']:.1f}s "
-        f"fpipe={all_s['fire_pipe_calls']}(err={all_s['fire_pipe_errors']}) ftools={all_s['fire_tool_calls']} sh={all_s['shell_calls']}"
+        f"fpipe={all_s['fire_pipe_calls']}(err={all_s['fire_pipe_errors']}) rlm_f={all_s['rlm_fire_calls']}(err={all_s['rlm_fire_errors']}) ftools={all_s['fire_tool_calls']} sh={all_s['shell_calls']}"
     )
     if file_rows and len(file_rows) != len(rows):
         print(
             f"  5-file-domains: "
             f"pass={files_s['pass']}/{files_s['n']} tok={files_s['total_tokens']:,} uncached={files_s['uncached_tokens']:,} "
             f"raw={files_s['raw_tool_bytes']:,}B calls={files_s['model_calls']} avg={files_s['avg_s']:.1f}s "
-            f"fpipe={files_s['fire_pipe_calls']}(err={files_s['fire_pipe_errors']}) ftools={files_s['fire_tool_calls']} sh={files_s['shell_calls']}"
+            f"fpipe={files_s['fire_pipe_calls']}(err={files_s['fire_pipe_errors']}) rlm_f={files_s['rlm_fire_calls']}(err={files_s['rlm_fire_errors']}) ftools={files_s['fire_tool_calls']} sh={files_s['shell_calls']}"
         )
     if dump_errors:
         for r in rows:

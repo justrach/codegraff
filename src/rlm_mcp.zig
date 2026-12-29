@@ -42,6 +42,7 @@ pub fn codeModeParts(name: []const u8) ?struct { server: []const u8, tool: []con
 /// Catalog natives stay native even when an MCP short name collides (#1016).
 pub fn isNativeHost(name: []const u8) bool {
     if (@import("shell_tool.zig").isFamily(name)) return true;
+    if (@import("fire_call.zig").isTool(name)) return true;
     const names = [_][]const u8{
         "read_file",         "edit_file",       "write_file",
         "codedb",            "webfetch",        "sleep_ms",

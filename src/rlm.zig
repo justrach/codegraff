@@ -34,6 +34,12 @@ pub const lean_tool_desc = routing_hint ++ "Batch read_file/codedb; bind arrays 
 pub const tool_schema =
     \\{"type": "object", "properties": {"code": {"type": "string", "description": "Call-only script, not Python. One statement per line: name = read_file(\"path\") / codedb(\"command\") / bash(\"cmd\") / sleep_ms(ms) / llm_query(\"prompt\") / subagent(\"task\") / loaded mcp__server__tool() or tools.server.tool(); write_file(\"path\", name) saves a bound result; each(arr, tool[, field]) calls tool per item; len(x) and project(x, field) slim it; name = [..] / {..} / \"text\" binds a literal; print(name, ...) is the result. Arguments are string, number, boolean or JSON array/object literals, or bound names. Assignments persist across rlm calls."}}, "required": ["code"]}
 ;
+const fire_routing_hint = "Prefer one RLM call for multi-file search, log/JSON/CSV/TSV filtering & aggregation (fgrep/ffd/fdu/fjq/fawk), independent reads, and JSON row counts. Use shell for builds, tests, git, and complex Python. ";
+const fire_tool_desc = fire_routing_hint ++ "Call-only, not Python: name = tool(args). Pipe binds into fgrep/fjq/fawk via arg 0 (or glob_ext=, dir=). Leading reads overlap; others run in order and stop on error/cancel/pending. Binds persist. subagent() is sidecar-only, not critical-path. MCP after load_tool_schemas." ++ repair_example;
+const fire_lean_tool_desc = fire_routing_hint ++ "Batch read_file/codedb and Fire fgrep/ffd/fdu/fjq/fawk (pipe binds as arg 0 or glob_ext=, dir=); len/project, then print(). print(read_file(\"p\")) returns the file. Leading reads overlap; others run in order. Binds persist. Loaded MCP after load_tool_schemas." ++ repair_example;
+const fire_tool_schema =
+    \\{"type": "object", "properties": {"code": {"type": "string", "description": "Call-only script, not Python. One statement per line: name = read_file(\"path\") / codedb(\"command\") / bash(\"cmd\") / sleep_ms(ms) / llm_query(\"prompt\") / subagent(\"task\") / loaded mcp__server__tool(); fgrep([bind,] args...[, glob_ext=\"ext\", dir=\"sub\"]) / fjq([bind,] ...) / fawk([bind,] ...) / ffd(...) / fdu(...) run bundled Fire tools off-context (arg 0 bound name pipes on stdin, e.g. r = fgrep(\"-h\", \"err\", glob_ext=\"jsonl\")\no = fjq(r, \"-s\", \"length\")\nprint(o)); each(arr, tool[, field]), len(x), project(x, field), literals, write_file(\"p\", name), print(name, ...). Assignments persist."}}, "required": ["code"]}
+;
 
 /// Process-global: on by default. `--old` / `--no-rlm` turn it off; `--rlm`
 /// turns it on. Never flipped mid-session. Keep in sync with
@@ -75,7 +81,13 @@ pub fn maybeAppend(comptime Spec: type, arena: Allocator, specs: []const Spec) !
     for (specs) |s| if (std.mem.eql(u8, s.name, tool_name)) return specs;
     const buf = try arena.alloc(Spec, specs.len + 1);
     @memcpy(buf[0..specs.len], specs);
-    buf[specs.len] = .{ .name = tool_name, .desc = if (no_local_tools.lean) lean_tool_desc else tool_desc, .schema = tool_schema };
+    const has_fire = @import("fire_call.zig").available();
+    const desc = if (has_fire)
+        (if (no_local_tools.lean) fire_lean_tool_desc else fire_tool_desc)
+    else
+        (if (no_local_tools.lean) lean_tool_desc else tool_desc);
+    const sch = if (has_fire) fire_tool_schema else tool_schema;
+    buf[specs.len] = .{ .name = tool_name, .desc = desc, .schema = sch };
     return buf;
 }
 
@@ -333,6 +345,11 @@ fn evalStmt(
         .miss => {},
         .ok => return null,
         .fail => |e| return .{ .text = e, .is_error = true },
+    }
+    switch (try @import("rlm_fire.zig").evalStmt(ctx, arena, stmt, binds, bind_out, printed)) {
+        .miss => {},
+        .ok => return null,
+        .fail => |e| return e,
     }
     const call = try spec_ptc.extractChecked(arena, stmt, binds, evidence);
     if (call) |c| {
