@@ -3,7 +3,18 @@
 //! digits, long units and fenced blocks break the evidence chain.
 const std = @import("std");
 
+/// Repetition thresholds. Visible prose stops after a short run (12 units,
+/// 192 repeated bytes); reasoning models repeat short sentences far more
+/// often while deliberating, so their detector runs with looser limits.
+pub const Limits = struct {
+    streak: usize = 12,
+    repeated_bytes: usize = 192,
+};
+
+pub const reasoning_limits: Limits = .{ .streak = 24, .repeated_bytes = 512 };
+
 pub const Detector = struct {
+    limits: Limits = .{},
     unit: [256]u8 = undefined,
     len: usize = 0,
     overflow: bool = false,
@@ -78,7 +89,7 @@ pub const Detector = struct {
                 self.streak[p] = 0;
                 self.repeated_bytes[p] = 0;
             }
-            if (self.streak[p] >= 12 and self.repeated_bytes[p] >= 192) self.stopped = true;
+            if (self.streak[p] >= self.limits.streak and self.repeated_bytes[p] >= self.limits.repeated_bytes) self.stopped = true;
         }
         self.hashes[self.count % 4] = hash;
         self.count += 1;
@@ -168,4 +179,18 @@ test "model loop oversized input never grows detector state" {
     try std.testing.expectEqual(@as(usize, 256), d.len);
     _ = d.feed(repeat("\nI will wait for your reply.\n", 30));
     try std.testing.expect(d.stopped);
+}
+
+test "reasoning limits tolerate deliberative repeats that visible prose stops" {
+    const line = "Need check the canvas tool first.\n";
+    var prose_d: Detector = .{};
+    for (0..13) |_| _ = prose_d.feed(line);
+    try std.testing.expect(prose_d.stopped);
+    // Reasoning tolerates 20 repeats of a deliberative sentence...
+    var r: Detector = .{ .limits = reasoning_limits };
+    for (0..20) |_| _ = r.feed(line);
+    try std.testing.expect(!r.stopped);
+    // ...but still stops a genuinely stuck reasoner.
+    for (0..40) |_| _ = r.feed(line);
+    try std.testing.expect(r.stopped);
 }
