@@ -39,8 +39,8 @@ pub const rows = [_]ModelPrice{
     .{ .name = "muse-spark-1.2-contributor", .in = 0.1, .out = 0.2, .cache = 0.002, .cache_write_multiplier = 1 },
     .{ .name = "muse-spark-1.3", .in = 1.25, .out = 4.25, .cache = 0.15, .cache_write_multiplier = 1 },
     .{ .name = "muse-spark-1.3-contributor", .in = 0.1, .out = 0.2, .cache = 0.002, .cache_write_multiplier = 1 },
-    .{ .name = "nib-0.1", .in = 0.33, .out = 1.1, .cache = 0.033, .cache_write_multiplier = 1 },
-    .{ .name = "nib-small-0.1", .in = 0.165, .out = 0.55, .cache = 0.0165, .cache_write_multiplier = 1 },
+    .{ .name = "nib-0.1", .in = 0.375, .out = 1.25, .cache = 0.0375, .cache_write_multiplier = 1 },
+    .{ .name = "nib-small-0.1", .in = 0.1875, .out = 0.625, .cache = 0.01875, .cache_write_multiplier = 1 },
     .{ .name = "qwen-3.8-27b", .in = 0.99, .out = 1.49, .cache = 0.99, .cache_write_multiplier = 1 },
 };
 pub fn find(model: []const u8) ?ModelPrice {

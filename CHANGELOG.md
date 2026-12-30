@@ -10,6 +10,17 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.129
+
+### Built-in Codegraff gateway catalog
+
+- Add `nib-0.1` (`$0.375 / $1.25 / $0.0375` per 1M tokens) and `nib-small-0.1`
+  (`$0.1875 / $0.625 / $0.01875` per 1M tokens) to the built-in `codegraff`
+  gateway catalog with 262,144-token context windows, reasoning enabled, and
+  Chat Completions routing (text-only).
+- Refresh generated TypeScript and Python SDK outputs and the edge-worker
+  model list (`152` → `154` models).
+
 ## v0.302.74.128
 
 ### Fire-RLM eval runtime

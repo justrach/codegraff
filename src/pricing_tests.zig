@@ -477,8 +477,8 @@ test "pricing gateway includes nib-0.1 and nib-small-0.1 with 262k context, reas
     const vision = @import("vision.zig");
     const gw = @import("provider_codegraff.zig");
     const cases = [_]struct { name: []const u8, in: f64, out: f64, cache: f64 }{
-        .{ .name = "nib-0.1", .in = 0.33, .out = 1.1, .cache = 0.033 },
-        .{ .name = "nib-small-0.1", .in = 0.165, .out = 0.55, .cache = 0.0165 },
+        .{ .name = "nib-0.1", .in = 0.375, .out = 1.25, .cache = 0.0375 },
+        .{ .name = "nib-small-0.1", .in = 0.1875, .out = 0.625, .cache = 0.01875 },
     };
     for (cases) |c| {
         try std.testing.expect(pricing.providerModelInTable("codegraff", c.name));

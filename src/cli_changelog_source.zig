@@ -2,6 +2,8 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.129
+    \\  • Add nib-0.1 and nib-small-0.1 to the built-in Codegraff gateway catalog with 262k context, reasoning support, gateway rates ($0.375/$1.25/$0.0375 and $0.1875/$0.625/$0.01875 per 1M), and refreshed SDK outputs.
     \\0.302.74.127
     \\  • Run bundled Fire utilities (fgrep, ffd, fdu, fjq, fawk) natively inside rlm with zero extra top-level schemas, stdin variable piping, multi-extension glob_ext/dir scoping, and fire_pipe fallback under --no-rlm/--old; install and update firelang and codedb via install scripts and graff update.
     \\  • Fix rlm len() line counts, ffd/fgrep arg handling, mixed positional+keyword args, Python booleans, and speculated read_file ownership. Exclude .graff state dirs on macOS, reap MCP/web_qa process groups, and refresh SDKs.
