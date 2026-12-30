@@ -10,6 +10,16 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.128
+
+### Fire-RLM eval runtime
+
+- Parse DeepSeek DSML invoke/parameter tool-call markup from `message.content`
+  in `evals/fire_rlm/runtime.py`, so the offline Fire-RLM hill-climb harness
+  scores gateway DeepSeek models instead of grading raw markup. Held-out
+  hill-climb improves from vanilla 3/6 to Fire `c10_best` 6/6 at far fewer
+  tokens.
+
 ## v0.302.74.127
 
 ### Native Fire tools inside RLM and Fire kit updates

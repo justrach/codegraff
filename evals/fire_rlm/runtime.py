@@ -97,6 +97,9 @@ def trim_lines(text: str, cap: int) -> str:
     return "\n".join(out) + ("\n" if out else "")
 
 
+from dsml import parse_dsml_tool_calls
+
+
 def call_llm(
     api_key: str,
     messages: list[dict[str, Any]],
@@ -491,6 +494,13 @@ def _run_loop(
         m.root_r += u["r"]
         m.turns += 1
         tcalls = msg.get("tool_calls") or []
+        if not tcalls and not force_final:
+            parsed_dsml = parse_dsml_tool_calls(msg.get("content") or "", start_id=m.tool_calls)
+            if parsed_dsml:
+                tcalls = parsed_dsml
+                msg = dict(msg)
+                msg["tool_calls"] = parsed_dsml
+                msg["content"] = ""
         if not tcalls or force_final:
             m.answer = (msg.get("content") or "").strip()
             break
