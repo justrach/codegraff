@@ -468,3 +468,28 @@ test "pricing Astra resolves using only a gateway credential" {
     try std.testing.expectEqual(@as(u64, 1_050_000), resolved.context);
     try std.testing.expectEqual(@import("cost_classification.zig").Billing.priced, @import("cost_classification.zig").forProvider(resolved));
 }
+
+test "pricing gateway includes nib-0.1 and nib-small-0.1 with 262k context, reasoning, and rates" {
+    const previous = pricing.active_model_table;
+    defer pricing.active_model_table = previous;
+    pricing.active_model_table = &pricing.model_table;
+
+    const vision = @import("vision.zig");
+    const gw = @import("provider_codegraff.zig");
+    const cases = [_]struct { name: []const u8, in: f64, out: f64, cache: f64 }{
+        .{ .name = "nib-0.1", .in = 0.33, .out = 1.1, .cache = 0.033 },
+        .{ .name = "nib-small-0.1", .in = 0.165, .out = 0.55, .cache = 0.0165 },
+    };
+    for (cases) |c| {
+        try std.testing.expect(pricing.providerModelInTable("codegraff", c.name));
+        try std.testing.expectEqual(@as(u64, 262_144), pricing.contextFor("codegraff", c.name));
+        try std.testing.expect(pricing.modelInfoFor("codegraff", c.name).?.supports_reasoning);
+        const p = pricing.priceForProvider("codegraff", c.name).?;
+        try std.testing.expectApproxEqAbs(c.in, p.in, 1e-9);
+        try std.testing.expectApproxEqAbs(c.out, p.out, 1e-9);
+        try std.testing.expectApproxEqAbs(c.cache, p.cache, 1e-9);
+        try std.testing.expect(!vision.visionModel(c.name));
+        try std.testing.expect(!gw.usesResponses("codegraff", c.name));
+        try std.testing.expect(!gw.usesMessages("codegraff", c.name));
+    }
+}

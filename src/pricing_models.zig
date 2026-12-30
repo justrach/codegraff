@@ -157,6 +157,8 @@ pub const rows = [_]ModelInfo{
     .{ .provider = "codegraff", .name = "mimo-v2.6-flash", .context = 1_048_576 },
     .{ .provider = "codegraff", .name = "mimo-v2.5", .context = 128_000 },
     .{ .provider = "codegraff", .name = "mimo-v2.5-pro", .context = 128_000 },
+    .{ .provider = "codegraff", .name = "nib-0.1", .context = 262_144, .supports_reasoning = true },
+    .{ .provider = "codegraff", .name = "nib-small-0.1", .context = 262_144, .supports_reasoning = true },
     // Kimi Code offline fallback. Authenticated startup replaces this slice
     // from /coding/v1/models; K3.1 Pro and K3 are the current generations while
     // the compatibility aliases keep their advertised window.
