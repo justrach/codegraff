@@ -159,6 +159,60 @@ test "#1756: quota and access-denied faults preserve cap markers and structured 
     try testing.expectEqualStrings("access_denied", denied.last_api_error_detail.?.kind);
 }
 
+test "Coding Plan 403: the streaming request stops after one POST and offers interactive sign-in" {
+    const fixture = @import("http_client_integration_tests.zig");
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var client: std.http.Client = .{ .allocator = testing.allocator, .io = io };
+    defer client.deinit();
+    var address = try Io.net.IpAddress.parseLiteral("127.0.0.1:0");
+    var server = try Io.net.IpAddress.listen(&address, io, .{});
+    defer server.deinit(io);
+    const replies = [_]fixture.Reply{
+        .{ .status = "403 Forbidden", .body =
+        \\{"error":{"type":"permission_error","code":"coding_plan_client_required","message":"no credits spent; private detail"}}
+        },
+        .{ .body = fixture.chat_body },
+    };
+    var accepted: std.atomic.Value(usize) = .init(0);
+    var task = io.async(fixture.serveReplies, .{ io, &server, @as([]const fixture.Reply, &replies), &accepted });
+    defer task.await(io);
+    defer fixture.releaseAccept(io, &server);
+    var agent = makeTestAgent(arena.allocator(), null, "codegraff", "test");
+    agent.client = &client;
+    agent.provider.source = .environment;
+    agent.provider.url = try std.fmt.allocPrint(arena.allocator(), "http://127.0.0.1:{d}/v1/chat/completions", .{server.socket.address.getPort()});
+    try testing.expectError(error.ProviderAccessDenied, agent.request(null));
+    try testing.expectEqual(@as(usize, 1), accepted.load(.acquire));
+    const detail = agent.last_api_error_detail.?;
+    try testing.expectEqualStrings("coding_plan_client_required", detail.code.?);
+    try testing.expectEqualStrings("access_denied", detail.kind);
+    try testing.expectEqualStrings("gateway", detail.attribution);
+    try testing.expectEqual(@as(u16, 403), detail.http_status.?);
+    try testing.expect(agent.last_api_reauth == null);
+    const text = agent.last_api_error.?;
+    for ([_][]const u8{ "graff login", "CODEGRAFF_API_KEY", "No credits were spent", "Settings → Accounts" }) |needle|
+        try testing.expect(std.mem.indexOf(u8, text, needle) != null);
+    try testing.expect(std.mem.indexOf(u8, text, "private detail") == null);
+    try testing.expect(!@import("providers.zig").failoverEligible(agent.provider.id, text));
+    try testing.expect(!headless_result.classify(error.ProviderAccessDenied, text).retryable);
+}
+
+test "Coding Plan in-band denial takes precedence over quota and auth wording only on CodeGraff" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var agent = makeTestAgent(arena.allocator(), null, "codegraff", "test");
+    agent.provider.source = .login;
+    var refreshed = false;
+    try testing.expectError(error.ProviderAccessDenied, quota.handle(&agent, "authentication_error", "coding_plan_client_required", "No credits spent", &refreshed));
+    try testing.expect(!refreshed and agent.last_api_reauth == null);
+    try testing.expect(std.mem.indexOf(u8, agent.last_api_error.?, "graff login") != null);
+    agent.provider.id = "openai";
+    try testing.expectError(error.ProviderAccessDenied, quota.handle(&agent, "permission_error", "coding_plan_client_required", "", &refreshed));
+    try testing.expect(std.mem.indexOf(u8, agent.last_api_error.?, "graff login") == null);
+}
+
 test "organization billing: a CodeGraff 402 offers an explicit browser choice without retrying or requesting reauth" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

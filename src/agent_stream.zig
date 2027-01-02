@@ -167,6 +167,8 @@ pub fn postStreamWithClient(self: *Agent, client: *std.http.Client, body: []cons
     @import("plan_usage_live.zig").noteHttpResponse(client.io, self.provider.id, self.provider.model, status_code, response);
     if (@import("agent_request_quota.zig").httpError(status_code)) |err| {
         if (req.connection) |conn| conn.closing = true;
+        if (status_code == 403 and std.mem.eql(u8, provider.id, "codegraff"))
+            return @import("provider_codegraff.zig").forbidden(self.io, gpa, .{ .h1 = response });
         return err;
     }
     if (status_code == 429 or status_code >= 500) {

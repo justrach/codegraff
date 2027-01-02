@@ -188,6 +188,8 @@ pub fn nextFallbackProvider(keys: Keys, after_id: []const u8, tried: []const []c
 /// it as failover-eligible silently swapped their chosen model for some other
 /// provider's default.
 pub fn failoverEligible(provider_id: []const u8, detail: []const u8) bool {
+    // A Coding Plan refusal requires an explicit sign-in, never a paid fallback.
+    if (std.mem.eql(u8, provider_id, "codegraff") and std.mem.indexOf(u8, detail, @import("provider_codegraff.zig").plan_client_code) != null) return false;
     const needles = [_][]const u8{
         "unauthorized",
         "authentication_error",

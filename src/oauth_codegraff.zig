@@ -24,7 +24,10 @@ fn httpJsonPost(io: Io, gpa: Allocator, arena: Allocator, url: []const u8, body:
         .method = .POST,
         .payload = body,
         .response_writer = &aw.writer,
-        .headers = .{ .content_type = .{ .override = "application/json" } },
+        .headers = .{
+            .content_type = .{ .override = "application/json" },
+            .user_agent = .{ .override = @import("client_tags.zig").user_agent },
+        },
     });
     const value = try std.json.parseFromSliceLeaky(Value, arena, aw.writer.buffered(), .{ .allocate = .alloc_always });
     if (value != .object) return error.BadOAuthResponse;

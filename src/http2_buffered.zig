@@ -5,6 +5,12 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const h2 = @import("http_zig");
 const pool = @import("http2_pool.zig");
+const graff_agent = @import("client_tags.zig").user_agent;
+
+// Catalog requests can redirect. Recheck each hop; never tag another origin.
+fn gateway(url: []const u8) bool {
+    return std.mem.startsWith(u8, url, @import("main.zig").codegraff_device_base ++ "/");
+}
 
 pub const max_body = 64 * 1024;
 pub const Response = struct { status: u16, body: []u8 };
@@ -98,11 +104,20 @@ const Exchange = struct {
             .{ .name = "accept", .value = "application/json" },
             .{ .name = "authorization", .value = self.bearer },
         };
-        var catalog_headers: [4]h2.Header = undefined;
+        var headers: [5]h2.Header = undefined;
         var names: [4][64]u8 = undefined;
         for (self.headers, 0..) |header, i| {
-            if (i >= catalog_headers.len or header.name.len > names[i].len) return error.InvalidHeader;
-            catalog_headers[i] = .{ .name = std.ascii.lowerString(&names[i], header.name), .value = header.value };
+            if (i >= names.len or header.name.len > names[i].len) return error.InvalidHeader;
+            headers[i] = .{ .name = std.ascii.lowerString(&names[i], header.name), .value = header.value };
+        }
+        var count = self.headers.len;
+        if (self.method == .post) {
+            @memcpy(headers[0..post_headers.len], &post_headers);
+            count = post_headers.len;
+        }
+        if (gateway(self.url)) {
+            headers[count] = .{ .name = "user-agent", .value = graff_agent };
+            count += 1;
         }
         var fresh_only = false;
         while (true) {
@@ -129,7 +144,7 @@ const Exchange = struct {
                 .scheme = "https",
                 .authority = authority(self.url),
                 .path = origin.path,
-                .extra = if (self.method == .post) &post_headers else catalog_headers[0..self.headers.len],
+                .extra = headers[0..count],
                 .body = self.body,
             }) catch |raw_err| {
                 const err = tap.refineError(raw_err);
@@ -184,6 +199,7 @@ const Exchange = struct {
         if (self.method == .get) {
             var req = try self.client.request(.GET, try std.Uri.parse(self.url), .{
                 .redirect_behavior = .unhandled,
+                .headers = .{ .user_agent = if (gateway(self.url)) .{ .override = graff_agent } else .default },
                 .extra_headers = self.headers,
             });
             defer req.deinit();
@@ -209,6 +225,7 @@ const Exchange = struct {
             .headers = .{
                 .content_type = .{ .override = "application/json" },
                 .authorization = .{ .override = self.bearer },
+                .user_agent = if (gateway(self.url)) .{ .override = graff_agent } else .default,
             },
         });
         defer req.deinit();

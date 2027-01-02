@@ -22,6 +22,9 @@ pub fn handshakeHeaders(io: Io, provider: Provider, bearer: []const u8, conv: []
         hdrs[4] = .{ .name = "originator", .value = "codex_cli_rs" };
         hdrs[5] = .{ .name = "User-Agent", .value = "codex_cli_rs/0.1 (graff)" };
         hn = 6;
+    } else if (std.mem.eql(u8, provider.id, "codegraff")) {
+        hdrs[1] = .{ .name = "User-Agent", .value = @import("client_tags.zig").user_agent };
+        hn = 2;
     } else if (http_headers.wantsSessionIdHeader(provider.id)) {
         hdrs[1] = .{ .name = "session_id", .value = conv };
         hn = 2;
@@ -50,6 +53,15 @@ test "chatgpt-new WS handshake sends session_id only; codex keeps the full set" 
     for (names, c) |want, got| try std.testing.expectEqualStrings(want, got.name);
     try std.testing.expectEqualStrings("conv-1", c[1].value);
     try std.testing.expectEqualStrings("acct", c[2].value);
+}
+
+test "CodeGraff WS handshake uses the same versioned User-Agent as HTTP" {
+    var hdrs: [7]ws.Header = undefined;
+    const p: Provider = .{ .id = "codegraff", .kind = .responses, .auth = .bearer, .url = "", .api_key = "k", .model = "gpt-5.6", .context = 272_000 };
+    const h = handshakeHeaders(std.testing.io, p, "Bearer k", "conv", &hdrs);
+    try std.testing.expectEqualStrings("User-Agent", h[1].name);
+    try std.testing.expectEqualStrings("graff/" ++ @import("build_options").version, h[1].value);
+    try std.testing.expectEqualStrings(http_headers.userAgent(p).override, h[1].value);
 }
 
 test "xAI WS handshake keeps the grok pair; openai sends Authorization only" {

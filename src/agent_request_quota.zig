@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const util = @import("util.zig");
+const gateway = @import("provider_codegraff.zig");
 
 /// #opencode-parity: a 429 body naming a billing/quota cap (OpenAI insufficient_quota,
 /// "exceeded your current quota", "quota exceeded") — a usage limit a retry can't
@@ -100,6 +101,7 @@ pub fn transportCode(err: anyerror) ?[]const u8 {
         error.ProviderQuotaExceeded => "402",
         error.ProviderAuthenticationFailed => "401",
         error.ProviderAccessDenied => "403",
+        error.CodingPlanClientRequired => gateway.plan_client_code,
         else => null,
     };
 }
@@ -133,7 +135,9 @@ pub fn handle(self: *@import("agent.zig").Agent, etype: []const u8, code: ?[]con
     // A retry, handoff or unrelated rejection must not retain a prior action.
     self.last_api_reauth = null;
     self.last_api_error_detail = null;
-    const fault = faultOf(self, etype, code, msg) orelse return false;
+    // The gateway may explicitly say "no credits spent". That is not a cap.
+    const plan_denied = gateway.planClientRequired(self.provider.id, etype, code, msg);
+    const fault = if (plan_denied) Fault.access_denied else faultOf(self, etype, code, msg) orelse return false;
     const policy = @import("agent_request_policy.zig");
     const allow_resend = !@import("http.zig").RetryPlan.no_model_resends;
     if (allow_resend and fault == .quota and stepDownSeparateQuotaPool(self)) {
@@ -186,9 +190,10 @@ pub fn handle(self: *@import("agent.zig").Agent, etype: []const u8, code: ?[]con
         .access_denied => blk: {
             const f = copy.format(self.arena, .{
                 .provider = self.provider,
-                .etype = if (eff_etype.len > 0) eff_etype else "permission_error",
-                .code = eff_code orelse "403",
-                .message = eff_msg,
+                .etype = if (!plan_denied and eff_etype.len > 0) eff_etype else "permission_error",
+                .code = if (plan_denied) gateway.plan_client_code else eff_code orelse "403",
+                .http_status = if (plan_denied) 403 else null,
+                .message = if (plan_denied) "" else eff_msg,
                 .request_id = eff_rid,
                 .redact_urls = true,
             }) catch break :blk "provider access denied: check account permissions or route eligibility";
