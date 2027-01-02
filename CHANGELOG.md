@@ -10,6 +10,19 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.131
+
+### Coding Plan sign-in and versioned gateway requests
+
+- Coding Plan requests now require interactive sign-in: the CLI treats the
+  gateway's 403 `coding_plan_client_required` as a terminal access denial, so
+  Graff stops after one request, never retries or falls back to another
+  provider, explains that no credits were spent, and points to `graff login`
+  or CodeGraff app sign-in (#2078).
+- Send the versioned `User-Agent: graff/<version>` on gateway WebSocket,
+  catalog, auxiliary, and device-login requests so the gateway identifies Graff
+  as a first-party client (#2078).
+
 ## v0.302.74.130
 
 ### Nib guidance, isolated hill-climb runs, and fixes

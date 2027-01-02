@@ -2,6 +2,9 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.131
+    \\  • Treat 403 coding_plan_client_required as a terminal Coding Plan refusal: Coding Plan requests now require interactive sign-in, stop after one request with no retry or provider fallback, explain no credits were spent, and point to graff login or CodeGraff app sign-in (#2078).
+    \\  • Send the versioned User-Agent (graff/<version>) on gateway WebSocket, catalog, auxiliary, and device-login requests (#2078).
     \\0.302.74.130
     \\  • Add request-scoped Nib working guidance, default low effort, xhigh clamping, and lean -p prose handling for nib-0.1 and nib-small-0.1 (#2076).
     \\  • Add graff climb, ACP graff/climb, and @codegraff/sdk/climb for isolated multi-agent hill-climb runs, clean-base held-out verification, resumable budgets, headless replay, and redacted publish-gated export previews (#2075).
