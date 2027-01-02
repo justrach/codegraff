@@ -457,3 +457,50 @@ test "boot prewarm: an unresolved-key run never reaches the start" {
     const hook = std.mem.indexOf(u8, src, "@import(\"boot_prewarm.zig\").startAfterWorkspace(") orelse return error.TestExpectedHook;
     try testing.expect(guarded < hook);
 }
+
+test "boot prewarm: skipped prewarm with GRAFF_MCP_PROBE=0 stays bounded and honors env (#2062)" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("GRAFF_MCP_PROBE", "0");
+    try env.put(budget_env, "80");
+
+    try testing.expect(!bp.wantsCompanion(.{ .oneshot_prompt = "hi", .lean_flag = true }, &env));
+
+    var reg = @import("mcp_boot.zig").emptyConfigured(testing.allocator, testing.io, "", &env);
+    defer reg.deinit();
+    try testing.expect(!reg.stdio_probe);
+
+    const silent_argv = [_][]const u8{ "-c", "sleep 30" };
+    const t0 = Io.Timestamp.now(testing.io, .awake);
+    const adopted = try @import("companion_boot.zig").connectBounded(testing.io, &reg, "codedbpro", "/bin/sh", &silent_argv, budgetMs(&env));
+    const ms = t0.untilNow(testing.io, .awake).toMilliseconds();
+    defer _ = stopAtExit(testing.io);
+    try testing.expectEqual(bp.Adopted.late, adopted);
+    try testing.expect(ms < 500);
+    try testing.expectEqual(@as(usize, 0), serverCount(&reg));
+    try testing.expectEqual(bp.LateOutcome.stopped, stopAtExit(testing.io));
+}
+
+test "boot prewarm: mismatched prewarm is discarded and replacement stays bounded (#2062)" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("GRAFF_MCP_PROBE", "0");
+    try env.put(budget_env, "80");
+
+    var reg = @import("mcp_boot.zig").emptyConfigured(testing.allocator, testing.io, "", &env);
+    defer reg.deinit();
+    try testing.expect(!reg.stdio_probe);
+
+    const silent_argv = [_][]const u8{ "-c", "sleep 30" };
+    // Prewarm started with stdio_probe=true while reg has stdio_probe=false.
+    startWithin(testing.io, testing.allocator, fixtureSpec("codedbpro", &fixture_argv), 1_200);
+    const t0 = Io.Timestamp.now(testing.io, .awake);
+    const adopted = try @import("companion_boot.zig").connectBounded(testing.io, &reg, "codedbpro", "/bin/sh", &silent_argv, budgetMs(&env));
+    const ms = t0.untilNow(testing.io, .awake).toMilliseconds();
+    try testing.expectEqual(bp.Adopted.late, adopted);
+    try testing.expect(ms < 500);
+    try testing.expectEqual(@as(usize, 0), serverCount(&reg));
+    try testing.expectEqual(bp.LateOutcome.stopped, stopAtExit(testing.io));
+}

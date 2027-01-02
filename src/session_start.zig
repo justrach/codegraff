@@ -543,10 +543,10 @@ pub fn initRegistryConsent(io: Io, gpa: Allocator, arena: Allocator, out: *Io.Wr
         sink.emit(io, .{ .session_notice = .{ .text = try std.fmt.allocPrint(arena, "[mcp] init failed: {t} — continuing without MCP", .{err}) } });
         if (telemetry.g_telem) |t| t.errorEvent("mcp", @errorName(err));
         break :inner null;
-    }) orelse mcp.Registry.emptyWithOAuthHome(gpa, io, home)) else outer: {
+    }) orelse mcp_boot.emptyConfigured(gpa, io, home, environ_map)) else outer: {
         if (mcp_count > 0 and !quiet)
             sink.emit(io, dimNotice(try std.fmt.allocPrint(arena, "skipped {d} MCP server(s) — /mcp trust to connect them now (or re-run with --yolo)", .{mcp_count})));
-        break :outer mcp.Registry.emptyWithOAuthHome(gpa, io, home);
+        break :outer mcp_boot.emptyConfigured(gpa, io, home, environ_map);
     };
     // Set on every path, not just `init`'s: `/mcp trust` has to find the global
     // file precisely when consent was declined and no `init` ever ran. `arena`

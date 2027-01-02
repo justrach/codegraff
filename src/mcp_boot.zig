@@ -69,20 +69,21 @@ pub fn init(gpa: Allocator, io: Io, config_path: []const u8, global_path: ?[]con
     return initWithMerged(gpa, io, config_path, global_path, home, show_diagnostics, environ_map, defer_join, null);
 }
 
+/// Apply MCP probe, lazy-start, and handshake timeout env settings (#2062).
+pub fn applyEnvSettings(reg: *Registry, environ_map: anytype) void {
+    reg.stdio_probe = if (environ_map.get("GRAFF_MCP_PROBE")) |v| !std.mem.eql(u8, v, "0") else true;
+    reg.lazy_stdio = environ_map.get("GRAFF_MCP_EAGER") == null;
+    mcp_rpc.applyHandshakeTimeoutEnv(environ_map);
+}
+pub fn emptyConfigured(gpa: Allocator, io: Io, home: []const u8, environ_map: anytype) Registry {
+    var reg = Registry.emptyWithOAuthHome(gpa, io, home);
+    applyEnvSettings(&reg, environ_map);
+    return reg;
+}
 pub fn initWithMerged(gpa: Allocator, io: Io, config_path: []const u8, global_path: ?[]const u8, home: []const u8, show_diagnostics: bool, environ_map: anytype, defer_join: bool, preloaded: ?mcp_config.Merged) !?Registry {
-    var reg: Registry = .{
-        .gpa = gpa,
-        .io = io,
-        .home = home,
-        .arena_state = std.heap.ArenaAllocator.init(gpa),
-        .stdio_probe = if (environ_map.get("GRAFF_MCP_PROBE")) |v| !std.mem.eql(u8, v, "0") else true,
-        .lazy_stdio = environ_map.get("GRAFF_MCP_EAGER") == null,
-        .show_diagnostics = show_diagnostics,
-        .global_config_path = global_path,
-        .global_is_override = mcp_config.isEnvOverride(environ_map),
-    };
-    @import("mcp_lazy.zig").remember(environ_map); // the base each server `env` overlays
-    mcp_rpc.applyHandshakeTimeoutEnv(environ_map); // #275 GRAFF_MCP_HANDSHAKE_SECS + #327 GRAFF_MCP_PROBE_MS, on the same pass as the probe flag
+    var reg: Registry = .{ .gpa = gpa, .io = io, .home = home, .arena_state = std.heap.ArenaAllocator.init(gpa), .show_diagnostics = show_diagnostics, .global_config_path = global_path, .global_is_override = mcp_config.isEnvOverride(environ_map) };
+    @import("mcp_lazy.zig").remember(environ_map);
+    applyEnvSettings(&reg, environ_map);
 
     errdefer reg.deinit();
     const a = reg.arena();
