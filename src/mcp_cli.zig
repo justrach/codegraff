@@ -343,35 +343,13 @@ pub fn mcpCommand(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, en
 
     if (args.len == 0 or std.mem.eql(u8, args[0], "list")) {
         const merged = mcp_config.load(io, arena, Io.Dir.cwd(), mcp_config_path, global_path, home, mcp_config.isEnvOverride(environ_map));
+        const list_mod = @import("mcp_list_json.zig");
         if (args.len > 1 and std.mem.eql(u8, args[1], "--json")) {
-            try @import("mcp_list_json.zig").write(arena, merged, mcp_config_path, global_path, &out.interface);
+            try list_mod.write(io, arena, home, merged, mcp_config_path, global_path, environ_map, &out.interface);
             try out.interface.flush();
             return;
         }
-        try mcp_config.reportInvalid(merged, &out.interface, mcp_config_path, global_path, "", "");
-        if (merged.servers.count() == 0) {
-            try out.interface.writeAll("no MCP servers configured. Add one with `graff mcp add <name> -- <command> [args...]`,\nor list servers for every project in ~/" ++ mcp_config.global_rel_path ++ ".\n");
-        } else {
-            try out.interface.print("{d} MCP server(s):\n", .{merged.servers.count()});
-            var it = merged.servers.iterator();
-            while (it.next()) |entry| {
-                const cfg = entry.value_ptr.*;
-                if (cfg != .object) continue;
-                if (cfg.object.get("url")) |url| {
-                    try out.interface.print("  {s}: {s}", .{ entry.key_ptr.*, if (url == .string) url.string else "?" });
-                } else {
-                    const command = if (cfg.object.get("command")) |c| if (c == .string) c.string else "?" else "?";
-                    try out.interface.print("  {s}: {s}", .{ entry.key_ptr.*, command });
-                    if (cfg.object.get("args")) |argv| if (argv == .array) for (argv.array.items) |arg| {
-                        if (arg == .string) try out.interface.print(" {s}", .{arg.string});
-                    };
-                }
-                // Only what the project does not define is tagged: an entry the
-                // workspace overrides is the workspace's, not the user's.
-                if (merged.isGlobalOnly(entry.key_ptr.*)) try out.interface.writeAll("  (global)");
-                try out.interface.writeByte('\n');
-            }
-        }
+        try list_mod.writeText(io, arena, home, merged, mcp_config_path, global_path, environ_map, &out.interface);
         try out.interface.flush();
         return;
     }

@@ -16,6 +16,22 @@ const LiveTurn = @import("acp_live_turn.zig").LiveTurn;
 /// the same catalog + credential view the REPL `/models` table prints, so an
 /// ACP client can offer only the models this install can actually reach.
 /// Rows come back in election order (plan, then local, credits, api).
+fn syncDiskLogins(live: *LiveTurn, arena: Allocator) void {
+    const root = live.root;
+    if (root.home.len == 0) return;
+    const src = live.keys.source("chatgpt-new");
+    if (src != .login and src != .none) return;
+    const tok = @import("oauth_chatgpt.zig").loadChatgptOAuth(root.io, root.gpa, arena, root.home, false, null);
+    if (tok) |fresh| {
+        const dup = root.arena.dupe(u8, fresh) catch fresh;
+        _ = live.keys.set("chatgpt-new", dup, .login);
+        if (std.mem.eql(u8, root.provider.id, "chatgpt-new") and root.provider.source == .login) root.provider.api_key = dup;
+    } else if (src == .login) {
+        live.keys.clear("chatgpt-new");
+        if (std.mem.eql(u8, root.provider.id, "chatgpt-new") and root.provider.source == .login) root.provider.api_key = "";
+    }
+}
+
 pub fn liveModels(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.Request) anyerror!bool {
     const live: *LiveTurn = @ptrCast(@alignCast(ctx));
     if (try @import("acp_agents.zig").handle(arena, live.root.io, live.root.home, w, req)) return true;
@@ -23,7 +39,9 @@ pub fn liveModels(ctx: *anyopaque, arena: Allocator, w: *Io.Writer, req: proto.R
     if (try @import("acp_session_fork.zig").handle(live, arena, w, req)) return true;
     if (try @import("acp_session_list.zig").handle(live.root.io, arena, w, req)) return true;
     if (try @import("acp_mcp_app.zig").handle(arena, w, req, live.root)) return true;
+    syncDiskLogins(live, arena);
     if (try @import("acp_accounts.zig").handle(arena, live.root.io, live.root.gpa, live.root.home, live.keys, live.root.provider.id, w, req)) return true;
+    if (try @import("acp_climb.zig").handle(arena, live.root.io, live.root.gpa, w, req)) return true;
     if (!std.mem.eql(u8, req.method, "graff/models")) return false;
     if (req.id == null) return true;
     const keys = live.keys;

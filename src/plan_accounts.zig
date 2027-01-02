@@ -136,17 +136,20 @@ fn collectCodex(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, keys
 }
 
 fn collectChatgptNew(io: Io, gpa: Allocator, arena: Allocator, home: []const u8, keys: *const provider_mod.Keys, include_usage: bool) ?AccountEntry {
-    const rec: ?oauth_chatgpt.Record = if (home.len > 0) blk: {
+    const raw_rec: ?oauth_chatgpt.Record = if (home.len > 0) blk: {
         const bytes = Io.Dir.cwd().readFileAlloc(io, oauth_chatgpt.recordPath(arena, home), arena, .limited(64 * 1024)) catch break :blk null;
         break :blk oauth_chatgpt.parseRecord(arena, bytes);
     } else null;
+    const rec: ?oauth_chatgpt.Record = if (raw_rec) |r| (if (oauth_chatgpt.hasSession(r)) r else null) else null;
     const disk_token = if (rec) |r| r.access else "";
     const tok = if (include_usage and rec != null and rec.?.planEnabled())
         oauth_chatgpt.loadChatgptOAuth(io, gpa, arena, home, false, null) orelse disk_token
     else if (disk_token.len > 0)
         disk_token
+    else if (keys.source("chatgpt-new") != .login or home.len == 0)
+        keys.get("chatgpt-new") orelse ""
     else
-        keys.get("chatgpt-new") orelse "";
+        "";
     if (tok.len == 0) return null;
 
     const id_c = extractJwtClaims(arena, if (rec) |r| r.id_token else "");

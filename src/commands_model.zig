@@ -447,6 +447,26 @@ pub fn tryHandle(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, 
         try out.flush();
         return true;
     }
+    if (std.mem.startsWith(u8, line, "/logout")) {
+        const rest = std.mem.trim(u8, line["/logout".len..], " \t");
+        const target = @import("args.zig").loginTarget(rest) orelse rest;
+        const home = root.home;
+        if (home.len == 0) {
+            try out.writeAll("no HOME/USERPROFILE\n");
+        } else if (std.mem.eql(u8, target, "chatgpt-new")) {
+            const removed = try @import("oauth_chatgpt.zig").logoutSilent(root.io, root.gpa, arena, home);
+            if (keys.source("chatgpt-new") == .login) keys.clear("chatgpt-new");
+            if (std.mem.eql(u8, root.provider.id, "chatgpt-new") and root.provider.source == .login) root.provider.api_key = "";
+            try out.writeAll(if (removed) "✓ signed out of ChatGPT on this computer\n" else "not signed in to ChatGPT\n");
+        } else if (std.mem.eql(u8, target, "claude-agent")) {
+            try @import("claude_agent_login.zig").logout(root.io, arena, home);
+            if (keys.source("claude-agent") == .login) keys.clear("claude-agent");
+        } else {
+            try out.writeAll("usage: /logout chatgpt | claude-agent\n");
+        }
+        try out.flush();
+        return true;
+    }
     // startsWith, NOT eql: this branch owns BOTH `/images` (the URL opener,
     // dispatched on the exact match just below) and `/image <path>` (staging an
     // attachment). The #103 extraction overwrote this outer guard with a copy of

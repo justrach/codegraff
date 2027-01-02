@@ -565,3 +565,22 @@ export class Run {
     return result;
   }
 }
+
+export {
+  CLIMB_SCHEMA,
+  HillClimbCoordinator,
+  climbFailureFingerprint,
+  listClimbRuns,
+  previewClimbGitHubExport,
+  readClimbHistory,
+  redactClimbText,
+  type AttemptOutcome,
+  type ClimbAgentSummary,
+  type ClimbAttemptRecord,
+  type ClimbAttemptRecordInput,
+  type ClimbExportPreview,
+  type ClimbRunManifest,
+  type ClimbRunView,
+  type ClimbSharedBudget,
+  type ClimbTaskSpec,
+} from "./climb.ts";

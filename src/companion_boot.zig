@@ -67,9 +67,28 @@ fn notice(io: Io, speak: bool, sink: anytype, arena: Allocator, comptime fmt: []
     if (speak) sink.emit(io, dimNotice(text)) else std.debug.print("{s}\n", .{text});
 }
 
+/// Connect a companion under `budget_ms`, adopting a matching prewarm when one
+/// exists and starting a bounded worker with resolved registry settings when
+/// speculative prewarm was skipped or discarded on mismatch (#2062).
+pub fn connectBounded(io: Io, registry: *mcp.Registry, name: []const u8, command: []const u8, argv: []const []const u8, budget_ms: u32) !boot_prewarm.Adopted {
+    if (boot_prewarm.take(registry, name)) |joined| return joined;
+    boot_prewarm.startWithin(io, registry.gpa, .{
+        .name = name,
+        .command = command,
+        .args = argv,
+        .home = registry.home,
+        .stdio_probe = registry.stdio_probe,
+        .lazy_stdio = registry.lazy_stdio,
+        .show_diagnostics = registry.show_diagnostics,
+    }, budget_ms);
+    if (boot_prewarm.take(registry, name)) |joined| return joined;
+    _ = try registry.addServer(name, command, argv);
+    return .connected;
+}
+
 /// Spawn the first PATH-installed companion that is not already connected
 /// or queued. An interactive session queues a background handshake (ADR 0230);
-/// every other path still `addServer`s on this thread.
+/// synchronous one-shot / `--json` paths connect under the boot budget.
 pub fn connectCompanion(io: Io, arena: Allocator, registry: *mcp.Registry, flags: args.Flags, out: *Io.Writer, json_mode: bool, environ_map: anytype) !void {
     const sink = engine_sink.writerSink(out);
     const speak = interactive(flags, json_mode) and environ_map.get("GRAFF_REPL_DEBUG") != null;
@@ -88,20 +107,10 @@ pub fn connectCompanion(io: Io, arena: Allocator, registry: *mcp.Registry, flags
                 break;
             }
             if (speak) sink.emit(io, dimNotice(try std.fmt.allocPrint(arena, "companion: connecting {s}...", .{c.bin})));
-            // Project configuration, -w and registry overrides can rule out
-            // speculative startup, not the deadline on the actual handshake.
-            if (flags.oneshot_prompt != null and !boot_prewarm.pending()) {
-                boot_prewarm.startWithin(io, registry.gpa, .{
-                    .name = c.server,
-                    .command = c.bin,
-                    .args = &.{"--mcp"},
-                    .home = registry.home,
-                    .stdio_probe = registry.stdio_probe,
-                    .lazy_stdio = registry.lazy_stdio,
-                    .show_diagnostics = registry.show_diagnostics,
-                }, boot_prewarm.budgetMs(environ_map));
-            }
-            if (boot_prewarm.connect(registry, c.server, c.bin, &.{"--mcp"})) |adopted| {
+            // Project configuration, -w, registry overrides and non-interactive
+            // `--json` can rule out speculative startup, not the deadline on the
+            // actual handshake (#2062).
+            if (connectBounded(io, registry, c.server, c.bin, &.{"--mcp"}, boot_prewarm.budgetMs(environ_map))) |adopted| {
                 // `.late`: over the boot budget, so this is a hand-off and
                 // not a catalog. Never let it pass as a connect — say it, on
                 // `-p` too, where nothing else would (ADR 0339).

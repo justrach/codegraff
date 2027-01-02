@@ -47,6 +47,7 @@ pub const usage_text =
     \\  graff computer [status|install|stop|off|allow|grant|open]  nanocua's switches (macOS)
     \\
 ++ learn_usage ++ (if (@import("build_options").minimal) "" else "  graff learn roster-grid           compare worker reuse offline or replay saved attempts\n") ++
+    \\  graff climb [run|resume|cancel|status|history|replay|export]  isolated multi-agent hill-climb runs
     \\  graff worktree list              list -w tabs and experiment-pool trees (tagged)
     \\  graff worktree create <name> [base]  mint a task workspace from the remote base (origin/main after fetch; optional base)
     \\  graff worktree run <name>        run the workspace run script from that checkout

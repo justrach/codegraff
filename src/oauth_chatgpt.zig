@@ -26,7 +26,12 @@ const callback = @import("oauth_callback.zig");
 
 const authorize_url = jwt.issuer ++ "/api/accounts/authorize";
 const token_url = jwt.issuer ++ "/api/accounts/oauth/token";
-const revoke_url = jwt.issuer ++ "/api/accounts/oauth/revoke";
+const logout_mod = @import("oauth_chatgpt_logout.zig");
+pub const hasSession = logout_mod.hasSession;
+pub const onDisk = logout_mod.onDisk;
+pub const buildLoginAttempt = logout_mod.buildLoginAttempt;
+pub const logoutSilent = logout_mod.logoutSilent;
+pub const logout = logout_mod.logout;
 pub const resource = "https://api.openai.com/v1";
 const scopes = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 pub const plan_scope = "chatgpt.tokens.use.direct";
@@ -50,15 +55,6 @@ pub fn recordPath(arena: Allocator, home: []const u8) []const u8 {
 
 fn hostPath(arena: Allocator, home: []const u8) []const u8 {
     return credential_store.graffCredentialPath(arena, home, "chatgpt-new-host-id");
-}
-
-/// A saved sign-in, here or still at its old path. Presence only, so listing
-/// providers never moves or refreshes anything.
-pub fn onDisk(io: Io, arena: Allocator, home: []const u8) bool {
-    for ([_][]const u8{ recordPath(arena, home), credential_store.oauthPath(arena, home, legacy_dir) }) |path| {
-        if (Io.Dir.cwd().statFile(io, path, .{})) |_| return true else |_| {}
-    }
-    return false;
 }
 
 /// Move a sign-in saved under <home>/.openai/credentials into graff's
@@ -160,7 +156,7 @@ pub fn serializeRecord(arena: Allocator, r: Record, saved_at: []const u8) ![]con
     return aw.writer.buffered();
 }
 
-fn readDiskRecord(io: Io, arena: Allocator, home: []const u8) ?Record {
+pub fn readDiskRecord(io: Io, arena: Allocator, home: []const u8) ?Record {
     const path = recordPath(arena, home);
     const data = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 * 1024)) catch |err| retry: {
         if (err != error.FileNotFound) return null;
@@ -261,6 +257,10 @@ pub fn percentDecode(arena: Allocator, s: []const u8) ![]const u8 {
         } else try out.append(arena, s[i]);
     }
     return out.items;
+}
+
+pub fn formEncode(arena: Allocator, pairs: []const [2][]const u8) ![]const u8 {
+    return form(arena, pairs);
 }
 
 fn form(arena: Allocator, pairs: []const [2][]const u8) ![]const u8 {
@@ -402,21 +402,20 @@ pub fn login(io: Io, gpa: Allocator, arena: Allocator, home: []const u8) !void {
     var ow = Io.File.stdout().writer(io, &obuf);
     const out = &ow.interface;
     const saved = readRecord(io, arena, home);
-    const returning = if (saved) |s| s.client_id.len > 0 else false;
     const verifier = randomToken(io, arena, 48);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(verifier, &digest, .{});
     var listener = try listen(io);
     defer listener.server.deinit(io);
-    const attempt: Attempt = .{
-        .client_id = if (returning) saved.?.client_id else dynamic_client,
-        .redirect = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/auth/callback", .{listener.port}),
-        .state = randomToken(io, arena, 24),
-        .nonce = randomToken(io, arena, 24),
-        .challenge = helpers.b64url(arena, &digest),
-        .host_id = try hostId(io, arena, home),
-        .login_hint = if (returning) saved.?.email else "",
-    };
+    const plan = buildLoginAttempt(
+        saved,
+        try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/auth/callback", .{listener.port}),
+        randomToken(io, arena, 24),
+        randomToken(io, arena, 24),
+        helpers.b64url(arena, &digest),
+        try hostId(io, arena, home),
+    );
+    const attempt = plan.attempt;
     const url = try authorizeUrl(arena, attempt);
     try out.print("\nSign in with ChatGPT (your browser should open it):\n\n{s}\n", .{url});
     try @import("signin_link.zig").offer(io, out, url);
@@ -433,7 +432,7 @@ pub fn login(io: Io, gpa: Allocator, arena: Allocator, home: []const u8) !void {
     defer conn.stream.close(io);
     const cb = parseCallback(arena, conn.line) orelse return report(out, failed("the callback could not be read"));
     // The browser waits on this response, so the page shows the outcome.
-    const outcome = finish(io, gpa, arena, home, saved, attempt, verifier, cb);
+    const outcome = finish(io, gpa, arena, home, if (plan.returning) saved else null, attempt, verifier, cb);
     callback.answer(io, conn.stream, page.response(arena, outcome.state, outcome.account) catch page.not_found);
     return report(out, outcome);
 }
@@ -449,10 +448,18 @@ pub fn knownDeadRefresh(refresh: []const u8) bool {
     return refresh.len > 0 and std.hash.Wyhash.hash(0, refresh) == dead_refresh;
 }
 
-pub fn clearStateForTest(io: Io) void {
-    if (!builtin.is_test) return;
+pub fn clearInMemoryState(io: Io) void {
     chatgpt_pending.clear(io);
     dead_refresh = 0;
+}
+
+pub fn refreshMutex() *Io.Mutex {
+    return &refresh_mutex;
+}
+
+pub fn clearStateForTest(io: Io) void {
+    if (!builtin.is_test) return;
+    clearInMemoryState(io);
     helpers.persist_error = null;
 }
 
@@ -568,32 +575,6 @@ pub fn loadChatgptOAuth(io: Io, gpa: Allocator, arena: Allocator, home: []const 
     return refreshLocked(io, gpa, arena, home, r);
 }
 
-/// Sign out: revoke the refresh token, then clear the tokens. The app id,
-/// account and host id stay so the next sign-in skips registration.
-pub fn logout(io: Io, gpa: Allocator, arena: Allocator, home: []const u8) !void {
-    var obuf: [1024]u8 = undefined;
-    var ow = Io.File.stdout().writer(io, &obuf);
-    const out = &ow.interface;
-    var r = readRecord(io, arena, home) orelse {
-        try out.writeAll("not signed in to ChatGPT\n");
-        return out.flush();
-    };
-    if (r.refresh.len > 0) {
-        var client: std.http.Client = .{ .allocator = gpa, .io = io };
-        defer client.deinit();
-        const body = try form(arena, &.{ .{ "token", r.refresh }, .{ "token_type_hint", "refresh_token" }, .{ "client_id", r.client_id } });
-        _ = client.fetch(.{ .location = .{ .url = revoke_url }, .method = .POST, .payload = body, .headers = .{ .content_type = .{ .override = "application/x-www-form-urlencoded" } } }) catch {};
-    }
-    r.access = "";
-    r.refresh = "";
-    r.id_token = "";
-    r.scopes = &.{};
-    r.expires_at = 0;
-    try writeRecord(io, arena, home, r);
-    try out.writeAll("✓ signed out of ChatGPT on this computer\n");
-    try out.flush();
-}
-
 test {
-    _ = .{ @import("oauth_chatgpt_tests.zig"), @import("oauth_chatgpt_jwt.zig"), @import("oauth_chatgpt_page.zig"), lapse };
+    _ = .{ @import("oauth_chatgpt_tests.zig"), @import("oauth_chatgpt_jwt.zig"), @import("oauth_chatgpt_page.zig"), logout_mod, lapse };
 }
