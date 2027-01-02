@@ -2,6 +2,10 @@
 pub const changelog_text =
     \\What's new
     \\──────────
+    \\0.302.74.130
+    \\  • Add request-scoped Nib working guidance, default low effort, xhigh clamping, and lean -p prose handling for nib-0.1 and nib-small-0.1 (#2076).
+    \\  • Add graff climb, ACP graff/climb, and @codegraff/sdk/climb for isolated multi-agent hill-climb runs, clean-base held-out verification, resumable budgets, headless replay, and redacted publish-gated export previews (#2075).
+    \\  • Fix ChatGPT sign-out account switching while preserving expired same-account reauth, sync live ACP account state, and add /logout and graff/logout (#2074); align mcp list with mcp status (#2064); bound skipped-prewarm companion startup (#2062).
     \\0.302.74.129
     \\  • Add nib-0.1 and nib-small-0.1 to the built-in Codegraff gateway catalog with 262k context, reasoning support, gateway rates ($0.375/$1.25/$0.0375 and $0.1875/$0.625/$0.01875 per 1M), and refreshed SDK outputs.
     \\0.302.74.127

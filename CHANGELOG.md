@@ -10,6 +10,29 @@ The release workflow uses a tag's section here as its release notes (a
 hand-written `docs/releases/<tag>.md` wins if present), so keeping this file
 current is part of cutting a release.
 
+## v0.302.74.130
+
+### Nib guidance, isolated hill-climb runs, and fixes
+
+- Add request-scoped working guidance, default `low` reasoning effort,
+  `max`/`ultra` -> `xhigh` clamping, and lean `-p` prose completion handling
+  for `nib-0.1` and `nib-small-0.1` (#2076).
+- Add isolated multi-agent hill-climb runs (`graff climb`, ACP `graff/climb`,
+  and `@codegraff/sdk/climb`) with per-agent worktrees and process groups,
+  clean-base held-out verification, resumable shared budgets, headless
+  reproducer replay, and redacted publish-gated GitHub export previews (#2075).
+- Clear in-memory pending/dead-refresh state and remove the saved ChatGPT
+  credential record on explicit sign-out while preserving the machine host id,
+  keep same-account reauthentication for active expired records, sync live ACP
+  account state, and add `/logout` and `graff/logout` (#2074).
+- Apply `mcp_state.skipReason` boot eligibility and include
+  `disabledMcpServers` entries in both `graff mcp list` and
+  `graff mcp list --json`, matching `graff mcp status` (#2064).
+- Apply resolved MCP environment settings to skipped/empty one-shot
+  registries and keep synchronous companion startup bounded on all
+  non-background paths, including after discarding a mismatched prewarm
+  (#2062).
+
 ## v0.302.74.129
 
 ### Built-in Codegraff gateway catalog
