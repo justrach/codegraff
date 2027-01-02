@@ -109,11 +109,14 @@ pub fn append(self: *Agent, base: []const u8) ![]const u8 {
     if (isGpt56(self.provider.model)) return std.mem.concat(self.scratchAlloc(), u8, &.{ base, "\n", gpt56 });
     const gemini = @import("gemini_turns.zig"); // ADR 0256
     if (gemini.family(self.provider.model)) return std.mem.concat(self.scratchAlloc(), u8, &.{ base, "\n", gemini.note });
+    const nib = @import("prompt_nib.zig"); // ADR 0433
+    if (nib.family(self.provider.model)) return nib.append(self, base);
     return @import("prompt_astra.zig").append(self, base);
 }
 
 test {
     _ = @import("prompt_astra.zig");
+    _ = @import("prompt_nib.zig");
 }
 
 test "GPT-5.6 guidance follows the model on every Responses route, and only that family" {

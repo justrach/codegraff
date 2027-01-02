@@ -25,7 +25,7 @@ pub fn toolChoice(force_tool: bool, provider_id: []const u8, model: []const u8) 
 /// for non-contributor seats; fold `max`/`ultra` to `xhigh`. Everyone
 /// else: `ultra` → `max`, otherwise the tag as-is.
 pub fn chatEffort(requested: []const u8, provider_id: []const u8, model: []const u8) []const u8 {
-    if (restricted(provider_id, model)) {
+    if (restricted(provider_id, model) or @import("prompt_nib.zig").family(model)) {
         if (std.mem.eql(u8, requested, "max") or std.mem.eql(u8, requested, "ultra"))
             return "xhigh";
         return requested;

@@ -87,10 +87,14 @@ pub fn supportsOff(provider_id: []const u8, model: []const u8) bool {
         @import("qwen_wire.zig").codegraffQwen4Route(provider_id, model);
 }
 
+pub fn nibFamily(model: []const u8) bool {
+    return @import("prompt_nib.zig").family(model);
+}
+
 /// Hide Max/Ultra in the picker when the current seat cannot take them.
 pub fn hidesMax(provider_id: []const u8, model: []const u8) bool {
     return std.mem.eql(u8, provider_id, "xai") or grokFamily(model) or
-        @import("qwen_wire.zig").codegraffQwen4Route(provider_id, model);
+        @import("qwen_wire.zig").codegraffQwen4Route(provider_id, model) or nibFamily(model);
 }
 
 fn openaiFamily(provider_id: []const u8, model: []const u8) bool {
@@ -176,6 +180,11 @@ pub fn wireEffort(provider_id: []const u8, model: []const u8, requested: []const
     }
     if (@import("qwen_wire.zig").codegraffQwen4Route(provider_id, model)) return @import("qwen_wire.zig").wireEffort(model, requested);
     if (std.mem.eql(u8, requested, "medium")) if (codexCatalog(provider_id, model)) |info| if (info.default_effort) |d| return d;
+    if (nibFamily(model)) {
+        if (std.mem.eql(u8, requested, "medium")) return "low";
+        if (std.mem.eql(u8, requested, "max") or std.mem.eql(u8, requested, "ultra")) return "xhigh";
+        return requested;
+    }
     if (std.mem.eql(u8, requested, "medium") and omitsDefaultFlashEffort(model)) return "low";
     if (grokFamily(model)) {
         if (std.mem.eql(u8, requested, "max") or std.mem.eql(u8, requested, "ultra")) return "high";
@@ -329,4 +338,34 @@ test "nanoattention effort mapping, chat compaction reduction, and length step-d
     try std.testing.expectEqualStrings("low", stepDownForLength("zai", "glm-5.3", "high").?);
     try std.testing.expectEqualStrings("low", stepDownForLength("openai", "gpt-5.6", "high").?);
     try std.testing.expect(stepDownForLength("openai", "gpt-5.6", "low") == null);
+}
+
+test "nib family defaults medium effort to low and caps picker and wire effort at xhigh" {
+    for ([_][]const u8{ "nib-0.1", "nib-small-0.1", "codegraff/nib-0.1" }) |model| {
+        try std.testing.expect(nibFamily(model));
+        try std.testing.expect(hidesMax("codegraff", model));
+        const offered = levels("codegraff", model);
+        try std.testing.expectEqual(@as(usize, 4), offered.len);
+        try std.testing.expectEqualStrings("low", offered[0]);
+        try std.testing.expectEqualStrings("medium", offered[1]);
+        try std.testing.expectEqualStrings("high", offered[2]);
+        try std.testing.expectEqualStrings("xhigh", offered[3]);
+        try std.testing.expect(allows("codegraff", model, "low"));
+        try std.testing.expect(allows("codegraff", model, "medium"));
+        try std.testing.expect(allows("codegraff", model, "high"));
+        try std.testing.expect(allows("codegraff", model, "xhigh"));
+        try std.testing.expect(!allows("codegraff", model, "max"));
+        try std.testing.expect(!allows("codegraff", model, "ultra"));
+        try std.testing.expectEqualStrings("low", wireEffort("codegraff", model, "low"));
+        try std.testing.expectEqualStrings("low", wireEffort("codegraff", model, "medium"));
+        try std.testing.expectEqualStrings("high", wireEffort("codegraff", model, "high"));
+        try std.testing.expectEqualStrings("xhigh", wireEffort("codegraff", model, "xhigh"));
+        try std.testing.expectEqualStrings("xhigh", wireEffort("codegraff", model, "max"));
+        try std.testing.expectEqualStrings("xhigh", wireEffort("codegraff", model, "ultra"));
+        try std.testing.expectEqualStrings("low", chatCompactionOrWireEffort("codegraff", model, "high", true));
+        try std.testing.expectEqualStrings("low", chatCompactionOrWireEffort("codegraff", model, "medium", false));
+        try std.testing.expectEqualStrings("low", stepDownForLength("codegraff", model, "high").?);
+        try std.testing.expectEqualStrings("low", stepDownForLength("codegraff", model, "xhigh").?);
+        try std.testing.expect(stepDownForLength("codegraff", model, "low") == null);
+    }
 }
