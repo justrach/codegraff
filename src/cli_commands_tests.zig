@@ -104,7 +104,7 @@ test "route: every reserved word is refused without -p and a prompt with it" {
 }
 
 test "isSubcommand keeps the pre-0364 is_subcommand set" {
-    const was = [_][]const u8{ "login", "computer", "logout", "key", "mcp", "learn", "serve", "update", "title", "repl", "worktree", "harness-tree", "extensions", "lsp", "sandboxes", "cube", "models", "remote-control", "remote", "acp" };
+    const was = [_][]const u8{ "login", "computer", "logout", "key", "mcp", "learn", "climb", "serve", "update", "title", "repl", "worktree", "harness-tree", "extensions", "lsp", "sandboxes", "cube", "models", "remote-control", "remote", "acp" };
     for (was) |w| {
         try std.testing.expect(cmds.isSubcommand(w, false));
         try std.testing.expect(cmds.isSubcommand(w, true));

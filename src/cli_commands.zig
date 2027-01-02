@@ -39,6 +39,7 @@ pub const commands = [_]Command{
     .{ .name = "mcp", .kind = .subcommand },
     .{ .name = "computer", .kind = .subcommand },
     .{ .name = "learn", .kind = .subcommand },
+    .{ .name = "climb", .kind = .subcommand },
     .{ .name = "serve", .kind = .subcommand },
     .{ .name = "update", .kind = .subcommand },
     .{ .name = "title", .kind = .subcommand },

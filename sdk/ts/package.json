@@ -31,6 +31,11 @@
       "import": "./dist/orchestrate.js",
       "default": "./dist/orchestrate.js"
     },
+    "./climb": {
+      "types": "./dist/climb.d.ts",
+      "import": "./dist/climb.js",
+      "default": "./dist/climb.js"
+    },
     "./acp": {
       "types": "./dist/acp.d.ts",
       "import": "./dist/acp.js",

@@ -449,6 +449,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0431](0431-automatic-release-updates.md) | User-owned `graff` installs check for stable releases after 20 s then hourly with failure backoff, verify SHA256SUMS and atomically install for the next launch without restarting this process; `GRAFF_AUTO_UPDATE`/`HARNESS_AUTO_UPDATE` and `GRAFF_NO_UPDATE_CHECK` gate it, and package-managed, app-bundle, `.harness/bin`, and development installs are never replaced. |
 | [0432](0432-argv-fire-tool-pipelines.md) | Make native Fire tools (`fgrep`, `ffd`, `fdu`, `fjq`, `fawk`) first-class builtins inside `rlm` (0 extra top-level schemas, bound-variable `stdin_file` piping, `glob_ext`+`dir`), keep `fire_pipe` as the single fallback tool under `--old`/`--no-rlm`, enforce `fawk` restriction in read-only/plan/subagent modes, and refresh `firelang` and `codedb` on `graff update`. |
 | [0433](0433-nib-working-guidance-and-default-effort.md) | Compose request-scoped `# Nib working guidance` for `nib` and `nib-*` aliases, hide `max`/`ultra`, wire default `medium` to `low`, fold `max`/`ultra` to `xhigh`, and skip the unattended lean `-p` `fake_done` tool-less bounce. |
+| [0434](0434-isolated-hill-climb-and-reproducer-export.md) | Run multi-agent hill-climb tasks in isolated worktrees and process groups with clean-base held-out verification, resumable shared budgets, headless reproducer replay, redacted publish-gated GitHub export previews, and a shared CLI/ACP/SDK `codegraff.climb.v1` schema. |
 
 ## When to write one
 

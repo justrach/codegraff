@@ -344,6 +344,10 @@ pub fn runSubcommand(io: Io, gpa: Allocator, arena: Allocator, init: std.process
             std.process.fatal("learn: {s}", .{@errorName(err)});
         return true;
     }
+    if (flags.positionals.items.len > 0 and std.mem.eql(u8, flags.positionals.items[0], "climb")) {
+        try @import("climb_cli.zig").command(io, gpa, arena, init.environ_map, flags.positionals.items[1..]);
+        return true;
+    }
 
     // `harness login [name] [--refresh]`: OAuth login. Default target is
     // codegraff (device-code flow, writes ~/.simple-harness-codegraff.json);
