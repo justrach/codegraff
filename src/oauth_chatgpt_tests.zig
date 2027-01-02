@@ -353,3 +353,87 @@ test "ChatGPT sign-in: rotated record survives unwritable credentials dir and si
     const after_race = chatgpt.parseRecord(setup_arena.allocator(), try std.Io.Dir.cwd().readFileAlloc(io, chatgpt.recordPath(setup_arena.allocator(), home), setup_arena.allocator(), .limited(64 * 1024))).?;
     try std.testing.expectEqualStrings("ref-sib", after_race.refresh);
 }
+
+test "ChatGPT logout removes account hint and registration while keeping host id (#2074)" {
+    const io = std.testing.io;
+    chatgpt.clearStateForTest(io);
+    defer chatgpt.clearStateForTest(io);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = try a.dupe(u8, pbuf[0..try tmp.dir.realPath(io, &pbuf)]);
+    const cred_dir = try std.fmt.allocPrint(a, "{s}/.graff/credentials", .{home});
+    try std.Io.Dir.cwd().createDirPath(io, cred_dir);
+    const host_path = try std.fmt.allocPrint(a, "{s}/chatgpt-new-host-id", .{cred_dir});
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = host_path, .data = host ++ "\n" });
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = chatgpt.recordPath(a, home),
+        .data = "{\"email\":\"first@example.com\",\"subject\":\"sub_a\",\"client_id\":\"oaiapp_a\",\"ext_agent_host_id\":\"" ++ host ++ "\",\"access_token\":\"tok-a\",\"refresh_token\":\"\",\"expires_at\":4102444800,\"scopes\":[\"openid\",\"chatgpt.tokens.use.direct\"]}",
+    });
+
+    // Before logout, reauth reuses registration and login_hint.
+    const before_rec = chatgpt.readRecord(io, a, home).?;
+    const before_plan = chatgpt.buildLoginAttempt(before_rec, "http://127.0.0.1:1455/auth/callback", "s1", "n1", "c1", host);
+    try std.testing.expect(before_plan.returning);
+    try std.testing.expectEqualStrings("oaiapp_a", before_plan.attempt.client_id);
+    try std.testing.expectEqualStrings("first@example.com", before_plan.attempt.login_hint);
+    try std.testing.expect(chatgpt.onDisk(io, a, home));
+
+    // After explicit logout, the record is gone, host id stays, and next sign-in is fresh.
+    try std.testing.expect(try chatgpt.logoutSilent(io, std.testing.allocator, a, home));
+    try std.testing.expect(!chatgpt.onDisk(io, a, home));
+    const host_after = try std.Io.Dir.cwd().readFileAlloc(io, host_path, a, .limited(256));
+    try std.testing.expectEqualStrings(host ++ "\n", host_after);
+    const after_rec = chatgpt.readRecord(io, a, home);
+    try std.testing.expect(after_rec == null);
+    const after_plan = chatgpt.buildLoginAttempt(after_rec, "http://127.0.0.1:1455/auth/callback", "s2", "n2", "c2", host);
+    try std.testing.expect(!after_plan.returning);
+    try std.testing.expectEqualStrings(chatgpt.dynamic_client, after_plan.attempt.client_id);
+    try std.testing.expectEqualStrings("", after_plan.attempt.login_hint);
+    const url = try chatgpt.authorizeUrl(a, after_plan.attempt);
+    try std.testing.expect(std.mem.indexOf(u8, url, "agent_name_hint=Graff") != null);
+    try std.testing.expect(std.mem.indexOf(u8, url, "first%40example.com") == null);
+    try std.testing.expect(std.mem.indexOf(u8, url, "oaiapp_a") == null);
+}
+
+test "ChatGPT hollow pre-fix record is signed out; expired active record keeps same-account reauth (#2074)" {
+    const io = std.testing.io;
+    chatgpt.clearStateForTest(io);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = try a.dupe(u8, pbuf[0..try tmp.dir.realPath(io, &pbuf)]);
+    const cred_dir = try std.fmt.allocPrint(a, "{s}/.graff/credentials", .{home});
+    try std.Io.Dir.cwd().createDirPath(io, cred_dir);
+
+    // Pre-fix hollow logout record (empty tokens, retained client_id/email/subject).
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = chatgpt.recordPath(a, home),
+        .data = "{\"email\":\"old@example.com\",\"subject\":\"sub_old\",\"client_id\":\"oaiapp_old\",\"ext_agent_host_id\":\"" ++ host ++ "\",\"access_token\":\"\",\"refresh_token\":\"\",\"expires_at\":0,\"scopes\":[]}",
+    });
+    try std.testing.expect(!chatgpt.onDisk(io, a, home));
+    const hollow = chatgpt.readRecord(io, a, home).?;
+    const hollow_plan = chatgpt.buildLoginAttempt(hollow, "http://127.0.0.1:1455/auth/callback", "s1", "n1", "c1", host);
+    try std.testing.expect(!hollow_plan.returning);
+    try std.testing.expectEqualStrings(chatgpt.dynamic_client, hollow_plan.attempt.client_id);
+    try std.testing.expectEqualStrings("", hollow_plan.attempt.login_hint);
+
+    // Expired session without logout keeps returning reauth hints.
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = chatgpt.recordPath(a, home),
+        .data = "{\"email\":\"same@example.com\",\"subject\":\"sub_same\",\"client_id\":\"oaiapp_same\",\"ext_agent_host_id\":\"" ++ host ++ "\",\"access_token\":\"expired_tok\",\"refresh_token\":\"\",\"expires_at\":1,\"scopes\":[\"openid\",\"chatgpt.tokens.use.direct\"]}",
+    });
+    try std.testing.expect(chatgpt.onDisk(io, a, home));
+    const expired = chatgpt.readRecord(io, a, home).?;
+    try std.testing.expect(chatgpt.hasSession(expired));
+    const exp_plan = chatgpt.buildLoginAttempt(expired, "http://127.0.0.1:1455/auth/callback", "s2", "n2", "c2", host);
+    try std.testing.expect(exp_plan.returning);
+    try std.testing.expectEqualStrings("oaiapp_same", exp_plan.attempt.client_id);
+    try std.testing.expectEqualStrings("same@example.com", exp_plan.attempt.login_hint);
+}

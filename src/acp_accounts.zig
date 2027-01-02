@@ -40,7 +40,10 @@ fn probeParam(params: ?std.json.Value) bool {
     return if (v == .bool) v.bool else true;
 }
 
-pub fn handle(arena: Allocator, io: Io, gpa: Allocator, home: []const u8, keys: *const provider_mod.Keys, active_provider: []const u8, out: *Io.Writer, req: proto.Request) !bool {
+pub fn handle(arena: Allocator, io: Io, gpa: Allocator, home: []const u8, keys: *provider_mod.Keys, active_provider: []const u8, out: *Io.Writer, req: proto.Request) !bool {
+    if (std.mem.eql(u8, req.method, "graff/logout") or std.mem.eql(u8, req.method, "_codegraff/logout")) {
+        return handleLogout(arena, io, gpa, home, keys, out, req);
+    }
     if (!std.mem.eql(u8, req.method, "graff/accounts") and !std.mem.eql(u8, req.method, "_codegraff/accounts")) return false;
     if (req.id == null) return true;
     const include_usage = probeParam(req.params);
@@ -74,6 +77,25 @@ pub fn handle(arena: Allocator, io: Io, gpa: Allocator, home: []const u8, keys: 
         };
     }
     try proto.writeResult(out, req.id, .{ .activeProvider = active_provider, .accounts = wire });
+    return true;
+}
+
+fn handleLogout(arena: Allocator, io: Io, gpa: Allocator, home: []const u8, keys: *provider_mod.Keys, out: *Io.Writer, req: proto.Request) !bool {
+    const raw_target = if (req.params) |p| (if (p == .object) (if (p.object.get("provider")) |v| (if (v == .string) v.string else "") else "") else "") else "";
+    const target = @import("args.zig").loginTarget(raw_target) orelse raw_target;
+    if (std.mem.eql(u8, target, "chatgpt-new")) {
+        const removed = try @import("oauth_chatgpt.zig").logoutSilent(io, gpa, arena, home);
+        if (keys.source("chatgpt-new") == .login) keys.clear("chatgpt-new");
+        if (req.id != null) try proto.writeResult(out, req.id, .{ .provider = "chatgpt-new", .signedOut = removed });
+        return true;
+    }
+    if (std.mem.eql(u8, target, "claude-agent")) {
+        try @import("claude_agent_login.zig").logout(io, arena, home);
+        if (keys.source("claude-agent") == .login) keys.clear("claude-agent");
+        if (req.id != null) try proto.writeResult(out, req.id, .{ .provider = "claude-agent", .signedOut = true });
+        return true;
+    }
+    if (req.id != null) try proto.writeError(out, req.id, proto.err_invalid_params, "graff/logout supports: chatgpt, chatgpt-new, claude-agent");
     return true;
 }
 
@@ -114,4 +136,52 @@ test "graff/accounts emits camelCase account identity and windows without secret
     try std.testing.expect(std.mem.indexOf(u8, json, "\"email\":\"grok@example.com\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"plan\":\"Grok Pro\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"remainingPercent\":80") != null);
+}
+
+test "graff/accounts drops logged-out ChatGPT login and graff/logout clears in-memory state (#2074)" {
+    const io = std.testing.io;
+    const chatgpt = @import("oauth_chatgpt.zig");
+    chatgpt.clearStateForTest(io);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = try a.dupe(u8, pbuf[0..try tmp.dir.realPath(io, &pbuf)]);
+    const cred_dir = try std.fmt.allocPrint(a, "{s}/.graff/credentials", .{home});
+    try Io.Dir.cwd().createDirPath(io, cred_dir);
+    try Io.Dir.cwd().writeFile(io, .{
+        .sub_path = chatgpt.recordPath(a, home),
+        .data = "{\"email\":\"a@example.com\",\"subject\":\"sub-a\",\"client_id\":\"oaiapp_a\",\"ext_agent_host_id\":\"urn:uuid:1\",\"access_token\":\"tok-a\",\"refresh_token\":\"\",\"expires_at\":4102444800,\"scopes\":[\"openid\",\"chatgpt.tokens.use.direct\"]}",
+    });
+
+    var keys: provider_mod.Keys = .{ .values = @splat(null) };
+    _ = keys.set("chatgpt-new", "tok-a", .login);
+
+    // Explicit logout clears disk record and cached .login token.
+    const logout_req: proto.Request = .{
+        .id = .{ .integer = 1 },
+        .method = "graff/logout",
+        .params = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"provider\":\"chatgpt\"}", .{}),
+    };
+    var lw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer lw.deinit();
+    try std.testing.expect(try handle(a, io, std.testing.allocator, home, &keys, "chatgpt-new", &lw.writer, logout_req));
+    try std.testing.expect(std.mem.indexOf(u8, lw.written(), "\"signedOut\":true") != null);
+    try std.testing.expect(keys.get("chatgpt-new") == null);
+
+    // Even if a sibling process removed the record out of band while keys still cached Account A,
+    // graff/accounts must not report the logged-out .login account.
+    _ = keys.set("chatgpt-new", "stale-tok-a", .login);
+    const acc_req: proto.Request = .{
+        .id = .{ .integer = 2 },
+        .method = "graff/accounts",
+        .params = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"probe\":false}", .{}),
+    };
+    var aw: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try std.testing.expect(try handle(a, io, std.testing.allocator, home, &keys, "chatgpt-new", &aw.writer, acc_req));
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "a@example.com") == null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "\"accounts\":[]") != null);
 }

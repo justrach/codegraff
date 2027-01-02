@@ -402,6 +402,22 @@ pub const Keys = struct {
         return false;
     }
 
+    pub fn clear(keys: *Keys, provider_id: []const u8) void {
+        const id = canonicalId(provider_id);
+        for (provider_specs, &keys.values, &keys.sources) |spec, *slot, *source_slot| {
+            if (!std.mem.eql(u8, spec.id, id)) continue;
+            slot.* = null;
+            source_slot.* = .none;
+            return;
+        }
+        if (additional_router) |spec| {
+            if (std.mem.eql(u8, spec.id, id)) {
+                keys.router_value = null;
+                keys.router_source = .none;
+            }
+        }
+    }
+
     pub fn build(keys: Keys, spec: ProviderSpec, key: []const u8, model: []const u8) Provider {
         const is_codex = std.mem.eql(u8, spec.id, "codex");
         const is_kimi_anthropic = std.mem.eql(u8, spec.id, "kimi") and pricing.kimiProtocol(model) == .anthropic;
