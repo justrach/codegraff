@@ -217,15 +217,12 @@ pub fn classify(in: Input) Classification {
     const is_gw = std.mem.eql(u8, in.provider.id, "codegraff");
     const base_attr: Attribution = if (is_gw) .upstream_model else .provider;
 
-    if (@import("compaction_window.zig").rejectedByProvider(in.message, code)) {
+    if (@import("provider_codegraff.zig").planClientRequired(in.provider.id, in.etype, code, in.message))
+        return .{ .kind = .access_denied, .sub = .access_denied, .attribution = .gateway };
+    if (@import("compaction_window.zig").rejectedByProvider(in.message, code))
         return .{ .kind = .invalid_request, .sub = .compaction_rejected, .attribution = base_attr };
-    }
-    if (isCyberPolicy(in.etype, code, in.message)) {
-        return .{ .kind = .cyber_policy, .sub = .cyber_policy, .attribution = base_attr };
-    }
-    if (isContentPolicy(in.etype, code, in.message)) {
-        return .{ .kind = .content_policy, .sub = .content_policy, .attribution = base_attr };
-    }
+    if (isCyberPolicy(in.etype, code, in.message)) return .{ .kind = .cyber_policy, .sub = .cyber_policy, .attribution = base_attr };
+    if (isContentPolicy(in.etype, code, in.message)) return .{ .kind = .content_policy, .sub = .content_policy, .attribution = base_attr };
     if (quota.classify(in.etype, code, in.message)) |fault| return switch (fault) {
         .quota => blk: {
             const is_credits = containsAnyCI(c, &.{ "402", "insufficient_quota", "credit", "billing", "payment", "funds", "key_budget_exceeded" }) or
@@ -294,11 +291,8 @@ fn formatRetryPrefix(buf: []u8, attempts: usize) []const u8 {
     if (attempts <= 1) return "";
     const retries = attempts - 1;
     var w: std.Io.Writer = .fixed(buf);
-    if (retries == 1) {
-        w.writeAll("Retried once; ") catch return "";
-    } else {
-        w.print("Retried {d} times; ", .{retries}) catch return "";
-    }
+    if (retries == 1) return "Retried once; ";
+    w.print("Retried {d} times; ", .{retries}) catch return "";
     return w.buffered();
 }
 
@@ -402,8 +396,13 @@ pub fn format(arena: Allocator, in: Input) !Formatted {
             allow_retry_prefix = false;
         },
         .access_denied => {
-            try hw.print("Access to {s} was denied (403).", .{subject});
-            base_remedy = "Check your account permissions for this model, or switch models with /model.";
+            if (cls.attribution == .gateway) {
+                try hw.writeAll("The CodeGraff Coding Plan requires interactive sign-in. No credits were spent.");
+                base_remedy = "Unset CODEGRAFF_API_KEY if set, then run `graff login` and restart Graff, or sign in via Settings → Accounts in the CodeGraff app.";
+            } else {
+                try hw.print("Access to {s} was denied (403).", .{subject});
+                base_remedy = "Check your account permissions for this model, or switch models with /model.";
+            }
             allow_retry_prefix = false;
         },
         .cyber_policy => {
