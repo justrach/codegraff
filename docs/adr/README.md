@@ -448,6 +448,7 @@ The in-repo desktop app (Electron under `apps/native`, Tauri under `gui/`) was r
 | [0430](0430-async-compaction-and-catalog-deltas.md) | Add opt-in root-only preemptive background compaction preserving prefix caches across provider wires, and deliver mid-session MCP tool/namespace and skill updates as cache-friendly `<context>` deltas with opt-in `omit_skill_descriptions` and `pathless_host_skills` modes. |
 | [0431](0431-automatic-release-updates.md) | User-owned `graff` installs check for stable releases after 20 s then hourly with failure backoff, verify SHA256SUMS and atomically install for the next launch without restarting this process; `GRAFF_AUTO_UPDATE`/`HARNESS_AUTO_UPDATE` and `GRAFF_NO_UPDATE_CHECK` gate it, and package-managed, app-bundle, `.harness/bin`, and development installs are never replaced. |
 | [0432](0432-argv-fire-tool-pipelines.md) | Make native Fire tools (`fgrep`, `ffd`, `fdu`, `fjq`, `fawk`) first-class builtins inside `rlm` (0 extra top-level schemas, bound-variable `stdin_file` piping, `glob_ext`+`dir`), keep `fire_pipe` as the single fallback tool under `--old`/`--no-rlm`, enforce `fawk` restriction in read-only/plan/subagent modes, and refresh `firelang` and `codedb` on `graff update`. |
+| [0433](0433-nib-working-guidance-and-default-effort.md) | Compose request-scoped `# Nib working guidance` for `nib` and `nib-*` aliases, hide `max`/`ultra`, wire default `medium` to `low`, fold `max`/`ultra` to `xhigh`, and skip the unattended lean `-p` `fake_done` tool-less bounce. |
 
 ## When to write one
 

@@ -186,6 +186,7 @@ fn handleWithWait(self: *Agent, final_text: []const u8, hist_len: usize, comptim
     }
     if (@import("task_intent.zig").current(self) == .informational) return false;
     if (@import("exact_reply.zig").requested(messages.latestUserText(self.messages.items))) return false;
+    if (@import("prompt_nib.zig").family(self.provider.model)) return false;
     if (no_local_tools.enabled) return false;
     // #1786: an answer built on the provider's own searches did its work this completion.
     if (@import("xai_hosted.zig").ranServerSideSearch(self.messages.items[@min(hist_len, self.messages.items.len)..])) return false;
@@ -320,6 +321,7 @@ pub fn pendingFixture(arena: std.mem.Allocator) Agent {
     self.todos = .empty;
     self.messages = .init(arena);
     self.provider.kind = .openai;
+    self.provider.model = "";
     self.depth = 0;
     self.run_budget = null;
     self.tool_calls_this_turn = 3; // unlike the zero-tool guards, tools ran
